@@ -563,6 +563,29 @@ it("changes cached unknown attention to canonical live requests without acknowle
   expect(openScratch).not.toHaveBeenCalled();
 });
 
+it("excludes settled conversations from the All count", async () => {
+  using _fixture = setup();
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    makeThreadFixture({
+      environmentId: local,
+      id: ThreadId.make("active-count"),
+      projectId: project().id,
+      title: "Active count",
+    }),
+    makeThreadFixture({
+      environmentId: local,
+      id: ThreadId.make("settled-count"),
+      projectId: project().id,
+      title: "Settled count",
+      settledAt: "2026-01-01T00:00:00.000Z",
+      settledOverride: "settled",
+    }),
+  ]);
+
+  await using screen = await mount();
+  await expect.element(screen.getByRole("radio", { name: "All 1" })).toBeVisible();
+});
+
 it("filters live requests across Hermes and coding without changing collapse state", async () => {
   using _fixture = setup();
   const initialDrafts = useComposerDraftStore.getState();

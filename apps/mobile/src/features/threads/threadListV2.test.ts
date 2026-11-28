@@ -422,6 +422,50 @@ describe("buildThreadListV2Items", () => {
     expect(layout.conversationCounts).toEqual({ "needs-you": 1, running: 0, unknown: 1 });
   });
 
+  it("shows coding and Hermes together when the conversation home is All", () => {
+    const instanceId = ProviderInstanceId.make("hermes-shared");
+    const coding = makeThread({
+      id: ThreadId.make("coding"),
+      title: "Coding",
+      hasPendingApprovals: true,
+    });
+    const hermes = makeThread({
+      id: ThreadId.make("hermes"),
+      title: "Hermes",
+      providerInstanceId: instanceId,
+    });
+    const layout = buildThreadListV2Items({
+      threads: [coding, hermes],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        homeKey: "all",
+        lens: "all",
+        liveEnvironmentIds: new Set([environmentId]),
+      },
+    });
+
+    expect(new Set(layout.items.map(({ thread }) => thread.id))).toEqual(
+      new Set([coding.id, hermes.id]),
+    );
+    expect(layout.conversationCounts).toEqual({ "needs-you": 1, running: 0, unknown: 0 });
+
+    const needsYouLayout = buildThreadListV2Items({
+      threads: [coding, hermes],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        homeKey: "all",
+        lens: "needs-you",
+        liveEnvironmentIds: new Set([environmentId]),
+      },
+    });
+    expect(needsYouLayout.items.map(({ thread }) => thread.id)).toEqual([coding.id]);
+  });
   it("searches across conversation homes and lenses within the selected environment", () => {
     const instanceId = ProviderInstanceId.make("hermes-shared");
     const target = makeThread({

@@ -965,16 +965,22 @@ export function buildThreadListV2Items(input: {
   const listedThreads =
     conversation && conversationCounts
       ? (() => {
-          const grouped = groupConversationsByHome(scopedThreads, conversation.homes);
-          const home = grouped.hermes.find(
+          const grouped =
+            conversation.homeKey === "all"
+              ? null
+              : groupConversationsByHome(scopedThreads, conversation.homes);
+          const home = grouped?.hermes.find(
             ({ home }) =>
               conversationHomeKey(home.environmentId, home.instanceId) === conversation.homeKey,
           );
-          const inHome = new Set(home?.conversations ?? grouped.coding);
+          const inHome =
+            conversation.homeKey === "all"
+              ? null
+              : new Set(home?.conversations ?? grouped?.coding ?? []);
           return scopedThreads.filter((thread) => {
             const selected = `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
             const pinned = thread.pinnedAt != null;
-            if (!selected && !pinned && !inHome.has(thread)) return false;
+            if (!selected && !pinned && inHome !== null && !inHome.has(thread)) return false;
             const activity = conversationActivity(
               thread,
               conversation.liveEnvironmentIds.has(thread.environmentId),

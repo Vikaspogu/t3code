@@ -36,11 +36,12 @@ const harness = vi.hoisted(() => ({
   hermesLive: true,
   hermesOperate: true,
   previousDraft: false,
+  savedDraftId: null as string | null,
   platform: "ios" as "ios" | "android",
   afterDraftsLoaded: null as null | (() => void),
   showEnvironmentLabel: true,
   duplicateEnvironment: false,
-  selectedProjectKey: null as string | null,
+
   hideProjects: false,
   selectDetail: vi.fn(),
   navigation: {
@@ -51,7 +52,11 @@ const harness = vi.hoisted(() => ({
       routes: [
         {
           name: "Thread",
-          params: { draft: harness.previousDraft ? {} : undefined },
+          params: {
+            draft: harness.previousDraft
+              ? { draftId: harness.savedDraftId ?? undefined }
+              : undefined,
+          },
         },
         { name: "NewTaskProject" },
       ],
@@ -253,7 +258,7 @@ vi.mock("./new-task-flow-provider", () => ({
           },
         ],
     selectedEnvironmentId: environmentId,
-    selectedProjectKey: harness.selectedProjectKey,
+
     setProject: harness.setProject,
   }),
 }));
@@ -484,11 +489,29 @@ it.each(
   }
 });
 
-it("hides Hermes while an active new-task draft exists", () => {
+it("shows Hermes while changing an active new-task draft's project", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   harness.hermesEnabled = true;
   harness.previousDraft = true;
-  harness.selectedProjectKey = "env-1:app";
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+
+  try {
+    act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+    expect(container.querySelector('[aria-label="Hermes, Moonbase · No project"]')).not.toBeNull();
+  } finally {
+    harness.hermesEnabled = false;
+    harness.previousDraft = false;
+  }
+});
+
+it("hides Hermes while changing a saved draft's project", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.hermesEnabled = true;
+  harness.previousDraft = true;
+  harness.savedDraftId = "saved-draft";
   const container = document.createElement("div");
   const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
@@ -499,7 +522,7 @@ it("hides Hermes while an active new-task draft exists", () => {
   } finally {
     harness.hermesEnabled = false;
     harness.previousDraft = false;
-    harness.selectedProjectKey = null;
+    harness.savedDraftId = null;
   }
 });
 

@@ -604,7 +604,7 @@ function useSidebarThreads(input: {
     statusEnvironmentIds.filter((_, index) => shellStatuses[index] === "live"),
   );
   const conversationCounts = {
-    all: partition.visibleThreads.length,
+    all: partition.visibleThreads.length - settledThreads.length,
     "needs-you": 0,
     completed: 0,
     running: 0,

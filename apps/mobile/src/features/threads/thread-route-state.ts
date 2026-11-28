@@ -17,7 +17,10 @@ export function isDraftThreadRoute(
         readonly params?: object;
       }
     | undefined,
-) {
+): route is {
+  readonly name: "Thread";
+  readonly params: { readonly draft: NewTaskDraftRouteParams };
+} {
   return (
     route?.name === "Thread" && Boolean((route.params as { draft?: unknown } | undefined)?.draft)
   );

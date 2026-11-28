@@ -18,6 +18,20 @@ export function conversationHomeKey(environmentId: EnvironmentId, instanceId: Pr
   return JSON.stringify([environmentId, instanceId]);
 }
 
+// Keep built-in home keys separate from encoded provider instance IDs.
+export function resolveConversationHomeKey(
+  homes: readonly HermesConversationHome[],
+  selected: string | null,
+) {
+  if (selected === "coding" || selected === null) return "coding";
+  if (
+    selected === "all" ||
+    homes.some((home) => conversationHomeKey(home.environmentId, home.instanceId) === selected)
+  ) {
+    return selected;
+  }
+  return "all";
+}
 export function attachedHermesHomes(
   environments: Iterable<readonly [EnvironmentId, Pick<ServerSettings, "providerInstances">]>,
 ): readonly HermesConversationHome[] {

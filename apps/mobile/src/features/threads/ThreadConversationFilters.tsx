@@ -3,22 +3,17 @@ import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections
 import {
   attachedHermesHomes,
   conversationHomeKey,
+  resolveConversationHomeKey,
   type ConversationLens,
 } from "@t3tools/client-runtime/state/conversation-organization";
-import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, Text } from "react-native";
+import { useMemo } from "react";
+import { ScrollView, Text } from "react-native";
 
-import * as Dialog from "../../components/ui/Dialog";
 import { resolveHermesHomeModel } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { projectEnvironment } from "../../state/projects";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { createNewTaskDraft, waitForComposerDraftsLoaded } from "../../state/use-composer-drafts";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { environmentShell } from "../../state/shell";
@@ -26,7 +21,7 @@ import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import type { ThreadListV2Layout } from "./threadListV2";
 
 const selectionAtom = Atom.make<{ homeKey: string | null; lens: ConversationLens }>({
-  homeKey: null,
+  homeKey: "all",
   lens: "all",
 }).pipe(Atom.keepAlive);
 const noConversationEnvironmentsAtom = Atom.make(null);
@@ -61,10 +56,14 @@ export function useThreadConversationFilters(
       (home) => conversationHomeKey(home.environmentId, home.instanceId) === selection.homeKey,
     );
     return {
-      filter: { ...environments, homeKey: home ? selection.homeKey : null, lens: selection.lens },
+      filter: {
+        ...environments,
+        homeKey: resolveConversationHomeKey(homes, selection.homeKey),
+        lens: selection.lens,
+      },
       homes,
       home,
-      setHomeKey: (homeKey: string | null) =>
+      setHomeKey: (homeKey: string) =>
         appAtomRegistry.update(selectionAtom, (current) => ({ ...current, homeKey })),
       setLens: (lens: ConversationLens) =>
         appAtomRegistry.update(selectionAtom, (current) => ({ ...current, lens })),
@@ -81,10 +80,6 @@ export function ThreadConversationFilters(props: {
   }>;
 }) {
   const gt = useGT();
-  const selectDetail = useSelectWorkspaceDetail();
-  const openScratch = useAtomCommand(projectEnvironment.openScratch);
-  const starting = useRef(false);
-  const [isStarting, setIsStarting] = useState(false);
   const { controller, counts } = props;
   const { homeKey, lens } = controller.filter;
   const configs = useAtomValue(environmentServerConfigsAtom);
@@ -112,61 +107,9 @@ export function ThreadConversationFilters(props: {
   ] as const;
   const lensTitle = lenses.find((item) => item.id === lens)?.title ?? lenses[0].title;
   const coding = gt("Coding");
-  const currentHome = controller.home ? homeLabel(controller.home) : coding;
-  const selectedHome = controller.home;
-  const canOperate = useEnvironmentScope(
-    selectedHome?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
-  const canStart =
-    selectedHome !== undefined &&
-    canOperate &&
-    resolveHermesHomeModel(
-      configs.get(selectedHome.environmentId),
-      selectedHome.instanceId,
-      null,
-      controller.filter.liveEnvironmentIds.has(selectedHome.environmentId),
-    ) !== null;
-
-  async function startConversation() {
-    if (!selectedHome || !canStart || starting.current) return;
-    const { environmentId, instanceId } = selectedHome;
-    starting.current = true;
-    setIsStarting(true);
-    const isLiveAndAllowed = () =>
-      appAtomRegistry.get(environmentShell.statusAtom(environmentId)) === "live" &&
-      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-    const readConfig = () => appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
-    await (async () => {
-      await waitForComposerDraftsLoaded();
-      if (!resolveHermesHomeModel(readConfig(), instanceId, null, isLiveAndAllowed())) return;
-      const result = await openScratch({ environmentId, input: {} });
-      if (result._tag === "Failure") return;
-      const project = result.value;
-      const selection = resolveHermesHomeModel(
-        readConfig(),
-        instanceId,
-        project.id,
-        isLiveAndAllowed(),
-      );
-      if (project.environmentId !== environmentId || !selection) {
-        Dialog.alert(gt("Provider unavailable"));
-        return;
-      }
-      const draftId = createNewTaskDraft({ environmentId, projectId: project.id }, selection);
-      selectDetail({
-        name: "Thread",
-        params: { draft: { draftId, title: selectedHome.displayName } },
-      });
-    })()
-      .catch(() => {
-        Dialog.alert(gt("Could not open draft"));
-      })
-      .finally(() => {
-        starting.current = false;
-        setIsStarting(false);
-      });
-  }
+  const allHomes = gt("All", { $context: "conversation home filter" });
+  const currentHome =
+    homeKey === "all" ? allHomes : controller.home ? homeLabel(controller.home) : coding;
   return (
     <ScrollView
       className="grow-0"
@@ -178,9 +121,10 @@ export function ThreadConversationFilters(props: {
         <ListFilterMenu
           label={currentHome}
           accessibilityLabel={gt("Conversation home: {name}", { name: currentHome })}
-          active={homeKey !== null}
+          active={homeKey !== "all"}
           actions={[
-            { id: "coding", title: coding, state: homeKey === null ? "on" : "off" },
+            { id: "all", title: allHomes, state: homeKey === "all" ? "on" : "off" },
+            { id: "coding", title: coding, state: homeKey === "coding" ? "on" : "off" },
             ...controller.homes.map((home) => {
               const id = conversationHomeKey(home.environmentId, home.instanceId);
               return {
@@ -190,7 +134,7 @@ export function ThreadConversationFilters(props: {
               };
             }),
           ]}
-          onSelect={(id) => controller.setHomeKey(id === "coding" ? null : id)}
+          onSelect={(id) => controller.setHomeKey(id)}
         />
       ) : null}
       <ListFilterMenu
@@ -207,19 +151,6 @@ export function ThreadConversationFilters(props: {
         <Text className="text-sm text-muted-foreground">
           {gt("Not checked ({count})", { count: counts.unknown })}
         </Text>
-      ) : null}
-      {selectedHome ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("New conversation with {provider}", {
-            provider: selectedHome.displayName,
-          })}
-          disabled={!canStart || isStarting}
-          className="min-h-[44px] justify-center px-2 disabled:opacity-50"
-          onPress={() => void startConversation()}
-        >
-          <Text className="text-sm text-foreground">{gt("New conversation")}</Text>
-        </Pressable>
       ) : null}
     </ScrollView>
   );
