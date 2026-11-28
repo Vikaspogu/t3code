@@ -189,7 +189,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const m = useMessages();
   const projects = useProjects();
   const [searchText, setSearchText] = useState("");
-  const { projectScopes, selectedEnvironmentId, selectedProjectKey, setProject } = useNewTaskFlow();
+  const { projectScopes, selectedEnvironmentId, setProject } = useNewTaskFlow();
   const { state: catalogState } = useWorkspaceState();
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
@@ -263,20 +263,21 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     return { root, route: rootState?.routes[rootState.index - 1] };
   }
 
-  const changingDraft =
+  const previousRoute = previousThreadRoute().route;
+  const retargetingSavedDraft =
     routeDraftId === undefined &&
-    selectedProjectKey !== null &&
-    isDraftThreadRoute(previousThreadRoute().route);
+    isDraftThreadRoute(previousRoute) &&
+    previousRoute.params.draft.draftId !== undefined;
   const hermesHomes = useMemo(
     () =>
-      routeShareId === undefined && routeDraftId === undefined && !changingDraft
+      routeShareId === undefined && routeDraftId === undefined && !retargetingSavedDraft
         ? attachedHermesHomes(
             Array.from(serverConfigs).flatMap(([environmentId, config]) =>
               config.settings ? [[environmentId, config.settings] as const] : [],
             ),
           ).filter((home) => home.enabled)
         : [],
-    [changingDraft, routeShareId, routeDraftId, serverConfigs],
+    [retargetingSavedDraft, routeShareId, routeDraftId, serverConfigs],
   );
   const operatedHermesEnvironments = useEnvironmentsWithScope(
     hermesHomes,

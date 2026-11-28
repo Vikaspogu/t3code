@@ -5,7 +5,12 @@ import {
   ProviderInstanceId,
   type ServerSettings,
 } from "@t3tools/contracts";
-import { attachedHermesHomes, groupConversationsByHome } from "./conversationOrganization.ts";
+import {
+  attachedHermesHomes,
+  conversationHomeKey,
+  groupConversationsByHome,
+  resolveConversationHomeKey,
+} from "./conversationOrganization.ts";
 
 const environmentA = EnvironmentId.make("environment-a");
 const environmentB = EnvironmentId.make("environment-b");
@@ -92,5 +97,14 @@ describe("conversation organization", () => {
     expect(groupConversationsByHome([], homes).hermes).toEqual([
       { home: homes[0], conversations: [] },
     ]);
+  });
+  it("defaults to All and recovers a stale saved home", () => {
+    const homes = attachedHermesHomes([[environmentA, settings()]]);
+    const hermesKey = conversationHomeKey(environmentA, instanceId);
+    expect(resolveConversationHomeKey(homes, "all")).toBe("all");
+    expect(resolveConversationHomeKey(homes, "coding")).toBe("coding");
+    expect(resolveConversationHomeKey(homes, null)).toBe("coding");
+    expect(resolveConversationHomeKey(homes, hermesKey)).toBe(hermesKey);
+    expect(resolveConversationHomeKey(homes, "stale-home")).toBe("all");
   });
 });
