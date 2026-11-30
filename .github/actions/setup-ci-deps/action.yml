@@ -27,16 +27,20 @@ runs:
       id: vp
       shell: bash
       run: |
-        echo "version=$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)" >> "$GITHUB_OUTPUT"
+        version=$(sed -nE 's/^  vite-plus: ([0-9][^ ]*)$/\1/p' pnpm-workspace.yaml)
+        if [[ -z "$version" || "$version" == *$'\n'* ]]; then
+          echo "::error file=pnpm-workspace.yaml::Could not resolve a single vite-plus catalog pin"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
         echo "node=$(jq -r '.engines.node' package.json)" >> "$GITHUB_OUTPUT"
         echo "pnpm=$(jq -r '.packageManager' package.json)" >> "$GITHUB_OUTPUT"
 
     # Restore only: "Save Vite+" below writes the toolchain before this job
     # installs or runs project code.
-    # Pinned because release-desktop.yml signs builds with this action in the job.
+    # Pinned because release-orbit.yaml signs builds with this action in the job.
     - name: Restore Vite+
       id: vp_cache
-      if: steps.vp.outputs.version != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.vite-plus
@@ -68,12 +72,12 @@ runs:
 
     # vp downloads pnpm on first use, which would otherwise be after the save.
     - name: Fetch pnpm
-      if: steps.vp.outputs.version != '' && steps.vp_cache.outputs.cache-hit != 'true'
+      if: steps.vp_cache.outputs.cache-hit != 'true'
       shell: bash
       run: vp pm cache dir
 
     - name: Save Vite+
-      if: steps.vp.outputs.version != '' && steps.vp_cache.outputs.cache-hit != 'true'
+      if: steps.vp_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.vite-plus

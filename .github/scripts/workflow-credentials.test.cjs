@@ -200,6 +200,37 @@ test("the Orbit release never pushes source-version bumps", () => {
   assert.doesNotMatch(orbitRelease, /RELEASE_APP|create-github-app-token/);
 });
 
+test("Vite+ setup requires a catalog pin before installing the toolchain", () => {
+  const script = steps(read("actions/setup-ci-deps/action.yml"))
+    .find((step) => step.startsWith("name: Resolve Vite+ version\n"))
+    .split(/^ {6}run: \|\n/m)[1]
+    .replace(/^ {8}/gm, "");
+  for (const pin of ["1.8.0", "", "npm:vite-plus@1.8.0", "1.8.0\n  vite-plus: 1.9.0"]) {
+    const directory = mkdtempSync(join(tmpdir(), "t3-vp-pin-"));
+    try {
+      writeFileSync(join(directory, "pnpm-workspace.yaml"), `catalog:\n  vite-plus: ${pin}\n`);
+      writeFileSync(
+        join(directory, "package.json"),
+        JSON.stringify({ engines: { node: "26.13.1" }, packageManager: "pnpm@12.14.0" }),
+      );
+      const output = join(directory, "outputs");
+      const result = spawnSync("bash", ["-e", "-c", script], {
+        cwd: directory,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      });
+      if (pin === "1.8.0") {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(readFileSync(output, "utf8"), /^version=1\.8\.0$/m);
+      } else {
+        assert.notEqual(result.status, 0, `accepted unsupported vite-plus pin: ${pin}`);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test("the Vite+ toolchain is cached before the job installs or runs project code", () => {
   const names = Array.from(
     read("actions/setup-ci-deps/action.yml").matchAll(

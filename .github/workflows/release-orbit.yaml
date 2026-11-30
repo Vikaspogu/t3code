@@ -157,10 +157,10 @@ jobs:
         with:
           node-version-file: package.json
 
-      - name: Setup vite-plus
-        run: |
-          # Pin comes from the pnpm catalog so the two cannot drift apart.
-          npm install -g "vite-plus@$(grep -oP '^ *vite-plus: *\K[0-9.]+' pnpm-workspace.yaml)"
+      - name: Setup Vite+ toolchain
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
 
       - name: Install dependencies
         run: vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts...
@@ -268,10 +268,10 @@ jobs:
         with:
           node-version-file: package.json
 
-      - name: Setup vite-plus
-        run: |
-          # Pin comes from the pnpm catalog so the two cannot drift apart.
-          npm install -g "vite-plus@$(grep -oP '^ *vite-plus: *\K[0-9.]+' pnpm-workspace.yaml)"
+      - name: Setup Vite+ toolchain
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
 
       - name: Install dependencies
         run: vp install --filter=@t3tools/mobile...
@@ -425,10 +425,10 @@ jobs:
         with:
           node-version-file: package.json
 
-      - name: Setup vite-plus
-        run: |
-          # BSD grep on macOS has no -P; sed extracts the same catalog pin.
-          npm install -g "vite-plus@$(sed -n 's/^ *vite-plus: *\([0-9.]*\).*/\1/p' pnpm-workspace.yaml | head -1)"
+      - name: Setup Vite+ toolchain
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
 
       - name: Setup Rust
         # build:desktop compiles the resource-monitor crate; sysinfo 0.39

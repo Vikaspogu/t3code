@@ -21,7 +21,14 @@ it("declares the UnifiedPush connector service action", () => {
 
 const Job = Schema.Struct({
   if: Schema.optional(Schema.String),
-  steps: Schema.Array(Schema.Struct({ name: Schema.String, run: Schema.optional(Schema.String) })),
+  steps: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      run: Schema.optional(Schema.String),
+      uses: Schema.optional(Schema.String),
+      with: Schema.optional(Schema.Struct({ install: Schema.optional(Schema.String) })),
+    }),
+  ),
 });
 const workflow = Schema.decodeSync(
   fromYaml(
@@ -40,6 +47,19 @@ const workflow = Schema.decodeSync(
   ),
 )(NodeFS.readFileSync(new URL("../.github/workflows/release-orbit.yaml", import.meta.url), "utf8"));
 const decodeCall = Schema.decodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+it.each(["cli", "android", "macos"] as const)(
+  "bootstraps the managed toolchain before %s installs dependencies",
+  (job) => {
+    const steps = workflow.jobs[job].steps;
+    const setup = steps.findIndex((step) => step.uses === "./.github/actions/setup-ci-deps");
+    const install = steps.findIndex((step) => step.run?.startsWith("vp install"));
+    expect(setup).toBeGreaterThanOrEqual(0);
+    expect(install).toBeGreaterThan(setup);
+    expect(steps[setup]?.with?.install).toBe("false");
+    expect(steps.some((step) => /npm install -g ["']?vite-plus@/.test(step.run ?? ""))).toBe(false);
+  },
+);
 
 function shellStep(
   job: "release" | "publish",
