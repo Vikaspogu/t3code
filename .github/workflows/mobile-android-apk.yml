@@ -8,6 +8,9 @@ on:
   # release-orbit.yaml instead. Manual runs stay available.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: mobile-android-apk
   cancel-in-progress: false
