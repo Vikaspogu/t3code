@@ -58,12 +58,12 @@ it.effect("authenticates each release page until the requested channel is found"
     const httpClient = HttpClient.make((request) => {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.github.com");
-      assert.equal(url.pathname, "/repos/pingdotgg/t3code/releases");
+      assert.equal(url.pathname, "/repos/Vikaspogu/t3code/releases");
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
       pages.push(page);
-      const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
+      const tag_name = page === "1" ? "orbit-v1.2.4-preview.20260101.1" : "orbit-v1.2.3";
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
     });
     const version = yield* resolveNewestVersion("stable").pipe(
@@ -85,11 +85,11 @@ it.effect(
         const releases =
           request.headers.authorization === "Bearer cli-token"
             ? [
-                { tag_name: "v1.2.5", draft: true },
-                { tag_name: "v1.2.5-preview.20261112.4603", draft: true },
-                { tag_name: "v1.2.4" },
+                { tag_name: "orbit-v1.2.5", draft: true },
+                { tag_name: "orbit-v1.2.5-preview.20261112.4603", draft: true },
+                { tag_name: "orbit-v1.2.4" },
               ]
-            : [{ tag_name: "v1.2.4" }];
+            : [{ tag_name: "orbit-v1.2.4" }];
         return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(releases)));
       });
 
@@ -119,7 +119,7 @@ it.effect(
       );
       assert.equal(
         unauthenticated.message,
-        "No published preview release was found. If it's behind auth, run `t3 update --channel preview --github-token $(gh auth token)`.",
+        'No published preview release was found. If it\'s behind auth, run `GH_TOKEN="$(gh auth token)" t3 update --channel preview`.',
       );
 
       const rejected = yield* resolveNewestVersion("preview", "bad-token").pipe(
@@ -915,7 +915,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
     ),
   );
 
-  it.effect("suggests rerunning with --github-token when an unauthenticated release 404s", () =>
+  it.effect("suggests rerunning with GH_TOKEN when an unauthenticated release 404s", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -961,7 +961,7 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
 
       assert.equal(
         error.message,
-        "No release archive was found for t3@99.0.0. If it's behind auth, run `t3 update 99.0.0 --yes --github-token $(gh auth token)`.",
+        'No release archive was found for t3@99.0.0. If it\'s behind auth, run `GH_TOKEN="$(gh auth token)" t3 update 99.0.0 --yes`.',
       );
     }).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),

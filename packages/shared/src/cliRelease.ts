@@ -37,11 +37,15 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
 
 const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
 
+export function cliReleaseTagName(version: string): string {
+  return `${CLI_RELEASE_TAG_PREFIX}${version}`;
+}
+
 export function cliReleaseDownloadBaseUrl(
   version: string,
   baseUrl: string | undefined = CLI_RELEASE_DEFAULT_BASE_URL,
 ): string {
-  return `${(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL).replace(/\/+$/, "")}/${CLI_RELEASE_TAG_PREFIX}${version}`;
+  return `${(baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL).replace(/\/+$/, "")}/${cliReleaseTagName(version)}`;
 }
 
 /** `segments` added to `baseUrl`'s path, keeping its query, such as a signed mirror URL's token. */
@@ -59,7 +63,7 @@ export function cliReleaseAssetUrl(
 ): string {
   return releaseAssetUrl(
     baseUrl?.trim() || CLI_RELEASE_DEFAULT_BASE_URL,
-    `${CLI_RELEASE_TAG_PREFIX}${version}`,
+    cliReleaseTagName(version),
     fileName,
   );
 }

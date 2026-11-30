@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
 const {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +17,7 @@ const { setMobileVersion } = require("./set-mobile-version.cjs");
 const { RELEASE_PACKAGE_FILES, setReleaseVersion } = require("./set-release-version.cjs");
 
 const read = (path) => readFileSync(join(__dirname, "..", path), "utf8");
+const orbitRelease = read("workflows/release-orbit.yaml");
 
 function jobs(path) {
   const body = read(path).split(/^jobs:\n/m)[1];
@@ -33,27 +35,27 @@ const runsProjectCode = (block) =>
     block,
   );
 
-test("npm publishing is bound to the environment that admits only main and v* tags", () => {
-  const publish = jobs("workflows/release.yml").publish_cli;
-  assert.match(publish, /^ {6}id-token: write$/m);
-  assert.match(publish, /^ {4}environment: production$/m);
+test("Orbit keeps upstream npm publishing disabled", () => {
+  assert.equal(existsSync(join(__dirname, "../workflows/release.yml")), false);
+  assert.doesNotMatch(orbitRelease, /id-token: write|NPM_TOKEN|npm publish/);
 });
 
-test("the web preview gives the Vercel token to the deploy step only, after an install without lifecycle scripts", () => {
-  const deploy = jobs("workflows/web-preview.yml").deploy;
-  assert.doesNotMatch(deploy.split(/^ {4}steps:\n/m)[0], /secrets\./);
-  const withSecrets = steps(deploy).filter((step) => step.includes("secrets."));
-  assert.equal(withSecrets.length, 1);
-  assert.match(withSecrets[0], /name: Deploy preview/);
-  assert.match(deploy, /run-install: \|\n {12}args:\n {14}- --ignore-scripts\n/);
+test("Orbit keeps upstream Vercel previews disabled", () => {
+  assert.equal(existsSync(join(__dirname, "../workflows/web-preview.yml")), false);
+  assert.doesNotMatch(orbitRelease, /VERCEL_TOKEN|vercel deploy/);
 });
 
 const mobileWorkflows = [
-  "workflows/mobile-eas-preview.yml",
   "workflows/mobile-eas-preview-build.yml",
-  "workflows/mobile-eas-production.yml",
   "workflows/mobile-eas-production-build.yml",
 ];
+
+for (const variant of ["preview", "production"]) {
+  test(`Orbit keeps the upstream mobile ${variant} deployment entrypoint disabled`, () => {
+    assert.equal(existsSync(join(__dirname, `../workflows/mobile-eas-${variant}.yml`)), false);
+    assert.match(read(`workflows/mobile-eas-${variant}-build.yml`), /^  workflow_call:$/m);
+  });
+}
 
 for (const path of mobileWorkflows) {
   test(`${path}: no job that installs or builds can push to the repository`, () => {
@@ -183,31 +185,19 @@ test("the store build record job runs the workflow's own action and passes the b
   assert.match(record, /^ {10}commit: \$\{\{ inputs\.sha \}\}$/m);
 });
 
-test("release deploys give the Vercel token to the deploy step only", () => {
-  const all = jobs("workflows/release.yml");
-  for (const name of ["build_web", "build_marketing"]) {
-    assert.doesNotMatch(all[name].split(/^ {4}steps:\n/m)[0], /secrets\.VERCEL/);
-    const withToken = steps(all[name]).filter((step) => step.includes("secrets.VERCEL_TOKEN"));
-    assert.equal(withToken.length, 1);
-    assert.match(withToken[0], /name: Build staged deployment/);
-  }
+test("the Orbit release never receives Vercel deployment credentials", () => {
+  assert.doesNotMatch(orbitRelease, /secrets\.VERCEL|VERCEL_TOKEN|vercel deploy/);
+  assert.equal(existsSync(join(__dirname, "../workflows/release.yml")), false);
 });
 
-test("the version override token covers this repository only", () => {
-  const { version, production } = jobs("workflows/mobile-eas-production.yml");
-  const mint = steps(version).find((step) => step.includes("create-github-app-token"));
-  assert.doesNotMatch(mint, /^\s+(?:owner|repositories):/m);
-  assert.match(mint, /^\s+permission-contents: write$/m);
-  assert.doesNotMatch(production, /RELEASE_APP|create-github-app-token/);
+test("Orbit version inputs do not mint repository-app credentials", () => {
+  assert.doesNotMatch(orbitRelease, /RELEASE_APP|create-github-app-token/);
+  assert.match(orbitRelease, /DISPATCH_VERSION: \$\{\{ inputs\.version \}\}/);
 });
 
-test("the release version bump is pushed by a job that installs nothing, with a token for this repository only", () => {
-  const { finalize } = jobs("workflows/release.yml");
-  const mint = steps(finalize).find((step) => step.includes("create-github-app-token"));
-  assert.doesNotMatch(mint, /^\s+(?:owner|repositories):/m);
-  assert.match(mint, /^\s+permission-contents: write$/m);
-  assert.ok(!runsProjectCode(finalize), "finalize holds a write token and runs code");
-  assert.match(finalize, /run: node \.github\/scripts\/set-release-version\.cjs /);
+test("the Orbit release never pushes source-version bumps", () => {
+  assert.doesNotMatch(orbitRelease, /\bgit\s+(?:commit|push)\b|set-release-version\.cjs/);
+  assert.doesNotMatch(orbitRelease, /RELEASE_APP|create-github-app-token/);
 });
 
 test("the Vite+ toolchain is cached before the job installs or runs project code", () => {
