@@ -187,7 +187,7 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
-import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
+import { DEFAULT_SIDEBAR_ROW_LAYOUT, resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
@@ -4119,13 +4119,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         ? folderRowsMultiline
                           ? "folder-multiline"
                           : "folder"
-                        : isFilteringConversations || isCard
-                          ? pinnedStatusEnabled
-                            ? "organization"
-                            : "card"
-                          : "slim";
+                        : isFilteringConversations
+                          ? "card"
+                          : isCard
+                            ? pinnedStatusEnabled
+                              ? "organization"
+                              : "card"
+                            : "slim";
                       const isCompactPinnedPreview =
-                        rowVariant === "organization" &&
+                        (rowVariant === "organization" ||
+                          (isFilteringConversations && rowVariant === "card")) &&
                         pinnedPreviewThread !== null &&
                         threadShellKey(thread) === threadShellKey(pinnedPreviewThread);
                       const bindings = scheduledTaskBindings
@@ -4157,16 +4160,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           scheduleTriggerLabel={scheduleTriggerLabel}
                           variant={rowVariant}
                           organizationEnabled={
-                            pinnedStatusEnabled &&
-                            !folderRow &&
-                            (isFilteringConversations || isCard)
+                            rowVariant === "organization" ||
+                            (isFilteringConversations && rowVariant === "card")
                           }
                           compactPinnedPreview={isCompactPinnedPreview}
                           preserveFailedStatus={
                             isCompactPinnedPreview &&
                             resolveSidebarThreadStatus(thread) === "failed"
                           }
-                          layout={rowLayout}
+                          layout={isFilteringConversations ? DEFAULT_SIDEBAR_ROW_LAYOUT : rowLayout}
                           navigationParent={
                             isFilteringConversations
                               ? undefined

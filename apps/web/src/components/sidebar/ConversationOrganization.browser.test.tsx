@@ -319,6 +319,10 @@ async function mount() {
 
 it("shows trigger text only for directly bound T3 tasks in the row's environment", async () => {
   using _fixture = setup();
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local, label: "Local machine" },
+    { environmentId: remote, label: "Remote machine" },
+  ]);
   const threadId = ThreadId.make("alert-thread");
   const task: ScheduledTask = {
     id: ScheduledTaskId.make("daily"),
@@ -354,6 +358,7 @@ it("shows trigger text only for directly bound T3 tasks in the row's environment
         projectId: project(environmentId).id,
         modelSelection: { instanceId: alpha, model: "m" },
         title: `Alerts on ${environmentId}`,
+        hasPendingApprovals: true,
       }),
     ),
   );
@@ -361,6 +366,23 @@ it("shows trigger text only for directly bound T3 tasks in the row's environment
   await expect.element(screen.getByText("Alerts on remote")).toBeVisible();
   await expect.element(screen.getByText("Schedule: Daily digest")).toBeVisible();
   await expect.element(screen.getByText("Schedule: Unbound digest")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("radio", { name: /^Needs input\s*2$/ }));
+  const localTitle = screen
+    .getByText("Alerts on local", { exact: true })
+    .elements()
+    .find((element) => element.closest("[data-sidebar-row]"))!;
+  const localRow = localTitle.closest("[data-sidebar-row]");
+  expect(localRow?.textContent).toContain("Schedule: Daily digest");
+  expect(localRow?.textContent).toContain("Local machine");
+  expect(localTitle.parentElement?.textContent).not.toContain("Schedule: Daily digest");
+  expect(localTitle.parentElement?.textContent).not.toContain("Local machine");
+  const remoteTitle = screen
+    .getByText("Alerts on remote", { exact: true })
+    .elements()
+    .find((element) => element.closest("[data-sidebar-row]"))!;
+  const remoteRow = remoteTitle.closest("[data-sidebar-row]");
+  expect(remoteRow?.textContent).toContain("Remote machine");
+  expect(remoteTitle.parentElement?.textContent).not.toContain("Remote machine");
 });
 it("opens attached homes without creating scratch resources and preserves legacy-off rendering", async () => {
   using _fixture = setup();
@@ -1389,6 +1411,22 @@ it("summarizes every collapsed pin, discloses hidden pins, and keeps a visited f
     .element(filteredFailedRow!)
     .toHaveAccessibleName("Failed monitor, Failed, Cluster Alpha");
   expect(filteredFailedRow?.textContent).toContain("agent stopped");
+  await userEvent.hover(filteredFailedRow!);
+  await expect.element(screen.getByText("Failed", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("agent stopped", { exact: true })).toBeVisible();
+  await act(() => {
+    screen.getByText("Failed", { exact: true }).element().textContent = "Fehlgeschlagen";
+    screen.getByText("agent stopped", { exact: true }).element().textContent =
+      "Agent wurde unerwartet beendet";
+  });
+  const filteredSettleButton = screen
+    .getByRole("button", { name: "Settle thread" })
+    .elements()
+    .find((button) => filteredFailedRow!.contains(button))!;
+  const filteredSettleRect = filteredSettleButton.getBoundingClientRect();
+  const filteredRowRect = filteredFailedRow!.getBoundingClientRect();
+  expect(filteredSettleRect.left).toBeGreaterThanOrEqual(filteredRowRect.left);
+  expect(filteredSettleRect.right).toBeLessThanOrEqual(filteredRowRect.right);
   await userEvent.click(screen.getByRole("radio", { name: /^All\s*4$/ }));
   await userEvent.click(screen.getByRole("button", { name: /^Pinned/ }));
   const expandedFilteredFailedRow = screen
