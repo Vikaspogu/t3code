@@ -84,7 +84,7 @@ class SelfHostedPushTest : AgentNotificationsFixture() {
     val instance = enroll()
     SelfHostedPush.onMessage(context, message(), instance)
     val notification = manager.activeNotifications.single()
-    assertEquals("t3-agent-alert", notification.tag)
+    assertEquals("t3-agent-alert-thread:environment:thread", notification.tag)
     assertEquals("Approval needed", notification.notification.extras.getString(Notification.EXTRA_TITLE))
     assertTrue(SelfHostedPush.status(context).contains("verified"))
     SelfHostedPush.onMessage(context, message(), instance)
@@ -217,13 +217,13 @@ class SelfHostedPushTest : AgentNotificationsFixture() {
   fun unknownOrRepeatedDisableCannotClearCloudConfiguration() {
     SelfHostedPush.disable(context, "unknown")
     AgentNotifications.receive(context, update("cloud-first", false))
-    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-alert" })
+    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-alert-thread:environment/thread" })
     enroll()
     SelfHostedPush.disable(context, "environment")
     AgentNotifications.configure(context, "device", "user", "t3code-dev", true)
     SelfHostedPush.disable(context, "environment")
     AgentNotifications.receive(context, update("cloud-after", false))
-    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-alert" })
+    assertEquals(1, manager.activeNotifications.count { it.tag == "t3-agent-alert-thread:environment/thread" })
   }
   @Test
   fun ipv6OriginIsCanonicalizedForEnrollment() {
