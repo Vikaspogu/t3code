@@ -165,7 +165,7 @@ export interface Preferences {
   readonly mathRenderingEnabled?: boolean;
   /** Unset means off: crash reports are sent only after the user opts in. */
   readonly crashReportsEnabled?: boolean;
-  /** Unset means on: connection traces are sent unless the user turns them off. */
+  /** Unset means off: connection traces are sent only after the user opts in. */
   readonly connectionTracesEnabled?: boolean;
   readonly connectOnboardingOptOutAccounts?: ReadonlyArray<string>;
   readonly collapsedProjectGroups?: readonly string[];
