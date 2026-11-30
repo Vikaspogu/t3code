@@ -223,7 +223,7 @@ export function SidebarSectionHeader(props: {
           <>
             {dot ? (
               <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>
-                <span className="sr-only">{FOLDER_DOT_LABEL[dot]}</span>
+                <span className="sr-only">{m(FOLDER_DOT_LABEL[dot])}</span>
               </span>
             ) : null}
             <span
