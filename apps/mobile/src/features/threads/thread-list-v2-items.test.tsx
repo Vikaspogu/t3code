@@ -73,9 +73,21 @@ vi.mock("../../components/EnvironmentMachineSymbol", () => ({
 }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }));
 vi.mock("../../lib/copyThreadReference", () => ({ copyThreadReference: vi.fn() }));
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentPresentations: { presentationsAtom: Atom.make(new Map()) } };
+});
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
-vi.mock("../../state/thread-order", () => ({ threadArrangementOpenAtom: {} }));
-vi.mock("../../state/threads", () => ({ threadEnvironment: vi.fn() }));
+vi.mock("../../state/thread-order", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { threadArrangementOpenAtom: Atom.make(false) };
+});
+vi.mock("../../state/threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    threadEnvironment: Object.assign(vi.fn(), { pendingSyncAtom: () => Atom.make(new Set()) }),
+  };
+});
 vi.mock("../../state/pending-new-tasks-model", () => ({
   pendingDraftBranchNeedsRefs: vi.fn(),
   resolvePendingDraftBranch: vi.fn(),
@@ -90,10 +102,13 @@ vi.mock("../home/threadArchive", () => ({ threadCanArchive: () => false }));
 vi.mock("../../lib/runtime", () => ({ runtime: {} }));
 vi.mock("./use-visible-second-clock", () => ({ useVisibleSecondClock: () => 0 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
-vi.mock("../../state/server", () => ({
-  environmentServerConfigsAtom: {},
-  serverEnvironment: { createGuestShare: { permissionAtom: () => ({}) } },
-}));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentServerConfigsAtom: Atom.make(new Map()),
+    serverEnvironment: { createGuestShare: { permissionAtom: () => Atom.make(false) } },
+  };
+});
 vi.mock("../../components/ui/RowPressable", () => ({
   RowPressable: (props: {
     readonly children?: ReactNode;
@@ -124,16 +139,22 @@ vi.mock("./thread-list-v2-row-appearance", () => ({
   getThreadListV2RowAppearance: () => ({}),
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/session", () => ({
+  useEnvironmentScope: () => false,
+  useEnvironmentScopeDenied: () => false,
+}));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 14, lineHeight: 20 }),
 }));
+vi.mock("../../state/threadHandoff", () => ({ useCanMoveThreads: () => false }));
 vi.mock("./useCanShareWithGuest", () => ({ useCanShareWithGuest: () => false }));
 vi.mock("../../state/use-thread-pr", () => ({ useThreadPr: () => null }));
 vi.mock("../home/swipe-row-activation", () => ({ useSwipeRowDormant: () => false }));
 vi.mock("../../lib/clock", () => ({ useNowAfter: () => Date.parse("2026-06-02T00:00:00.000Z") }));
 vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => null }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+
+import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "@t3tools/client-runtime/thread-row-layout";
 
 import { ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 
@@ -240,6 +261,8 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
     wokeAt: null,
     timeLabel: "Just now",
     snoozePresetMinute: "2026-06-02T00:00:00.000Z",
+    resolvedSnoozePresets: undefined,
+    rowLayout: DEFAULT_SIDEBAR_ROW_LAYOUT,
     project: null,
     providers: undefined,
     providerInstance: null,

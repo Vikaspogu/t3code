@@ -243,15 +243,39 @@ it.live.each([
                 reserved!.session_id,
                 "another-attempt",
               ),
-              "a different attempt must not adopt the original reservation",
+              "a different attempt cannot read the reservation before reserving it",
             );
             assert.throws(
               () =>
                 realReserve.call(persisted, {
                   ...reserveTextTurn.mock.calls[0]![0],
                   attemptId: "another-attempt",
+                  text: "different input",
                 }),
               "different input or identity",
+            );
+            assert.deepEqual(
+              realReserve.call(persisted, {
+                ...reserveTextTurn.mock.calls[0]![0],
+                attemptId: "another-attempt",
+              }),
+              reserved,
+              "a retry of the same run and input must reuse the durable reservation",
+            );
+            assert.isTrue(
+              HermesSessionStore.hasReservedTurn(
+                stateDir,
+                threadId,
+                projection.runs[0]!.id,
+                reserved!.session_id,
+                "another-attempt",
+              ),
+            );
+            // Restore the original attempt before exercising its restart recovery below.
+            assert.deepEqual(
+              realReserve.call(persisted, reserveTextTurn.mock.calls[0]![0]),
+              reserved,
+              "the original attempt must retain the same reservation when it resumes",
             );
           } finally {
             persisted.close();

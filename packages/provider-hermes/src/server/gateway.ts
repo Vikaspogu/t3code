@@ -352,6 +352,7 @@ export class HermesGateway {
         }
         return;
       }
+      if (typeof message.id !== "string") return;
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);

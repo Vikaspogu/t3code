@@ -350,7 +350,7 @@ it.live("keeps checkpoint finalization working without requesting user attention
             (stored) =>
               stored.event.type === "run.updated" &&
               stored.event.payload.id === task.runId &&
-              stored.event.payload.status === "waiting",
+              stored.event.payload.status === "completed",
           ),
           Stream.runHead,
         );
@@ -693,7 +693,7 @@ it.live.each(["restart", "failed", "completed"] as const)(
                   (stored) =>
                     stored.event.type === "run.updated" &&
                     stored.event.payload.id === setup.task.runId &&
-                    stored.event.payload.status === "waiting",
+                    stored.event.payload.status === "completed",
                 ),
                 Stream.runHead,
                 Effect.orDie,
