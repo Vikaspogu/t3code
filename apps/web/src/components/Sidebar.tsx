@@ -4027,13 +4027,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           ? folderRowsMultiline
                             ? "folder-multiline"
                             : "folder"
-                          : isFilteringConversations || isCard
-                            ? pinnedStatusEnabled
-                              ? "organization"
-                              : "card"
-                            : "slim";
+                          : isFilteringConversations
+                            ? "card"
+                            : isCard
+                              ? pinnedStatusEnabled
+                                ? "organization"
+                                : "card"
+                              : "slim";
                         const isCompactPinnedPreview =
-                          rowVariant === "organization" &&
+                          (rowVariant === "organization" ||
+                            (isFilteringConversations && rowVariant === "card")) &&
                           pinnedPreviewThread !== null &&
                           threadShellKey(thread) === threadShellKey(pinnedPreviewThread);
                         const bindings = scheduledTaskBindings
@@ -4065,9 +4068,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             scheduleTriggerLabel={scheduleTriggerLabel}
                             variant={rowVariant}
                             organizationEnabled={
-                              pinnedStatusEnabled &&
-                              !folderRow &&
-                              (isFilteringConversations || isCard)
+                              rowVariant === "organization" ||
+                              (isFilteringConversations && rowVariant === "card")
                             }
                             compactPinnedPreview={isCompactPinnedPreview}
                             preserveFailedStatus={
