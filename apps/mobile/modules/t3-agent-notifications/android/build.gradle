@@ -27,9 +27,30 @@ dependencies {
   testImplementation 'org.robolectric:robolectric:4.16.1'
 }
 
-// Expo compiles modules with Java 17; Robolectric's Android 16 runtime needs 21.
+// Keep every runtime in the test SDK matrix; resolve each separately to avoid version conflict selection.
+def robolectricRuntimes = [
+  '7.0.0_r1-robolectric-r1-i7',
+  '7.1.0_r7-robolectric-r1-i7',
+  '8.0.0_r4-robolectric-r1-i7',
+  '13-robolectric-9030017-i7',
+  '16-robolectric-13921718-i7',
+].collect { version ->
+  configurations.detachedConfiguration(
+    dependencies.create("org.robolectric:android-all-instrumented:$version")
+  ).tap { transitive = false }
+}
+def robolectricRuntimeDirectory = layout.buildDirectory.dir('robolectric-runtimes')
+def prepareRobolectricRuntimes = tasks.register('prepareRobolectricRuntimes', Sync) {
+  from(robolectricRuntimes)
+  into(robolectricRuntimeDirectory)
+}
+
 tasks.withType(Test).configureEach {
-  systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+  dependsOn(prepareRobolectricRuntimes)
+  inputs.dir(robolectricRuntimeDirectory).withPropertyName('robolectricRuntimes').withPathSensitivity(PathSensitivity.RELATIVE)
+  systemProperty 'robolectric.dependency.dir', robolectricRuntimeDirectory.get().asFile.absolutePath
+  testLogging.exceptionFormat = 'full'
+  // Expo compiles modules with Java 17; Robolectric's Android 16 runtime needs 21.
   javaLauncher = javaToolchains.launcherFor {
     languageVersion = JavaLanguageVersion.of(21)
   }
