@@ -1749,6 +1749,10 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    openItemsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:open-items:live",
+      tag: WS_METHODS.openItemsSubscribe,
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
@@ -2045,6 +2049,18 @@ export function createServerEnvironmentAtoms<R, E>(
     signalProcess: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:signal-process",
       tag: WS_METHODS.serverSignalProcess,
+    }),
+    addOpenItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:add",
+      tag: WS_METHODS.openItemsAdd,
+    }),
+    updateOpenItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:update",
+      tag: WS_METHODS.openItemsUpdate,
+    }),
+    deleteOpenItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:delete",
+      tag: WS_METHODS.openItemsDelete,
     }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",

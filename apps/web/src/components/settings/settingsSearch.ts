@@ -532,6 +532,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "open-items",
+    title: msg("Open items"),
+    to: "/settings/general",
+    scope: "environment-defaults",
+    searchTerms: [msg("open items follow up todo reminders waiting on due date snooze")],
+  },
+  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",

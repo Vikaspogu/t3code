@@ -550,6 +550,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarPinnedStatusEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarPinnedStatusEnabled
       ? [gt("Conversation organization")]
       : []),
+    ...(settings.openItemsEnabled !== DEFAULT_UNIFIED_SETTINGS.openItemsEnabled
+      ? [gt("Open items")]
+      : []),
     ...(settings.sidebarAutoSettleAfterDays !== DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays
       ? [gt("Auto-settle inactive threads")]
       : []),
@@ -747,6 +750,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
       sidebarPinnedStatusEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarPinnedStatusEnabled,
+      openItemsEnabled: DEFAULT_UNIFIED_SETTINGS.openItemsEnabled,
       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
@@ -1021,6 +1025,32 @@ export function GeneralSettingsPanel() {
                 updateSettings({ sidebarPinnedStatusEnabled: Boolean(checked) })
               }
               aria-label={gt("Conversation organization")}
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["openItemsEnabled"]}
+          {...setting("open-items")}
+          description={gt(
+            "Show Open items in the sidebar to track what needs you and what you are waiting on.",
+          )}
+          resetAction={
+            settings.openItemsEnabled !== DEFAULT_UNIFIED_SETTINGS.openItemsEnabled ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset Open items to default")}
+                onClick={() =>
+                  updateSettings({ openItemsEnabled: DEFAULT_UNIFIED_SETTINGS.openItemsEnabled })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["openItemsEnabled"]}
+              checked={settings.openItemsEnabled}
+              onCheckedChange={(checked) => updateSettings({ openItemsEnabled: Boolean(checked) })}
+              aria-label={gt("Open items")}
             />
           }
         />

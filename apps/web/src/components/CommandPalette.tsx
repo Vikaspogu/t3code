@@ -65,6 +65,7 @@ import {
   ArrowLeftIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
+  CircleDotIcon,
   CheckIcon,
   ChevronRightIcon,
   CornerLeftUpIcon,
@@ -146,6 +147,7 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { useCanAddOpenItem } from "../state/openItems";
 import {
   useAnyEnvironmentHiding,
   useDelegatedUnderParent,
@@ -531,6 +533,7 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const canAddOpenItem = useCanAddOpenItem();
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
@@ -1871,6 +1874,18 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (canAddOpenItem) {
+    actionItems.push({
+      kind: "action",
+      value: "action:add-open-item",
+      searchTerms: ["open items", "todo", "follow up", "reminder", "waiting", "add"],
+      title: gt("Add open item"),
+      icon: <CircleDotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/open-items" });
+      },
+    });
+  }
   for (const direction of [1, -1] as const) {
     const title =
       direction === 1 ? gt("Focus Next Workspace Area") : gt("Focus Previous Workspace Area");

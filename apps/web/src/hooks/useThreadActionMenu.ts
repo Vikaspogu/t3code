@@ -43,6 +43,7 @@ import {
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { useCanAddOpenItem } from "../state/openItems";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
@@ -79,6 +80,7 @@ export function useThreadActionMenu(input: {
   const router = useRouter();
   const projects = useProjects();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const canAddOpenItem = useCanAddOpenItem();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const logicalProjectKeyByPhysicalKey = buildPhysicalToLogicalProjectKeyMap({
     projects,
@@ -157,6 +159,7 @@ export function useThreadActionMenu(input: {
       canContinueElsewhere:
         threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
       canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      canAddOpenItem: canAddOpenItem && threadRef.environmentId === primaryEnvironmentId,
     });
     const run = async (action: ThreadActionMenuId) => {
       const api = readLocalApi();
@@ -280,6 +283,9 @@ export function useThreadActionMenu(input: {
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);
+          return;
+        case "add-open-item":
+          void router.navigate({ to: "/open-items", search: { threadId: threadRef.threadId } });
           return;
         case "turn-into-project": {
           const result = await turnThreadIntoProject(threadRef);
