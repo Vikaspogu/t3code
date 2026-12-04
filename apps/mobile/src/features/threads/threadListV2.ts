@@ -712,6 +712,7 @@ export interface ThreadListV2Item {
   readonly preserveFailedStatus?: boolean;
   readonly compactPinnedPreview?: boolean;
   readonly outsideFilter?: boolean;
+  readonly hermesHome?: boolean;
 }
 
 export interface ThreadListConversationFilter {
@@ -797,6 +798,7 @@ export interface ThreadListV2PendingListItem {
   readonly pendingTask: PendingNewTask;
   readonly showPendingDivider: boolean;
   readonly outsideFilter?: boolean;
+  readonly hermesHome?: boolean;
   readonly showTrailingDivider: boolean;
 }
 
@@ -904,6 +906,7 @@ export function threadListV2ListItemsAreEqual(
         previous.item.compactPinnedPreview === item.item.compactPinnedPreview &&
         previous.item.preserveFailedStatus === item.item.preserveFailedStatus &&
         previous.item.outsideFilter === item.item.outsideFilter &&
+        previous.item.hermesHome === item.item.hermesHome &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -920,6 +923,7 @@ export function threadListV2ListItemsAreEqual(
         previous.pendingTask === item.pendingTask &&
         previous.showPendingDivider === item.showPendingDivider &&
         previous.outsideFilter === item.outsideFilter &&
+        previous.hermesHome === item.hermesHome &&
         previous.showTrailingDivider === item.showTrailingDivider
       );
     case "v2-pinned-shelf":
@@ -1085,6 +1089,7 @@ export function buildThreadListV2ListItems(input: {
   const toPendingListItems = (
     tasks: ReadonlyArray<PendingNewTask>,
     outsideFilter = false,
+    hermesHome = false,
   ): ThreadListV2ListItem[] =>
     tasks.map((pendingTask, index): ThreadListV2ListItem => ({
       type: "v2-pending",
@@ -1092,6 +1097,7 @@ export function buildThreadListV2ListItems(input: {
       pendingTask,
       showPendingDivider: !outsideFilter && index === 0,
       ...(outsideFilter && index === 0 ? { outsideFilter: true } : {}),
+      ...(hermesHome ? { hermesHome: true } : {}),
       showTrailingDivider: false,
     }));
   const groupedPending =
@@ -1167,7 +1173,7 @@ export function buildThreadListV2ListItems(input: {
       dot: hermesHome.dot,
       disabled: shelfDisabled,
     });
-    result.push(...toPendingListItems(visibleHomePending));
+    result.push(...toPendingListItems(visibleHomePending, false, true));
     result.push(...threadItems.slice(hermesHome.startIndex, hermesHome.endIndex));
   }
   const idleStart = input.hermesHomes?.at(-1)?.endIndex ?? pinnedShelfHeaderIndex ?? 0;
@@ -1680,6 +1686,7 @@ export function buildThreadListV2Items(input: {
         variant: "card",
         snoozed: false,
         pinned: false,
+        hermesHome: true,
         wokeAt: resolveThreadListV2WokeAt(thread, { now }),
         isLast: false,
       });

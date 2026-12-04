@@ -634,8 +634,10 @@ describe("buildThreadListV2Items", () => {
       idleShelfExpanded: true,
     });
     expect(
-      listItems.map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.type)),
-    ).toEqual(["v2-hermes-home", hermes.id, "v2-idle-shelf", coding.id]);
+      listItems.map((item) =>
+        item.type === "v2-thread" ? [item.item.thread.id, item.item.hermesHome] : item.type,
+      ),
+    ).toEqual(["v2-hermes-home", [hermes.id, true], "v2-idle-shelf", [coding.id, undefined]]);
 
     const collapsedLayout = buildThreadListV2Items({
       threads: [coding, hermes],
@@ -736,12 +738,18 @@ describe("buildThreadListV2Items", () => {
     expect(
       draftExpanded.map((item) =>
         item.type === "v2-thread"
-          ? item.item.thread.id
+          ? [item.item.thread.id, item.item.hermesHome]
           : item.type === "v2-pending"
-            ? item.pendingTask.key
+            ? [item.pendingTask.key, item.hermesHome]
             : item.type,
       ),
-    ).toEqual(["v2-hermes-home", "draft-task:draft-hermes", hermes.id, "v2-idle-shelf", coding.id]);
+    ).toEqual([
+      "v2-hermes-home",
+      ["draft-task:draft-hermes", true],
+      [hermes.id, true],
+      "v2-idle-shelf",
+      [coding.id, undefined],
+    ]);
 
     const collapsedHomeWithDraft = buildThreadListV2Items({
       threads: [coding, hermes],

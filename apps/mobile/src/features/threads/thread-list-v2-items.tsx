@@ -716,6 +716,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   readonly pane?: "screen" | "sidebar";
   readonly showPendingDivider: boolean;
   readonly outsideFilter?: boolean;
+  readonly hermesHome?: boolean;
   readonly showTrailingDivider?: boolean;
   readonly onSelectPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
@@ -794,11 +795,14 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     [onDeletePendingTask, pendingTask],
   );
 
-  const titleTextInset = props.project ? projectIconSize + 8 : 0;
+  const showProjectFavicon = Boolean(
+    props.project && !(props.hermesHome && props.project.isScratch === true),
+  );
+  const titleTextInset = showProjectFavicon ? projectIconSize + 8 : 0;
   const rowContent = (
     <>
       <View className="flex-row items-start gap-2">
-        {props.project ? (
+        {showProjectFavicon && props.project ? (
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={pendingTask.environmentId}
@@ -1012,6 +1016,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly preserveFailedStatus?: boolean;
   readonly compactPinnedPreview?: boolean;
   readonly outsideFilter?: boolean;
+  readonly hermesHome?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
@@ -1699,7 +1704,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       selected ? selectedThreadRowColors.foregroundClassName : rowAppearance.foregroundClassName,
       isRegeneratingTitle && "opacity-55",
     ),
-    project: props.project,
+    project: props.hermesHome && props.project?.isScratch === true ? null : props.project,
     branch: thread.branch,
     issues: thread.issues,
     pr,
@@ -1709,12 +1714,16 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     environmentLabel: props.environmentLabel,
     environmentMachine: props.environmentMachine,
     agents: providerInstance
-      ? {
-          instance: providerInstance,
-          iconUrl: providerIconUrl,
-          nameLabel: providerNameLabel,
-          earlier: providerStack.slice(0, -1),
-        }
+      ? props.hermesHome
+        ? providerStack.length > 1
+          ? { earlier: providerStack.slice(0, -1) }
+          : null
+        : {
+            instance: providerInstance,
+            iconUrl: providerIconUrl,
+            nameLabel: providerNameLabel,
+            earlier: providerStack.slice(0, -1),
+          }
       : null,
     terminals: runningTerminalIds.length,
     subagents: thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length,
@@ -2103,9 +2112,9 @@ export interface ThreadRowItemContent {
   readonly environmentLabel: string | null;
   readonly environmentMachine?: EnvironmentMachineKind | undefined;
   readonly agents: {
-    readonly instance: ThreadRowProviderInstance;
-    readonly iconUrl: string | null | undefined;
-    readonly nameLabel: string | null;
+    readonly instance?: ThreadRowProviderInstance | null;
+    readonly iconUrl?: string | null | undefined;
+    readonly nameLabel?: string | null;
     /** Providers the thread was handed off from, oldest first. */
     readonly earlier?: ReadonlyArray<ThreadListProvider>;
   } | null;
@@ -2267,24 +2276,28 @@ export function threadRowItemNode(
               <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={12} />
             </View>
           ))}
-          <ProviderInstanceIcon
-            iconUrl={agents.iconUrl}
-            provider={agents.instance.driverKind}
-            size={14}
-            displayName={agents.instance.displayName}
-            accentColor={agents.instance.accentColor}
-            showBadge={agents.instance.showBadge}
-            surfaceColor={tone.providerSurfaceColor}
-          />
-          {agents.nameLabel ? (
-            <Text
-              className={cn("ml-1.5 text-xs", tone.text)}
-              ellipsizeMode="middle"
-              numberOfLines={1}
-              style={{ maxWidth: 140 }}
-            >
-              {agents.nameLabel}
-            </Text>
+          {agents.instance ? (
+            <>
+              <ProviderInstanceIcon
+                iconUrl={agents.iconUrl}
+                provider={agents.instance.driverKind}
+                size={14}
+                displayName={agents.instance.displayName}
+                accentColor={agents.instance.accentColor}
+                showBadge={agents.instance.showBadge}
+                surfaceColor={tone.providerSurfaceColor}
+              />
+              {agents.nameLabel ? (
+                <Text
+                  className={cn("ml-1.5 text-xs", tone.text)}
+                  ellipsizeMode="middle"
+                  numberOfLines={1}
+                  style={{ maxWidth: 140 }}
+                >
+                  {agents.nameLabel}
+                </Text>
+              ) : null}
+            </>
           ) : null}
         </View>
       ) : null;
@@ -2344,7 +2357,7 @@ export function ThreadRowLines(props: {
     ) ?? "top";
   // A failed run's error takes the line under the title, as it always has, even when that line
   // would fold. It replaces the line's text items and keeps its badges.
-  const errorLine = props.error ? (titleLine === "bottom" ? "middle" : "bottom") : null;
+  const errorLine = props.error ? (titleLine === "middle" ? "bottom" : "middle") : null;
   const resolvedLines = resolveSidebarRowLines({
     lines: layout,
     titleLine,

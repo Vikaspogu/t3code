@@ -72,11 +72,21 @@ vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: (props: { readonly children?: ReactNode }) => props.children,
 }));
-vi.mock("../home/thread-swipe-actions", () => ({ ThreadSwipeable: () => null }));
-vi.mock("../../components/ProjectFavicon", () => ({ ProjectFavicon: () => null }));
+vi.mock("../home/thread-swipe-actions", () => ({
+  ThreadSwipeable: ({
+    children,
+  }: {
+    readonly children?: ReactNode | ((methods: never) => ReactNode);
+  }) => (typeof children === "function" ? children({} as never) : (children ?? null)),
+}));
+vi.mock("../../components/ProjectFavicon", () => ({
+  ProjectFavicon: ({ projectTitle }: { readonly projectTitle?: string }) => (
+    <span data-testid="project-favicon" data-project={projectTitle ?? ""} />
+  ),
+}));
 vi.mock("../../components/ProviderIcon", () => ({
-  ProviderIcon: () => null,
-  ProviderInstanceIcon: () => null,
+  ProviderIcon: () => <span data-testid="earlier-provider-icon" />,
+  ProviderInstanceIcon: () => <span data-testid="provider-instance-icon" />,
   providerInstanceNameLabel: () => null,
 }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
@@ -210,10 +220,15 @@ vi.mock("../../state/preferences", async () => {
   };
 });
 
-import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "@t3tools/client-runtime/thread-row-layout";
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  MOBILE_DEFAULT_STORED_LAYOUT,
+  resolveSidebarRowLayout,
+} from "@t3tools/client-runtime/thread-row-layout";
 
 import {
   EnvironmentId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -231,7 +246,11 @@ import {
   ThreadListV2HermesHomeHeader,
   useThreadConversationFilters,
 } from "./ThreadConversationFilters";
-import { ThreadListV2PinnedShelfHeader, ThreadListV2Row } from "./thread-list-v2-items";
+import {
+  ThreadListV2PendingRow,
+  ThreadListV2PinnedShelfHeader,
+  ThreadListV2Row,
+} from "./thread-list-v2-items";
 
 function mount(node: ReactNode) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -658,6 +677,252 @@ it("alerts Could not open draft when the Hermes + button fails to open Scratch",
     expect(Dialog.alert).toHaveBeenCalledWith("Could not open draft");
   } finally {
     testHarness.operateScope = false;
+    screen.unmount();
+  }
+});
+
+it("omits scratch project and provider icons inside Hermes home sections and folds empty metadata lines", () => {
+  const mobileLayout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
+  const thread = makeThreadShellFixture({
+    id: ThreadId.make("hermes-thread"),
+    title: "Powell Landscaping and Lawn Care",
+  });
+  const baseProps: ComponentProps<typeof ThreadListV2Row> = {
+    thread,
+    variant: "card",
+    pinned: false,
+    hermesHome: true,
+    selected: false,
+    wokeAt: null,
+    timeLabel: "20h",
+    snoozePresetMinute: "2026-06-02T00:00:00.000Z",
+    resolvedSnoozePresets: undefined,
+    rowLayout: mobileLayout,
+    project: {
+      id: ProjectId.make("scratch-local"),
+      environmentId: thread.environmentId,
+      title: "No project",
+      workspaceRoot: "/local/scratch",
+      isScratch: true,
+      faviconPath: null,
+      projectIcon: null,
+      defaultModelSelection: null,
+      scripts: [],
+      trackedFolders: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      archivedAt: null,
+    },
+    providers: undefined,
+    providerInstance: {
+      driverKind: ProviderDriverKind.make("hermes"),
+      displayName: "Hermes",
+      accentColor: undefined,
+      showBadge: false,
+    },
+    environmentLabel: null,
+    onSelectThread: vi.fn(),
+    onOpenThreadPullRequests: vi.fn(),
+    onDeleteThread: vi.fn(),
+    onNewThreadOnBranch: vi.fn(),
+    onRenameThread: vi.fn(),
+    onRegenerateThreadTitle: vi.fn(),
+    onSettleThread: vi.fn().mockResolvedValue(true),
+    onSnoozeThread: vi.fn(),
+    onUnsnoozeThread: vi.fn(),
+    onUnsettleThread: vi.fn(),
+    onArchiveThread: vi.fn(),
+    onPinThread: vi.fn(),
+    onUnpinThread: vi.fn(),
+    onSetThreadAutoSettle: vi.fn(),
+    settlementSupported: false,
+    snoozeSupported: false,
+    snoozePresets: undefined,
+    pinningSupported: true,
+    autoSettleOptOutSupported: false,
+    titleRegenerationSupported: false,
+    onSwipeableWillOpen: vi.fn(),
+    onSwipeableClose: vi.fn(),
+  };
+  const screen = mount(<ThreadListV2Row {...baseProps} />);
+  try {
+    expect(screen.container.textContent).toContain("Powell Landscaping and Lawn Care");
+    expect(screen.container.textContent).not.toContain("No project");
+    expect(screen.container.querySelector('[data-testid="project-favicon"]')).toBeNull();
+    expect(screen.container.querySelector('[data-testid="provider-instance-icon"]')).toBeNull();
+    expect(screen.container.querySelectorAll(".mt-1")).toHaveLength(0);
+
+    const handedOffHermesThread = makeThreadShellFixture({
+      id: ThreadId.make("hermes-handed-off"),
+      title: "Handed off to Hermes",
+      modelSelection: {
+        provider: "hermes",
+        model: "hermes-4",
+        instanceId: ProviderInstanceId.make("hermes-default"),
+      },
+      providerInstanceHistory: [
+        ProviderInstanceId.make("codex"),
+        ProviderInstanceId.make("hermes-default"),
+      ],
+    });
+    screen.render(
+      <ThreadListV2Row
+        {...baseProps}
+        thread={handedOffHermesThread}
+        providers={[
+          {
+            instanceId: ProviderInstanceId.make("codex"),
+            driverKind: ProviderDriverKind.make("codex"),
+            displayName: "Codex",
+            enabled: true,
+            status: "ready",
+            message: null,
+            showBadge: false,
+            checkedAt: "2026-06-02T00:00:00.000Z",
+            models: [],
+          },
+          {
+            instanceId: ProviderInstanceId.make("hermes-default"),
+            driverKind: ProviderDriverKind.make("hermes"),
+            displayName: "Hermes",
+            enabled: true,
+            status: "ready",
+            message: null,
+            showBadge: false,
+            checkedAt: "2026-06-02T00:00:00.000Z",
+            models: [],
+          },
+        ]}
+      />,
+    );
+    expect(screen.container.querySelector('[data-testid="earlier-provider-icon"]')).not.toBeNull();
+    expect(screen.container.querySelector('[data-testid="provider-instance-icon"]')).toBeNull();
+
+    screen.render(<ThreadListV2Row {...baseProps} hermesHome={false} />);
+    expect(screen.container.textContent).toContain("No project");
+    expect(screen.container.querySelector('[data-testid="project-favicon"]')).not.toBeNull();
+    expect(screen.container.querySelector('[data-testid="provider-instance-icon"]')).not.toBeNull();
+    expect(screen.container.querySelectorAll(".mt-1")).toHaveLength(1);
+
+    const failedProjectThread = makeThreadShellFixture({
+      id: ThreadId.make("failed-project-thread"),
+      title: "Failed project card",
+      lastVisitedAt: null,
+      runtime: {
+        status: "failed",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: "Build failed",
+        updatedAt: "2026-06-02T00:00:00.000Z",
+      },
+      latestRun: {
+        runId: RunId.make("run-failed-project"),
+        status: "failed",
+        assistantMessageId: null,
+        requestedAt: "2026-06-02T00:00:00.000Z",
+        startedAt: "2026-06-02T00:00:00.000Z",
+        completedAt: "2026-06-02T00:00:00.000Z",
+      },
+    });
+    mockRunningTerminalIds = ["default", "term-2", "term-3"];
+    screen.render(
+      <ThreadListV2Row
+        {...baseProps}
+        thread={failedProjectThread}
+        hermesHome={false}
+        preserveFailedStatus
+        project={{
+          ...baseProps.project!,
+          id: ProjectId.make("home-ops"),
+          title: "home-ops",
+          workspaceRoot: "/local/home-ops",
+          isScratch: undefined,
+        }}
+      />,
+    );
+    expect(screen.container.textContent).toContain("Failed project card");
+    expect(screen.container.textContent).toContain("Build failed");
+    expect(screen.container.textContent).toContain("3");
+    expect(screen.container.textContent).not.toContain("home-ops");
+    expect(screen.container.querySelectorAll(".mt-1")).toHaveLength(1);
+
+    const customTopTitleLayout = resolveSidebarRowLayout(
+      {
+        top: ["title", "spacer", "time"],
+        middle: ["projectName", "spacer", "terminals"],
+        bottom: ["branch:wide"],
+      },
+      MOBILE_DEFAULT_STORED_LAYOUT,
+    );
+    screen.render(
+      <ThreadListV2Row
+        {...baseProps}
+        thread={failedProjectThread}
+        rowLayout={customTopTitleLayout}
+        hermesHome={false}
+        preserveFailedStatus
+        project={{
+          ...baseProps.project!,
+          id: ProjectId.make("home-ops"),
+          title: "home-ops",
+          workspaceRoot: "/local/home-ops",
+          isScratch: undefined,
+        }}
+      />,
+    );
+    expect(screen.container.textContent).toContain("Build failed");
+    expect(screen.container.textContent).toContain("3");
+    expect(screen.container.textContent).not.toContain("home-ops");
+    expect(screen.container.querySelectorAll(".mt-1")).toHaveLength(1);
+    mockRunningTerminalIds = [];
+    const pendingTask = {
+      kind: "draft" as const,
+      key: "draft-task:hermes",
+      environmentId: thread.environmentId,
+      projectId: baseProps.project!.id,
+      projectTitle: undefined,
+      projectCwd: undefined,
+      title: "Hermes draft",
+      createdAt: "2026-06-02T00:00:00.000Z",
+      draftKey: "hermes",
+      draft: {
+        text: "Hermes draft",
+        attachments: [],
+        updatedAt: 1,
+      },
+    };
+    screen.render(
+      <ThreadListV2PendingRow
+        pendingTask={pendingTask}
+        project={baseProps.project!}
+        environmentLabel={null}
+        hermesHome
+        showPendingDivider={false}
+        onSelectPendingTask={vi.fn()}
+        onDeletePendingTask={vi.fn()}
+        onSwipeableWillOpen={vi.fn()}
+        onSwipeableClose={vi.fn()}
+      />,
+    );
+    expect(screen.container.textContent).toContain("Hermes draft");
+    expect(screen.container.querySelector('[data-testid="project-favicon"]')).toBeNull();
+
+    screen.render(
+      <ThreadListV2PendingRow
+        pendingTask={pendingTask}
+        project={baseProps.project!}
+        environmentLabel={null}
+        hermesHome={false}
+        showPendingDivider={false}
+        onSelectPendingTask={vi.fn()}
+        onDeletePendingTask={vi.fn()}
+        onSwipeableWillOpen={vi.fn()}
+        onSwipeableClose={vi.fn()}
+      />,
+    );
+    expect(screen.container.querySelector('[data-testid="project-favicon"]')).not.toBeNull();
+  } finally {
     screen.unmount();
   }
 });

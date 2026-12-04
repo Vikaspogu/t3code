@@ -520,6 +520,7 @@ export function HomeScreen(props: HomeScreenProps) {
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
           showPendingDivider={item.showPendingDivider}
           outsideFilter={item.outsideFilter}
+          hermesHome={item.hermesHome}
           showTrailingDivider={item.showTrailingDivider}
           onSelectPendingTask={props.onSelectPendingTask}
           onDeletePendingTask={props.onDeletePendingTask}
@@ -615,6 +616,7 @@ export function HomeScreen(props: HomeScreenProps) {
         pinned={item.item.pinned}
         compactPinnedPreview={item.item.compactPinnedPreview}
         outsideFilter={item.item.outsideFilter}
+        hermesHome={item.item.hermesHome}
         preserveFailedStatus={item.item.preserveFailedStatus}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}
