@@ -18,6 +18,7 @@ import {
 import { type ReactNode, useRef, useState } from "react";
 import type {
   EnvironmentId,
+  OpenItemsSourceKind,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ScheduledTask,
@@ -38,6 +39,9 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
+  DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
+  DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
+  DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -99,6 +103,7 @@ import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
   moveDraftToThread,
+  openItemsSourceHostFromDraft,
   scheduleDraftErrors,
   scheduledTaskDestinationThreads,
   toDateTimeLocalValue,
@@ -157,6 +162,7 @@ import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
 } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { OPEN_ITEM_SOURCE_NAMES } from "../openItems/openItemsBoard.logic";
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 const WEEKDAY_SHORT = [
@@ -190,6 +196,8 @@ const EMPTY_DRAFT: DraftState = {
   title: "",
   prompt: "",
   enabled: true,
+  openItemsSource: null,
+  openItemsSourceHost: "",
   scheduleMode: "fixed",
   intervalMinutes: "15",
   timeOfDay: "09:00",
@@ -389,6 +397,16 @@ const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string> = {
   running: msg("Running", { $context: "scheduled task run status" }),
   succeeded: msg("Succeeded"),
   failed: msg("Failed", { $context: "scheduled task run status" }),
+};
+
+const OPEN_ITEMS_SOURCES = ["slack", "jira", "outlook"] as const;
+const OPEN_ITEMS_SOURCE_DEFAULTS: Record<
+  OpenItemsSourceKind,
+  { readonly title: string; readonly prompt: string }
+> = {
+  slack: { title: msg("Slack Open items"), prompt: DEFAULT_SLACK_OPEN_ITEMS_PROMPT },
+  jira: { title: msg("Jira Open items"), prompt: DEFAULT_JIRA_OPEN_ITEMS_PROMPT },
+  outlook: { title: msg("Outlook Open items"), prompt: DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT },
 };
 
 function statusVariant(status: ScheduledTask["lastRunStatus"]) {
@@ -1504,6 +1522,11 @@ function ScheduledTaskEditorForm({
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
+  const openItemsSourceLabel = (source: OpenItemsSourceKind) => OPEN_ITEM_SOURCE_NAMES[source];
+  const openItemsSourceDefaults = (source: OpenItemsSourceKind) => ({
+    title: messages(OPEN_ITEMS_SOURCE_DEFAULTS[source].title),
+    prompt: OPEN_ITEMS_SOURCE_DEFAULTS[source].prompt,
+  });
   const { scope, connectedEnvironments } = useSettingsScope();
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
   const environment = useEnvironment(environmentId);
@@ -1660,6 +1683,11 @@ function ScheduledTaskEditorForm({
       for (const error of scheduleDraftErrors(draft)) reportFailure(error.title, error.description);
       return;
     }
+    const draftErrors = scheduleDraftErrors(draft);
+    if (draftErrors.length > 0) {
+      for (const error of draftErrors) reportFailure(error.title, error.description);
+      return;
+    }
     if (
       schedule.type === "webhook" &&
       schedule.signature &&
@@ -1708,6 +1736,8 @@ function ScheduledTaskEditorForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
+      openItemsSource: draft.openItemsSource,
+      openItemsSourceHost: openItemsSourceHostFromDraft(draft),
       schedule,
       projectId: selectedProjectId as ProjectId,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
@@ -1838,6 +1868,81 @@ function ScheduledTaskEditorForm({
               }
             />
           </Field>
+          <Field label={gt("Open items source")} htmlFor="scheduled-task-open-items-source">
+            <Select
+              value={draft.openItemsSource ?? "none"}
+              onValueChange={(value) => {
+                const source = value === "none" ? null : (value as OpenItemsSourceKind);
+                setDraft((current) => {
+                  const previous = current.openItemsSource
+                    ? openItemsSourceDefaults(current.openItemsSource)
+                    : null;
+                  const next = source ? openItemsSourceDefaults(source) : null;
+                  // Swap in the new defaults only where the user kept the old ones.
+                  const keepsDefault = (value: string, fallback: string | undefined) =>
+                    !value.trim() || value === fallback;
+                  return {
+                    ...current,
+                    openItemsSource: source,
+                    threadMode: source ? "continue" : current.threadMode,
+                    title:
+                      next && keepsDefault(current.title, previous?.title)
+                        ? next.title
+                        : current.title,
+                    prompt:
+                      next && keepsDefault(current.prompt, previous?.prompt)
+                        ? next.prompt
+                        : current.prompt,
+                    ...(source && !current.openItemsSource
+                      ? { scheduleMode: "interval" as const, intervalMinutes: "15" }
+                      : {}),
+                  };
+                });
+              }}
+            >
+              <SelectTrigger id="scheduled-task-open-items-source" size="sm">
+                <SelectValue>
+                  {draft.openItemsSource
+                    ? openItemsSourceLabel(draft.openItemsSource)
+                    : gt("None", { $context: "Open items source" })}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="none" label={gt("None", { $context: "Open items source" })}>
+                  <T>None</T>
+                </SelectItem>
+                {OPEN_ITEMS_SOURCES.map((source) => (
+                  <SelectItem key={source} value={source} label={openItemsSourceLabel(source)}>
+                    {openItemsSourceLabel(source)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+            <p className="text-sm text-muted-foreground">
+              {draft.openItemsSource ? (
+                <T>
+                  Reads with the source CLI and adds grounded follow-ups to Open items. Source runs
+                  ask for approval before any change.
+                </T>
+              ) : (
+                <T>Turn this task into a source that reports follow-ups to Open items.</T>
+              )}
+            </p>
+          </Field>
+          {draft.openItemsSource === "jira" ? (
+            <Field label={gt("Jira URL")} htmlFor="scheduled-task-open-items-host">
+              <Input
+                id="scheduled-task-open-items-host"
+                type="url"
+                inputMode="url"
+                placeholder="https://jira.example.com"
+                value={draft.openItemsSourceHost}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, openItemsSourceHost: event.target.value }))
+                }
+              />
+            </Field>
+          ) : null}
 
           <ScheduledTaskDestination
             environmentId={environmentId}
@@ -1848,7 +1953,10 @@ function ScheduledTaskEditorForm({
             onSelect={(thread) =>
               setDraft((current) =>
                 thread === null
-                  ? { ...unbindDraftFromThread(current), threadMode: "new_thread" }
+                  ? {
+                      ...unbindDraftFromThread(current),
+                      threadMode: current.openItemsSource ? "continue" : "new_thread",
+                    }
                   : moveDraftToThread(current, thread),
               )
             }

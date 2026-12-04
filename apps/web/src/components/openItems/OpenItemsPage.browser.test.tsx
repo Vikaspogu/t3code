@@ -2,8 +2,10 @@ import {
   EnvironmentId,
   OpenItemId,
   type OpenItem,
+  type OpenItemTransition,
   type OpenItemAddInput,
   type OpenItemUpdateInput,
+  ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +16,7 @@ import { render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
+  transitions: [] as Array<OpenItemTransition>,
   listeners: new Set<() => void>(),
   now: new Date(2026, 11, 3, 10, 0),
   navigate: vi.fn(),
@@ -46,6 +49,7 @@ vi.mock(import("../../state/openItems"), async () => {
       environmentId,
       enabled: true,
       items: useSyncExternalStore(subscribe, () => state.items),
+      transitions: state.transitions,
       error: null,
       isPending: false,
     }),
@@ -352,5 +356,74 @@ describe("OpenItemsPage", () => {
 
     await expect.element(dueDate).toHaveAttribute("aria-invalid", "true");
     await expect.element(screen.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  });
+
+  it("filters by source, dismisses an item, and lists this week's history", async () => {
+    const stamp = state.now.toISOString();
+    const base = {
+      direction: "needs_me",
+      status: "open",
+      dueAt: null,
+      snoozedUntil: null,
+      threadId: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+      closedAt: null,
+    } as const;
+    state.threads = [];
+    state.items = [
+      { ...base, id: OpenItemId.make("local"), title: "Write the release notes" },
+      {
+        ...base,
+        id: OpenItemId.make("jira"),
+        title: "Answer the PLAT-12 question",
+        direction: "maybe",
+        source: {
+          kind: "jira",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "PLAT-12",
+          messageId: "1001",
+          url: "https://jira.example.com/browse/PLAT-12",
+          excerpt: "Can you confirm the rollout date?",
+        },
+      },
+    ];
+    state.transitions = [
+      {
+        id: "t-1",
+        itemId: OpenItemId.make("old"),
+        title: "Merged the docs fix",
+        kind: "closed",
+        createdAt: new Date(2026, 11, 2, 9, 0).toISOString(),
+      },
+      {
+        id: "t-0",
+        itemId: OpenItemId.make("older"),
+        title: "Too old to show",
+        kind: "dismissed",
+        createdAt: new Date(2026, 10, 20, 9, 0).toISOString(),
+      },
+    ];
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      const needsYou = screen.getByRole("region", { name: "Needs you" });
+      await expect.element(needsYou.getByText("Needs review")).toBeInTheDocument();
+      await expect
+        .element(needsYou.getByRole("button", { name: "Open in Jira" }))
+        .toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Jira", exact: true }));
+      await expect.element(needsYou.getByText("Write the release notes")).not.toBeInTheDocument();
+      await expect.element(needsYou.getByText("Answer the PLAT-12 question")).toBeInTheDocument();
+
+      await userEvent.click(needsYou.getByRole("button", { name: "Dismiss" }));
+      await expect.poll(() => state.items.map((item) => item.id)).toEqual(["local"]);
+
+      const history = screen.getByRole("region", { name: "This week" });
+      await expect.element(history.getByText("Merged the docs fix")).toBeInTheDocument();
+      expect(history.getByText("Too old to show").elements()).toHaveLength(0);
+    } finally {
+      state.transitions = [];
+    }
   });
 });

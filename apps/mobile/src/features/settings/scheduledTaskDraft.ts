@@ -203,6 +203,9 @@ export type ScheduledTaskDraft = {
   readonly title: string;
   readonly prompt: string;
   readonly projectId: ProjectId | null;
+  readonly openItemsSource: ScheduledTask["openItemsSource"];
+  /** Jira base origin as typed. Ignored for other sources. */
+  readonly openItemsSourceHost: string;
   readonly threadId: ThreadId | null;
   readonly modelSelection: ModelSelection | null;
   readonly modelSelectionIsExplicit: boolean;
@@ -220,6 +223,8 @@ function draftSignature(draft: ScheduledTaskDraft): string {
   return JSON.stringify([
     draft.title,
     draft.prompt,
+    draft.openItemsSource,
+    draft.openItemsSource === "jira" ? draft.openItemsSourceHost : null,
     draft.projectId,
     draft.threadId,
     draft.modelSelection?.instanceId,
@@ -294,6 +299,8 @@ export function createDraft(
     task: null,
     title: "",
     prompt: "",
+    openItemsSource: null,
+    openItemsSourceHost: "",
     projectId,
     threadId: null,
     modelSelection,
@@ -314,6 +321,8 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     task,
     title: task.title,
     prompt: task.prompt,
+    openItemsSource: task.openItemsSource,
+    openItemsSourceHost: task.openItemsSourceHost ?? "",
     projectId: task.projectId,
     threadId: task.threadId,
     modelSelection: task.modelSelection,
@@ -333,4 +342,25 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
         : true,
     runtimeMode: task.runtimeMode,
   };
+}
+
+/** The Jira origin to save, or null when the source is not Jira or the typed origin is invalid. */
+export function jiraSourceOrigin(
+  draft: Pick<ScheduledTaskDraft, "openItemsSource" | "openItemsSourceHost">,
+) {
+  if (draft.openItemsSource !== "jira") return null;
+  try {
+    // Mirrors the server: an exact HTTPS origin with no credentials, path, query, or hash.
+    const url = new URL(draft.openItemsSourceHost.trim());
+    return url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname === "/" &&
+      url.search === "" &&
+      url.hash === ""
+      ? url.origin
+      : null;
+  } catch {
+    return null;
+  }
 }

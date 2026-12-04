@@ -61,7 +61,7 @@ export function openItemDueAtFromLocalDate(date: string): string | null {
 }
 
 // Overdue first, then nearest due date, then oldest.
-function compareOpen(a: OpenItem, b: OpenItem): number {
+export function compareOpen(a: OpenItem, b: OpenItem): number {
   const aDue = a.dueAt === null ? Infinity : at(a.dueAt);
   const bDue = b.dueAt === null ? Infinity : at(b.dueAt);
   if (aDue !== bDue) return aDue - bDue;

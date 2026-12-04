@@ -2,7 +2,6 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   CalendarClockIcon,
-  CircleDotIcon,
   ChartNoAxesColumnIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -12,7 +11,6 @@ import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { openItemsBadge } from "@t3tools/client-runtime/state/open-items";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
@@ -21,7 +19,6 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { useOpenItems, useOpenItemsClock } from "../../state/openItems";
 import { cn } from "../../lib/utils";
 import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
@@ -52,6 +49,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { OpenItemsBoardButton } from "../openItems/OpenItemsPopover";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -237,36 +235,6 @@ function SidebarUtilityItem({
   );
 }
 
-function SidebarOpenItemsItem({ onNavigate }: { onNavigate: () => void }) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const { enabled, items } = useOpenItems();
-  const now = useOpenItemsClock(items);
-  if (!enabled) return null;
-  const badge = openItemsBadge(items, now);
-  return (
-    <SidebarUtilityItem
-      icon={<CircleDotIcon />}
-      label={
-        badge.count === 0
-          ? gt("Open items")
-          : gt("Open items, {count} need you", { count: badge.count })
-      }
-      badge={
-        badge.count === 0 ? null : (
-          <Badge size="sm" variant={badge.overdue ? "destructive" : "secondary"}>
-            {badge.count}
-          </Badge>
-        )
-      }
-      onClick={() => {
-        onNavigate();
-        void navigate({ to: "/open-items" });
-      }}
-    />
-  );
-}
-
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -356,7 +324,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleScheduledTasksClick}
             />
           ) : null}
-          <SidebarOpenItemsItem onNavigate={closeMobileSidebar} />
+          <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
           <SidebarUtilityItem
             icon={<ChartNoAxesColumnIcon />}
             label={gt("Usage")}

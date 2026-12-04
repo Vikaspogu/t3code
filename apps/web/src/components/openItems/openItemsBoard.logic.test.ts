@@ -1,0 +1,118 @@
+import {
+  type OpenItem,
+  OpenItemId,
+  type OpenItemTransition,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  filterOpenItemsBySource,
+  groupOpenItemsBoard,
+  openItemOrigins,
+  openItemsBoardBadge,
+  openItemsWeekHistory,
+} from "./openItemsBoard.logic";
+
+const now = new Date(2026, 11, 3, 10, 0);
+const iso = (date: Date) => date.toISOString();
+
+const item = (id: string, patch: Partial<OpenItem> = {}): OpenItem => ({
+  id: OpenItemId.make(id),
+  title: id,
+  direction: "needs_me",
+  status: "open",
+  dueAt: null,
+  snoozedUntil: null,
+  threadId: null,
+  createdAt: iso(new Date(2026, 11, 1)),
+  updatedAt: iso(new Date(2026, 11, 1)),
+  closedAt: null,
+  ...patch,
+});
+
+const slack = {
+  kind: "slack",
+  scheduledTaskId: ScheduledTaskId.make("task-slack"),
+  conversationKey: "C1",
+  messageId: "1.0",
+  url: "https://slack.example.com/archives/C1/p1",
+  excerpt: "Can you look?",
+} as const;
+
+const transition = (id: string, createdAt: Date): OpenItemTransition => ({
+  id,
+  itemId: OpenItemId.make(id),
+  title: id,
+  kind: "closed",
+  createdAt: iso(createdAt),
+});
+
+describe("groupOpenItemsBoard", () => {
+  it("puts needs-review items under Needs you and snoozed items under Later", () => {
+    const groups = groupOpenItemsBoard(
+      [
+        item("review", { direction: "maybe", createdAt: iso(new Date(2026, 10, 1)) }),
+        item("mine"),
+        item("waiting", { direction: "waiting_on_other" }),
+        item("snoozed", { snoozedUntil: iso(new Date(2026, 11, 4)) }),
+        item("woke", { snoozedUntil: iso(new Date(2026, 11, 2)) }),
+        item("done", { status: "done", closedAt: iso(now) }),
+      ],
+      now,
+    );
+
+    expect(groups.needsYou.map((entry) => entry.id)).toEqual(["review", "mine", "woke"]);
+    expect(groups.waiting.map((entry) => entry.id)).toEqual(["waiting"]);
+    expect(groups.later.map((entry) => entry.id)).toEqual(["snoozed"]);
+  });
+});
+
+describe("openItemsBoardBadge", () => {
+  const items = [
+    item("mine"),
+    item("review", { direction: "maybe" }),
+    item("waiting", { direction: "waiting_on_other" }),
+    item("snoozed", { snoozedUntil: iso(new Date(2026, 11, 4)) }),
+  ];
+
+  it("counts awake needs-you items, not Maybe, and is quiet without waiting agents", () => {
+    expect(openItemsBoardBadge(items, 0, now)).toEqual({ count: 1, urgent: false });
+  });
+
+  it("turns urgent while an agent waits", () => {
+    expect(openItemsBoardBadge(items, 1, now)).toEqual({ count: 2, urgent: true });
+  });
+});
+
+describe("source filters", () => {
+  const items = [item("local"), item("slack", { source: slack }), item("legacy", { source: null })];
+
+  it("treats items without a source as T3 agent items", () => {
+    expect(filterOpenItemsBySource(items, "t3").map((entry) => entry.id)).toEqual([
+      "local",
+      "legacy",
+    ]);
+    expect(filterOpenItemsBySource(items, "slack").map((entry) => entry.id)).toEqual(["slack"]);
+    expect(filterOpenItemsBySource(items, "all")).toHaveLength(3);
+  });
+
+  it("offers only the sources that have items", () => {
+    expect(openItemOrigins(items)).toEqual(["t3", "slack"]);
+  });
+});
+
+describe("openItemsWeekHistory", () => {
+  it("keeps the last 7 local days, newest first", () => {
+    const history = openItemsWeekHistory(
+      [
+        transition("start-of-window", new Date(2026, 10, 27, 0, 0)),
+        transition("too-old", new Date(2026, 10, 26, 23, 59)),
+        transition("today", new Date(2026, 11, 3, 9, 0)),
+      ],
+      now,
+    );
+
+    expect(history.map((entry) => entry.id)).toEqual(["today", "start-of-window"]);
+  });
+});

@@ -132,6 +132,8 @@ import Migration0118 from "./Migrations/118_WorkflowPools.ts";
 import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
 import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
 import Migration0121 from "./Migrations/121_OpenItems.ts";
+import Migration0122 from "./Migrations/122_SlackOpenItems.ts";
+import Migration0123 from "./Migrations/123_OpenItemSourcesAndHistory.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -256,6 +258,8 @@ const migrationEntries = [
   [119, "WorkflowRunSubject", Migration0119],
   [120, "PeerLinkReachabilityErrors", Migration0120],
   [121, "OpenItems", Migration0121],
+  [122, "SlackOpenItems", Migration0122],
+  [123, "OpenItemSourcesAndHistory", Migration0123],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

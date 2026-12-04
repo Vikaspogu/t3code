@@ -12,6 +12,7 @@ import type {
   OpenItemId,
   OpenItemUpdateInput,
   OpenItem,
+  OpenItemTransition,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
@@ -25,6 +26,7 @@ import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
 
 const NO_OPEN_ITEMS: ReadonlyArray<OpenItem> = [];
+const NO_OPEN_ITEM_TRANSITIONS: ReadonlyArray<OpenItemTransition> = [];
 
 const openItemFailureMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -47,6 +49,7 @@ export function useOpenItems() {
     environmentId,
     enabled,
     items: query.data?.items ?? NO_OPEN_ITEMS,
+    transitions: query.data?.transitions ?? NO_OPEN_ITEM_TRANSITIONS,
     error: query.error,
     // Disconnected means unknown, not empty: keep "Nothing open" hidden until a snapshot arrives.
     isPending: query.isPending || query.data === null,

@@ -4,6 +4,7 @@ import {
   ForwardCompatibleArray,
   IsoDateTime,
   OpenItemId,
+  ScheduledTaskId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -29,13 +30,43 @@ const OpenItemDate = IsoDateTime.check(
   ),
 );
 
-export const OpenItemDirection = Schema.Literals(["needs_me", "waiting_on_other"]);
-export type OpenItemDirection = typeof OpenItemDirection.Type;
+export const OpenItemsSourceKind = Schema.Literals(["slack", "jira", "outlook"]);
+export type OpenItemsSourceKind = typeof OpenItemsSourceKind.Type;
 
+export const OpenItemDirection = Schema.Literals(["needs_me", "waiting_on_other", "maybe"]);
+export type OpenItemDirection = typeof OpenItemDirection.Type;
 export const OpenItemStatus = Schema.Literals(["open", "done"]);
 export type OpenItemStatus = typeof OpenItemStatus.Type;
 
 /** An item lives on one server, so its thread link resolves against that same environment. */
+const sourceText = (maxLength: number) =>
+  TrimmedNonEmptyString.check(Schema.isMaxLength(maxLength));
+
+export const OpenItemSlackSource = Schema.Struct({
+  kind: Schema.Literal("slack"),
+  scheduledTaskId: ScheduledTaskId,
+  conversationKey: sourceText(200),
+  messageId: sourceText(320),
+  url: sourceText(2048),
+  /** A short plain-text quote from the reported message, never the full conversation. */
+  excerpt: sourceText(280),
+});
+export type OpenItemSlackSource = typeof OpenItemSlackSource.Type;
+
+export const OpenItemExternalSource = Schema.Struct({
+  kind: Schema.Literals(["jira", "outlook"]),
+  scheduledTaskId: ScheduledTaskId,
+  /** Jira issue key or Outlook conversation ID. */
+  conversationKey: sourceText(200),
+  /** Jira comment ID or Outlook immutable internet message ID. */
+  messageId: sourceText(320),
+  url: sourceText(2048),
+  excerpt: sourceText(280),
+});
+export type OpenItemExternalSource = typeof OpenItemExternalSource.Type;
+
+export const OpenItemSource = Schema.Union([OpenItemSlackSource, OpenItemExternalSource]);
+
 export const OpenItem = Schema.Struct({
   id: OpenItemId,
   title: OpenItemTitle,
@@ -44,6 +75,7 @@ export const OpenItem = Schema.Struct({
   dueAt: Schema.NullOr(IsoDateTime),
   snoozedUntil: Schema.NullOr(IsoDateTime),
   threadId: Schema.NullOr(ThreadId),
+  source: Schema.optionalKey(Schema.NullOr(OpenItemSource)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   closedAt: Schema.NullOr(IsoDateTime),
@@ -53,9 +85,20 @@ export type OpenItem = typeof OpenItem.Type;
 export const OpenItemListInput = Schema.Struct({});
 export type OpenItemListInput = typeof OpenItemListInput.Type;
 
+export const OpenItemTransition = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  itemId: OpenItemId,
+  title: OpenItemTitle,
+  kind: Schema.Literals(["closed", "reopened", "dismissed"]),
+  createdAt: IsoDateTime,
+});
+export type OpenItemTransition = typeof OpenItemTransition.Type;
+
 export const OpenItemListResult = Schema.Struct({
   /** Every open item, plus items closed within the server's recent window. */
   items: ForwardCompatibleArray(OpenItem),
+  /** Close, reopen, and dismiss events in the same recent window. */
+  transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
 });
 export type OpenItemListResult = typeof OpenItemListResult.Type;
 
@@ -86,6 +129,30 @@ export type OpenItemMutationResult = typeof OpenItemMutationResult.Type;
 
 export const OpenItemDeleteResult = Schema.Struct({ id: OpenItemId });
 export type OpenItemDeleteResult = typeof OpenItemDeleteResult.Type;
+
+export const OpenItemReportProposal = Schema.Struct({
+  title: OpenItemTitle,
+  direction: OpenItemDirection,
+  conversationKey: sourceText(200),
+  messageId: sourceText(320),
+  url: sourceText(2048),
+  excerpt: sourceText(280),
+});
+export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
+
+/** Source and task identity come from the authenticated scheduled task, not from message text. */
+export const OpenItemReportInput = Schema.Struct({
+  scheduledTaskId: ScheduledTaskId,
+  proposals: Schema.Array(OpenItemReportProposal).check(Schema.isMaxLength(50)),
+});
+export type OpenItemReportInput = typeof OpenItemReportInput.Type;
+
+export const OpenItemReportResult = Schema.Struct({
+  accepted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  duplicates: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  rejected: Schema.Array(Schema.Struct({ messageId: Schema.String, message: Schema.String })),
+});
+export type OpenItemReportResult = typeof OpenItemReportResult.Type;
 
 export class OpenItemError extends Schema.TaggedError<OpenItemError>()("OpenItemError", {
   message: Schema.String,

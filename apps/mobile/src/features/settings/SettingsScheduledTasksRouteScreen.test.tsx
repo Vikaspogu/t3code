@@ -99,12 +99,14 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
 }));
 vi.mock("../../components/ui/ThemedSwitch", () => ({
   ThemedSwitch: ({
+    accessibilityLabel,
     value,
     onValueChange,
   }: {
+    accessibilityLabel: string;
     value: boolean;
     onValueChange: (value: boolean) => void;
-  }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
+  }) => <button onClick={() => onValueChange(!value)}>{accessibilityLabel}</button>,
 }));
 vi.mock("../../state/entities", () => ({
   useProjects: () => [
@@ -237,7 +239,7 @@ describe("scheduled task batched edits", () => {
   it("retains the interval when enabled changes before React commits", async () => {
     act(() => {
       button("Interval").click();
-      button("Toggle enabled").click();
+      button("Task enabled").click();
     });
     expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.schedule.mode).toBe(
       "interval",
@@ -253,6 +255,55 @@ describe("scheduled task batched edits", () => {
         schedule: { type: "interval", everyMs: 3_600_000 },
       }),
     });
+  });
+  it("saves Slack Open items with a 15 minute interval", async () => {
+    act(() => button("Select Slack").click());
+    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft.threadMode).toBe(
+      "continue",
+    );
+    await act(async () => button("Save changes").click());
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        openItemsSource: "slack",
+        schedule: { type: "interval", everyMs: 900_000 },
+      }),
+    });
+  });
+  it("saves a Jira Open items source with its HTTPS origin", async () => {
+    act(() => button("Select Jira").click());
+    act(() => {
+      const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+      if (!editor) throw new Error("Missing editor");
+      startScheduledTaskEditor({
+        ...editor,
+        draft: { ...editor.draft, openItemsSourceHost: " https://jira.example.com/ " },
+      });
+    });
+    await act(async () => button("Save changes").click());
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        openItemsSource: "jira",
+        openItemsSourceHost: "https://jira.example.com",
+      }),
+    });
+  });
+  it("rejects a Jira source URL that is not an HTTPS origin", async () => {
+    act(() => button("Select Jira").click());
+    act(() => {
+      const editor = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current;
+      if (!editor) throw new Error("Missing editor");
+      startScheduledTaskEditor({
+        ...editor,
+        draft: { ...editor.draft, openItemsSourceHost: "https://jira.example.com/browse/X-1" },
+      });
+    });
+    await act(async () => button("Save changes").click());
+    expect(mocks.alert).toHaveBeenCalledWith("Invalid Jira URL", expect.any(String));
+    expect(mocks.upsert).not.toHaveBeenCalled();
   });
   it("keeps every webhook filter added before React commits", () => {
     act(() => button("On webhook").click());

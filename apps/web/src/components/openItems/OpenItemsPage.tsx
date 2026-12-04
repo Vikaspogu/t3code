@@ -10,6 +10,7 @@ import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
+  type OpenItemTransition,
   type OpenItemDirection,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -22,6 +23,7 @@ import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/Works
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
+import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 
 import { getFormattingLocale } from "../../i18n/runtime";
@@ -35,26 +37,49 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { formatRelativeTimeLabel } from "../../timestampFormat";
+import {
+  filterOpenItemsBySource,
+  groupOpenItemsBoard,
+  OPEN_ITEM_SOURCE_NAMES,
+  openItemOrigins,
+  type OpenItemsSourceFilter,
+  openItemsWeekHistory,
+} from "./openItemsBoard.logic";
 
 type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
   const gt = useGT();
-  const { environmentId, enabled, items, error, isPending } = useOpenItems();
+  const { environmentId, enabled, items, transitions, error, isPending } = useOpenItems();
   const threads = useVisibleThreadShells(enabled).filter(
     (thread) => thread.environmentId === environmentId,
   );
   const now = useOpenItemsClock(items, threads);
   const actions = useOpenItemActions(environmentId);
-  const groups = groupOpenItems(items, now);
-  const waitingThreads = agentsWaiting(threads, now);
+  const [pickedSourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
+  const origins = openItemOrigins(items);
+  // A source whose last item was closed or dismissed falls back to All, so the filter never strands the list.
+  const sourceFilter =
+    pickedSourceFilter !== "all" && origins.length > 1 && origins.includes(pickedSourceFilter)
+      ? pickedSourceFilter
+      : "all";
+  const visibleItems = filterOpenItemsBySource(items, sourceFilter);
+  const groups = groupOpenItems(visibleItems, now);
+  const waitingThreads =
+    sourceFilter === "all" || sourceFilter === "t3" ? agentsWaiting(threads, now) : [];
   // Kept here so a title edit survives its row moving to another section, such as a snooze ending.
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const sections = [
-    { key: "needs-me", title: gt("Needs you"), items: groups.needsMe },
+    {
+      key: "needs-me",
+      title: gt("Needs you"),
+      items: groupOpenItemsBoard(visibleItems, now).needsYou,
+    },
     { key: "waiting", title: gt("Waiting on others"), items: groups.waitingOnOther },
     { key: "snoozed", title: gt("Snoozed"), items: groups.snoozed },
     { key: "done-today", title: gt("Done today"), items: groups.doneToday },
@@ -95,6 +120,26 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                     draftThreadId={draftThreadId}
                     actions={actions}
                   />
+                ) : null}
+                {origins.length > 1 ? (
+                  <ToggleGroup
+                    aria-label={gt("Filter by source")}
+                    variant="segmented"
+                    value={[sourceFilter]}
+                    onValueChange={(next) => {
+                      const value = next[0];
+                      if (value === "all" || origins.some((origin) => origin === value)) {
+                        setSourceFilter(value as OpenItemsSourceFilter);
+                      }
+                    }}
+                  >
+                    <Toggle value="all">{gt("All")}</Toggle>
+                    {origins.map((origin) => (
+                      <Toggle key={origin} value={origin}>
+                        {origin === "t3" ? gt("T3 agent") : OPEN_ITEM_SOURCE_NAMES[origin]}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
                 ) : null}
                 {error ? (
                   <p className="text-destructive-foreground text-sm" role="alert">
@@ -160,6 +205,12 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                   ),
                 )}
                 <OpenItemsWeekSummary items={items} now={now} />
+                <OpenItemsHistory
+                  transitions={transitions}
+                  items={items}
+                  actions={actions}
+                  now={now}
+                />
               </>
             )}
           </WorkspacePageContainer>
@@ -230,6 +281,59 @@ function OpenItemsWeekSummary({
   );
 }
 
+function OpenItemsHistory({
+  transitions,
+  items,
+  actions,
+  now,
+}: {
+  readonly transitions: ReadonlyArray<OpenItemTransition>;
+  readonly items: ReadonlyArray<OpenItem>;
+  readonly actions: OpenItemActions;
+  readonly now: Date;
+}) {
+  const gt = useGT();
+  const history = openItemsWeekHistory(transitions, now);
+  // Done today already offers Reopen; older closes are only reachable here.
+  const reopenable = new Set(
+    items.filter((item) => item.status === "done").map((item) => item.id as string),
+  );
+  if (history.length === 0) return null;
+  const kindLabels = {
+    closed: gt("Done"),
+    reopened: gt("Reopened"),
+    dismissed: gt("Dismissed"),
+  } satisfies Record<OpenItemTransition["kind"], string>;
+  return (
+    <section aria-label={gt("This week")} className="grid gap-2">
+      <h2 className="font-medium text-muted-foreground text-xs">{gt("This week")}</h2>
+      <ul className="grid gap-1">
+        {history.map((transition) => (
+          <li key={transition.id} className="flex min-w-0 items-center gap-2 text-sm">
+            <Badge size="sm" variant="outline" className="shrink-0">
+              {kindLabels[transition.kind]}
+            </Badge>
+            <span className="min-w-0 flex-1 truncate">{transition.title}</span>
+            <span className="shrink-0 text-muted-foreground text-xs">
+              {formatRelativeTimeLabel(transition.createdAt, now.getTime())}
+            </span>
+            {actions.canWrite &&
+            transition.kind === "closed" &&
+            reopenable.delete(transition.itemId) ? (
+              <Button
+                size="compact"
+                variant="outline"
+                onClick={() => void actions.update({ id: transition.itemId, status: "open" })}
+              >
+                {gt("Reopen")}
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 function OpenItemAddForm({
   environmentId,
   draftThreadId,
@@ -345,7 +449,7 @@ function OpenItemAddForm({
   );
 }
 
-function OpenItemRow({
+export function OpenItemRow({
   item,
   now,
   environmentId,
@@ -361,6 +465,10 @@ function OpenItemRow({
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
 }) {
   const gt = useGT();
+  const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
+  const sourceName = item.source ? OPEN_ITEM_SOURCE_NAMES[item.source.kind] : null;
+  const externalUrl = item.source?.url ?? null;
+  const externalExcerpt = item.source?.excerpt ?? null;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
@@ -387,12 +495,43 @@ function OpenItemRow({
           </span>
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
+          <Badge size="sm" variant="outline" className="shrink-0">
+            {sourceName ?? gt("T3 agent")}
+          </Badge>
+          {item.direction === "maybe" && !isDone ? (
+            <Badge size="sm" variant="warning" className="shrink-0">
+              {gt("Needs review")}
+            </Badge>
+          ) : null}
+          {isDone ? null : (
+            <span className="shrink-0">
+              {formatRelativeTimeLabel(item.createdAt, now.getTime())}
+            </span>
+          )}
           {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
           {snoozed && item.snoozedUntil !== null ? (
             <span>{gt("Until {time}", { time: formatWhen(item.snoozedUntil) })}</span>
           ) : null}
           {item.threadId !== null && environmentId !== null ? (
             <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
+          ) : null}
+          {externalExcerpt !== null ? (
+            <span className="max-w-full truncate">{externalExcerpt}</span>
+          ) : null}
+          {externalUrl !== null ? (
+            <Button
+              size="compact"
+              variant="ghost"
+              onClick={() =>
+                void openInSystemBrowser(externalUrl).catch(() => {
+                  toastManager.add(
+                    stackedThreadToast({ type: "error", title: gt("Could not open link") }),
+                  );
+                })
+              }
+            >
+              {gt("Open in {source}", { source: sourceName ?? "" })}
+            </Button>
           ) : null}
         </div>
       </div>
@@ -454,6 +593,9 @@ function OpenItemRow({
               >
                 {gt("Done")}
               </Button>
+              <Button size="compact" variant="ghost" onClick={() => void actions.remove(item.id)}>
+                {gt("Dismiss")}
+              </Button>
             </>
           )}
           <Menu>
@@ -493,10 +635,6 @@ function OpenItemRow({
                   {gt("Clear due date")}
                 </MenuItem>
               ) : null}
-              <MenuSeparator />
-              <MenuItem variant="destructive" onClick={() => void actions.remove(item.id)}>
-                {gt("Delete")}
-              </MenuItem>
             </MenuPopup>
           </Menu>
         </div>
@@ -505,7 +643,7 @@ function OpenItemRow({
   );
 }
 
-type OpenItemTitleEdit = {
+export type OpenItemTitleEdit = {
   readonly id: OpenItem["id"];
   readonly title: string;
   readonly saving: boolean;
@@ -569,7 +707,7 @@ function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; readonly now
   );
 }
 
-function OpenItemThreadLink({
+export function OpenItemThreadLink({
   environmentId,
   threadId,
 }: {

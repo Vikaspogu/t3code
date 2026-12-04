@@ -2,7 +2,11 @@ import { Atom } from "effect/reactivity";
 
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
-import { mergeOpenItemsResults, openItemsEnvironmentIds } from "./open-items-environments";
+import {
+  mergeOpenItemsResults,
+  openItemsEnvironmentIds,
+  openItemsSourceTasks,
+} from "./open-items-environments";
 
 export const openItemsEnvironmentIdsAtom = Atom.make((get) =>
   openItemsEnvironmentIds(get(connectedEnvironmentIdsAtom), get(environmentServerConfigsAtom)),
@@ -24,4 +28,14 @@ export const openItemsAtom = Atom.make((get) =>
   ),
 ).pipe(Atom.withLabel("mobile:open-items"));
 
-export const openItemsCountAtom = Atom.make((get) => get(openItemsAtom).openCount);
+export const openItemsSourceTasksAtom = Atom.make((get) =>
+  openItemsSourceTasks(
+    get(openItemsEnvironmentIdsAtom).map(
+      (environmentId) =>
+        [
+          environmentId,
+          get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} })),
+        ] as const,
+    ),
+  ),
+).pipe(Atom.withLabel("mobile:open-items:source-tasks"));

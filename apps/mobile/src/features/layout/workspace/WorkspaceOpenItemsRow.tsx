@@ -5,19 +5,33 @@ import { View } from "react-native";
 
 import { ListRow } from "../../../components/ui/ListRow";
 import { useFormattingLocale } from "../../../i18n/formattingLocale";
-import { openItemsCountAtom } from "../../open-items/open-items-state";
+import {
+  agentsWaiting,
+  nextThreadWake,
+  openItemsBadge,
+} from "@t3tools/client-runtime/state/open-items";
+
+import { useVisibleThreadShells } from "../../../state/entities";
+import { openItemsAtom, openItemsEnvironmentIdsAtom } from "../../open-items/open-items-state";
+import { useOpenItemsClock } from "../../open-items/useOpenItemsClock";
 
 export function WorkspaceOpenItemsRow() {
   const gt = useGT();
   const navigation = useNavigation();
   const locale = useFormattingLocale();
-  const count = useAtomValue(openItemsCountAtom);
+  const { items } = useAtomValue(openItemsAtom);
+  const environmentIds = useAtomValue(openItemsEnvironmentIdsAtom);
+  const threads = useVisibleThreadShells().filter((thread) =>
+    environmentIds.includes(thread.environmentId),
+  );
+  const now = useOpenItemsClock(items, (clock) => nextThreadWake(threads, clock));
+  const count = openItemsBadge(items, now).count + agentsWaiting(threads, now).length;
   return (
     <View className="overflow-hidden rounded-xl">
       <ListRow
         label={gt("Open items")}
         detail={count.toLocaleString(locale)}
-        onPress={() => navigation.dispatch(StackActions.push("OpenItems"))}
+        onPress={() => navigation.dispatch(StackActions.push("OpenItemsSheet"))}
       />
     </View>
   );
