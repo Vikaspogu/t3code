@@ -1,6 +1,7 @@
 import type { OlderSettledScope } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -12,6 +13,7 @@ import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
   getThreadListV2OrderedSection,
+  groupThreadListV2ActiveByHome,
   resolveThreadListV2SnoozePresetsByEnvironment,
   threadListInboxReturns,
   threadListV2LayoutTime,
@@ -91,6 +93,7 @@ export function useThreadListV2(input: {
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
+  readonly activePendingKey?: string | null;
 }) {
   const { threads, workingShelfEnabled } = input;
   const layoutTime = useMemo(
@@ -108,23 +111,35 @@ export function useThreadListV2(input: {
   );
   // Compute move availability per section; per-row planning is quadratic.
   const moveAvailability = useMemo(() => {
-    const sectionAvailability = (section: "pinned" | "active") =>
-      computeThreadMoveAvailability({
-        allThreads: threads,
+    const sectionAvailability = (section: "pinned" | "active") => {
+      const ordered = getThreadListV2OrderedSection({
+        threads,
         section,
         pendingOrder: input.pendingOrder,
-        reorderableEnvironmentIds:
-          section === "pinned" ? input.pinReorderEnvironmentIds : input.activeReorderEnvironmentIds,
-        ordered: getThreadListV2OrderedSection({
-          threads,
-          section,
-          pendingOrder: input.pendingOrder,
-          now: layoutTime,
-          settlementEnvironmentIds: input.settlementEnvironmentIds,
-          snoozeEnvironmentIds: input.snoozeEnvironmentIds,
-          queuedThreadKeys: input.queuedThreadKeys,
-        }),
+        now: layoutTime,
+        settlementEnvironmentIds: input.settlementEnvironmentIds,
+        snoozeEnvironmentIds: input.snoozeEnvironmentIds,
+        queuedThreadKeys: input.queuedThreadKeys,
       });
+      const groups =
+        section === "active" && input.conversation !== undefined
+          ? groupThreadListV2ActiveByHome(ordered, input.conversation.homes)
+          : [ordered];
+      return new Map(
+        groups.flatMap((group) => [
+          ...computeThreadMoveAvailability({
+            allThreads: threads,
+            section,
+            pendingOrder: input.pendingOrder,
+            reorderableEnvironmentIds:
+              section === "pinned"
+                ? input.pinReorderEnvironmentIds
+                : input.activeReorderEnvironmentIds,
+            ordered: group,
+          }),
+        ]),
+      );
+    };
     return new Map([
       ...sectionAvailability("pinned"),
       ...(workingShelfEnabled ? [] : sectionAvailability("active")),
@@ -139,6 +154,7 @@ export function useThreadListV2(input: {
     input.snoozeEnvironmentIds,
     input.queuedThreadKeys,
     workingShelfEnabled,
+    input.conversation,
   ]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const scopes = useMemo(
@@ -150,13 +166,50 @@ export function useThreadListV2(input: {
       }),
     [input.environmentId, input.projectRefs, input.settlementEnvironmentIds],
   );
+  const foldedSearchQuery = foldSearchQuery(input.searchQuery);
   const olderSettledShelf = useOlderSettledShelf({
     scopes,
     expanded: input.settledShelfExpanded,
     // A search lists only matches, so the shelf would page forever; loaded pages stay.
-    visibleCount: input.searchQuery.trim().length === 0 ? input.settledLimit : 0,
+    visibleCount: foldedSearchQuery.length === 0 ? input.settledLimit : 0,
   });
   const { isListed, unloadedCount } = olderSettledShelf;
+  const pendingTasks = useMemo(() => {
+    const scopedProjectKeys =
+      input.projectRefs == null
+        ? null
+        : new Set(
+            input.projectRefs.map((ref) => scopedProjectKey(ref.environmentId, ref.projectId)),
+          );
+    const searchQuery = foldedSearchQuery;
+    const isSelectedPendingTask = (pendingTask: PendingNewTask) =>
+      pendingTask.key === (input.activePendingKey ?? null) ||
+      (pendingTask.kind === "pending" &&
+        `${pendingTask.environmentId}:${pendingTask.message.threadId}` ===
+          (input.selectedThreadKey ?? null));
+    return input.pendingTasks.filter(
+      (pendingTask) =>
+        (input.environmentId === null || pendingTask.environmentId === input.environmentId) &&
+        (scopedProjectKeys === null ||
+          isSelectedPendingTask(pendingTask) ||
+          scopedProjectKeys.has(
+            scopedProjectKey(pendingTask.environmentId, pendingTask.projectId),
+          )) &&
+        (searchQuery.length === 0 || foldSearchQuery(pendingTask.title).includes(searchQuery)) &&
+        (searchQuery.length > 0 ||
+          input.conversation == null ||
+          input.conversation.lens === "all" ||
+          isSelectedPendingTask(pendingTask)),
+    );
+  }, [
+    input.projectRefs,
+    foldedSearchQuery,
+    input.pendingTasks,
+    input.environmentId,
+    input.conversation,
+    input.activePendingKey,
+    input.selectedThreadKey,
+  ]);
   const layout = useMemo(
     () =>
       buildThreadListV2Items({
@@ -166,6 +219,8 @@ export function useThreadListV2(input: {
         projectRefs: input.projectRefs,
         searchQuery: input.searchQuery,
         ...(input.conversation ? { conversation: input.conversation } : {}),
+        activePendingKey: input.activePendingKey ?? null,
+        pendingTasks,
         matchedThreadKeys: new Set(input.searchMatches.keys()),
         settlementEnvironmentIds: input.settlementEnvironmentIds,
         snoozeEnvironmentIds: input.snoozeEnvironmentIds,
@@ -218,6 +273,8 @@ export function useThreadListV2(input: {
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.selectedThreadKey,
+      input.activePendingKey,
+      pendingTasks,
       isListed,
       unloadedCount,
       scopes,
@@ -225,29 +282,16 @@ export function useThreadListV2(input: {
   );
   useOlderSettledShelfGrowth(olderSettledShelf, layout.listedSettledThreads);
   const contentOnlyThreadKeys = useKeySet([...layout.contentOnlyThreadKeys].sort().join("\n"));
-  const pendingTasks = useMemo(() => {
-    const scopedProjectKeys =
-      input.projectRefs == null
-        ? null
-        : new Set(
-            input.projectRefs.map((ref) => scopedProjectKey(ref.environmentId, ref.projectId)),
-          );
-    const searchQuery = input.searchQuery.trim().toLocaleLowerCase();
-    return input.pendingTasks.filter(
-      (pendingTask) =>
-        (input.environmentId === null || pendingTask.environmentId === input.environmentId) &&
-        (scopedProjectKeys === null ||
-          scopedProjectKeys.has(
-            scopedProjectKey(pendingTask.environmentId, pendingTask.projectId),
-          )) &&
-        (searchQuery.length === 0 || pendingTask.title.toLocaleLowerCase().includes(searchQuery)),
-    );
-  }, [input.projectRefs, input.searchQuery, input.pendingTasks, input.environmentId]);
   const items = useMemo(
     () =>
       buildThreadListV2ListItems({
         items: layout.items,
         pendingTasks,
+        activePendingKey: input.activePendingKey ?? null,
+        selectedThreadKey: input.selectedThreadKey,
+        ...(input.conversation && foldedSearchQuery.length === 0
+          ? { lens: input.conversation.lens }
+          : {}),
         workingCount: layout.workingCount,
         pinnedCount: layout.pinnedCount,
         pinnedShelfExpanded: input.pinnedShelfExpanded,
@@ -264,6 +308,7 @@ export function useThreadListV2(input: {
         pinnedShelfDot: layout.pinnedShelfDot,
         pinnedSummary: layout.pinnedSummary,
         pinnedHiddenCount: layout.pinnedHiddenCount,
+        ...(layout.hermesHomes ? { hermesHomes: layout.hermesHomes } : {}),
         idleCount: layout.idleCount,
         idleShelfDot: layout.idleShelfDot,
         workingShelfDot: layout.workingShelfDot,
@@ -279,13 +324,17 @@ export function useThreadListV2(input: {
     [
       layout,
       pendingTasks,
+      input.activePendingKey,
+      input.selectedThreadKey,
+      input.conversation,
+      foldedSearchQuery,
       input.pinnedShelfExpanded,
       input.idleShelfExpanded,
       input.workingShelfExpanded,
+      input.snoozeEnvironmentIds,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.now,
-      input.snoozeEnvironmentIds,
       input.queuedThreadKeys,
       moveAvailability,
       input.shelfPreferencesLoaded,

@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   combineTerminalSessionState,
   EMPTY_TERMINAL_BUFFER_STATE,
@@ -12,7 +13,9 @@ import {
   ThreadId,
   type EnvironmentId,
   type TerminalAttachInput,
+  type TerminalSummary,
 } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
 import { useEnvironmentQuery } from "./query";
@@ -112,4 +115,86 @@ export function useKnownTerminalSessions(input: {
       );
   }, [input.environmentId, input.threadId, metadata.data, metadata.error]);
   return { sessions, isPending: metadata.isPending, error: metadata.error };
+}
+
+const EMPTY_RUNNING_TERMINAL_IDS: ReadonlyArray<string> = [];
+const EMPTY_RUNNING_TERMINAL_IDS_BY_THREAD: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
+const EMPTY_RUNNING_TERMINAL_IDS_ATOM = Atom.make(EMPTY_RUNNING_TERMINAL_IDS);
+const runningTerminalIdsIndexByMetadata = new WeakMap<
+  ReadonlyArray<TerminalSummary>,
+  ReadonlyMap<string, ReadonlyArray<string>>
+>();
+
+export function indexRunningTerminalIdsByThread(
+  metadata: ReadonlyArray<TerminalSummary>,
+): ReadonlyMap<string, ReadonlyArray<string>> {
+  const cached = runningTerminalIdsIndexByMetadata.get(metadata);
+  if (cached !== undefined) return cached;
+  const grouped = new Map<string, string[]>();
+  for (const summary of metadata) {
+    if (summary.status !== "running" || !summary.hasRunningSubprocess) continue;
+    const existing = grouped.get(summary.threadId);
+    if (existing) {
+      existing.push(summary.terminalId);
+    } else {
+      grouped.set(summary.threadId, [summary.terminalId]);
+    }
+  }
+  for (const ids of grouped.values()) {
+    if (ids.length > 1) {
+      ids.sort((left, right) => left.localeCompare(right, undefined, { numeric: true }));
+    }
+  }
+  runningTerminalIdsIndexByMetadata.set(metadata, grouped);
+  return grouped;
+}
+
+const environmentRunningTerminalIdsByThreadAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const result = get(
+      terminalEnvironment.metadata({
+        environmentId,
+        input: null,
+      }),
+    );
+    return result._tag === "Success"
+      ? indexRunningTerminalIdsByThread(result.value)
+      : EMPTY_RUNNING_TERMINAL_IDS_BY_THREAD;
+  }),
+);
+
+const threadRunningTerminalIdsAtom = Atom.family((key: string) => {
+  const [environmentId, threadId] = JSON.parse(key) as [EnvironmentId, ThreadId];
+  let previous = EMPTY_RUNNING_TERMINAL_IDS;
+  return Atom.make((get) => {
+    const next =
+      get(environmentRunningTerminalIdsByThreadAtom(environmentId)).get(threadId) ??
+      EMPTY_RUNNING_TERMINAL_IDS;
+    if (
+      previous.length === next.length &&
+      previous.every((terminalId, index) => terminalId === next[index])
+    ) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  });
+});
+
+export function useThreadRunningTerminalIds(input: {
+  readonly environmentId: EnvironmentId | null;
+  readonly threadId: ThreadId | null;
+  readonly enabled?: boolean;
+}): ReadonlyArray<string> {
+  const enabled =
+    input.enabled !== false && input.environmentId !== null && input.threadId !== null;
+  const canRead = useEnvironmentScope(enabled ? input.environmentId : null, AuthTerminalReadScope);
+  const atom = useMemo(
+    () =>
+      enabled && canRead && input.environmentId !== null && input.threadId !== null
+        ? threadRunningTerminalIdsAtom(JSON.stringify([input.environmentId, input.threadId]))
+        : EMPTY_RUNNING_TERMINAL_IDS_ATOM,
+    [canRead, enabled, input.environmentId, input.threadId],
+  );
+  return useAtomValue(atom);
 }

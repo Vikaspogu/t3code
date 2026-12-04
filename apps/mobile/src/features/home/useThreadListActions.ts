@@ -39,7 +39,12 @@ import {
   createThreadMovePlanner,
   threadDropLifecycle,
 } from "../threads/threadOrder";
-import { getThreadListV2OrderedSection } from "../threads/threadListV2";
+import {
+  filterThreadListV2ActiveMoveOrder,
+  getThreadListV2OrderedSection,
+} from "../threads/threadListV2";
+import { sidebarPinnedStatusEnabledAtom } from "../../state/preferences";
+import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { threadCanArchive } from "./threadArchive";
 import { resolveThreadTitleRename } from "../threads/thread-title-rename";
 import { useStableCallback } from "../../lib/useStableCallback";
@@ -749,14 +754,26 @@ export function useThreadListActions(): {
       settlementEnvironmentIds: new Set(configs.keys()),
       snoozeEnvironmentIds: new Set(configs.keys()),
     });
+    const movedId = scopedThreadKey(thread.environmentId, thread.id);
+    const moveOrdered =
+      section === "active" && typeof direction === "string"
+        ? filterThreadListV2ActiveMoveOrder({
+            ordered,
+            thread,
+            configs,
+            providersByEnvironmentId: appAtomRegistry.get(threadListEnvironmentsAtom)
+              ?.providersByEnvironmentId,
+            pinnedStatusEnabled: appAtomRegistry.get(sidebarPinnedStatusEnabledAtom),
+          })
+        : ordered;
     const assignments = createThreadMovePlanner({
       allThreads: shells,
-      ordered,
+      ordered: moveOrdered,
       section,
       reorderableEnvironmentIds: new Set(
         [...configs.keys()].filter((environmentId) => connectedEnvironmentIds.has(environmentId)),
       ),
-    })(scopedThreadKey(thread.environmentId, thread.id), direction);
+    })(movedId, direction);
     if (assignments === null) return false;
     const lifecycle = threadDropLifecycle(thread, section, new Date().toISOString());
     const crossSection = !ordered.some(
@@ -770,6 +787,22 @@ export function useThreadListActions(): {
       if (target && !checkThreadOperationPermission(target, m(msg("Could not move thread"))))
         return false;
     }
+    const pendingDirection: ThreadMoveDestination =
+      moveOrdered !== ordered && typeof direction === "string"
+        ? (() => {
+            const fromIndex = moveOrdered.findIndex(
+              (row) => scopedThreadKey(row.environmentId, row.id) === movedId,
+            );
+            const neighbor =
+              fromIndex < 0 ? undefined : moveOrdered[fromIndex + (direction === "up" ? -1 : 1)];
+            return neighbor
+              ? {
+                  targetId: scopedThreadKey(neighbor.environmentId, neighbor.id),
+                  placement: direction === "up" ? "before" : "after",
+                }
+              : direction;
+          })()
+        : direction;
     selectionHaptic();
     appAtomRegistry.set(threadDropBusyAtom, true);
     const pending = crossSection
@@ -778,8 +811,8 @@ export function useThreadListActions(): {
           createPendingThreadOrder({
             section,
             ordered,
-            movedId: scopedThreadKey(thread.environmentId, thread.id),
-            direction,
+            movedId,
+            direction: pendingDirection,
             assignments,
           }),
         );

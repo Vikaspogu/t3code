@@ -264,3 +264,102 @@ it("reuses a large thread list across tab renders and updates when its inputs ch
     hiddenCount: 1,
   });
 });
+
+it("keeps the Running activity lens active and retains the open draft under Open conversation (outside filter) when searchQuery is a lone quote", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  const shelfAtom = Atom.make<ReadonlyMap<EnvironmentId, OlderSettledShelfEnvironment>>(new Map());
+  vi.mocked(olderSettledThreads.shelfAtom).mockReturnValue(shelfAtom);
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const environmentId = EnvironmentId.make("env-1");
+  const idleThread = presentThreadShell(
+    environmentId,
+    makeRawThreadShell({
+      id: ThreadId.make("thread-idle"),
+      projectId: ProjectId.make("project-1"),
+      title: "Idle thread",
+      createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+      updatedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+    }),
+  );
+  const openDraft: Parameters<typeof useThreadListV2>[0]["pendingTasks"][number] = {
+    kind: "draft",
+    key: "draft-task:new-task:open-quote",
+    environmentId,
+    projectId: ProjectId.make("project-1"),
+    projectTitle: undefined,
+    projectCwd: undefined,
+    title: "New thread",
+    createdAt: "2026-01-01T00:02:00.000Z",
+    draftKey: "new-task:open-quote",
+    draft: {
+      text: "",
+      attachments: [],
+      project: {
+        environmentId,
+        projectId: ProjectId.make("project-1"),
+        createdAt: "2026-01-01T00:02:00.000Z",
+      },
+    },
+  };
+  const environmentIds = new Set([environmentId]);
+  const input: Parameters<typeof useThreadListV2>[0] = {
+    threads: [idleThread],
+    conversation: {
+      lens: "running",
+      homes: [],
+      liveEnvironmentIds: environmentIds,
+    },
+    pendingTasks: [openDraft],
+    activePendingKey: openDraft.key,
+    environmentId,
+    projectRefs: null,
+    searchQuery: '"',
+    searchMatches: new Map(),
+    pendingOrder: null,
+    settledLimit: 10,
+    now: "2026-01-02T00:00:00.000Z",
+    shelfPreferencesLoaded: true,
+    pinReorderEnvironmentIds: environmentIds,
+    activeReorderEnvironmentIds: environmentIds,
+    settlementEnvironmentIds: environmentIds,
+    snoozeEnvironmentIds: environmentIds,
+    queuedThreadKeys: new Set(),
+    pinnedStatusEnabled: true,
+    pinnedShelfExpanded: true,
+    idleShelfExpanded: true,
+    workingShelfEnabled: false,
+    workingShelfExpanded: false,
+    snoozedShelfExpanded: false,
+    settledShelfExpanded: false,
+    selectedThreadKey: null,
+  };
+  const seen: Array<ReturnType<typeof useThreadListV2>> = [];
+  function Probe() {
+    const result = useThreadListV2(input);
+    useLayoutEffect(() => {
+      seen.push(result);
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe />
+      </RegistryContext>,
+    ),
+  );
+  const current = seen.at(-1)!;
+  expect(current.items.filter((item) => item.type === "v2-thread")).toHaveLength(0);
+  expect(current.layout.conversationCounts?.running).toBe(0);
+  expect(current.items).toEqual([
+    expect.objectContaining({
+      type: "v2-pending",
+      key: `v2-${openDraft.key}`,
+      outsideFilter: true,
+    }),
+  ]);
+});

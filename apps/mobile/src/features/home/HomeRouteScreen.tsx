@@ -15,6 +15,7 @@ import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
+import { useActiveNewTask } from "../../state/active-new-task";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
@@ -108,7 +109,8 @@ export function HomeRouteScreen() {
     regenerateThreadTitle,
     unsettleThread,
   } = useThreadListActions();
-  const pendingTasks = usePendingNewTasks();
+  const activeNewTask = useActiveNewTask();
+  const pendingTasks = usePendingNewTasks(activeNewTask?.pendingKey ?? null);
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
   const environments = homeListFilterEnvironments(workspaceEnvironments);

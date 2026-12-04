@@ -116,6 +116,7 @@ export function buildPendingNewTasks(
     readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
     readonly drafts: Readonly<Record<string, ComposerDraft>>;
     readonly sendGate: ThreadOutboxSendGate;
+    readonly activeDraftKey?: string | null;
   },
   resolve: MessageResolver = m,
 ): ReadonlyArray<PendingNewTask> {
@@ -140,7 +141,13 @@ export function buildPendingNewTasks(
     });
   }
   for (const [draftKey, draft] of Object.entries(input.drafts)) {
-    if (!isNewTaskDraftKey(draftKey) || !draft.project || !composerDraftHasUserContent(draft)) {
+    if (
+      !isNewTaskDraftKey(draftKey) ||
+      !draft.project ||
+      (!composerDraftHasUserContent(draft) &&
+        draftKey !== (input.activeDraftKey ?? null) &&
+        `draft-task:${draftKey}` !== (input.activeDraftKey ?? null))
+    ) {
       continue;
     }
     tasks.push({

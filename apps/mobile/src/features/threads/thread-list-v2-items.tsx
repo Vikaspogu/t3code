@@ -79,6 +79,7 @@ import {
   type ThreadPrPresentation,
 } from "../../state/thread-pr-presentation";
 import { useThreadPr } from "../../state/use-thread-pr";
+import { useThreadRunningTerminalIds } from "../../state/use-terminal-session";
 import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
@@ -195,14 +196,14 @@ const DONE_STATUS_LABEL: StatusLabel = {
   iconTintClassName: "accent-adaptive-emerald-700-300",
 };
 
-const SHELF_DOT_CLASS_NAME: Record<ThreadListV2ShelfDot, string> = {
+export const SHELF_DOT_CLASS_NAME: Record<ThreadListV2ShelfDot, string> = {
   attention: "bg-warning",
   failed: "bg-danger",
   unread: "bg-success",
   working: "bg-adaptive-sky-600-400",
 } as const;
 
-const SHELF_DOT_LABEL: Record<ThreadListV2ShelfDot, string> = {
+export const SHELF_DOT_LABEL: Record<ThreadListV2ShelfDot, string> = {
   attention: msg("{countLabel}, needs you"),
   failed: msg("{countLabel}, failed"),
   unread: msg("{countLabel}, done"),
@@ -520,25 +521,20 @@ const SHELF_COPY = {
 
 function resolvePinnedShelfSummaryLabels(
   summary: ReturnType<typeof summarizeStatuses>,
-  hiddenCount: number,
-  count: number,
   gt: ReturnType<typeof useGT>,
 ) {
-  return {
-    statuses: [
-      summary.attention > 0
-        ? gt("{count, plural, other {{count} needs you}}", { count: summary.attention })
-        : null,
-      summary.failed > 0
-        ? gt("{count, plural, other {{count} failed}}", { count: summary.failed })
-        : null,
-      summary.done > 0 ? gt("{count, plural, other {{count} new}}", { count: summary.done }) : null,
-      summary.working > 0
-        ? gt("{count, plural, other {{count} working}}", { count: summary.working })
-        : null,
-    ].filter((label): label is string => label !== null),
-    hidden: hiddenCount > 0 ? gt("{hiddenCount} of {count} hidden", { hiddenCount, count }) : null,
-  };
+  return [
+    summary.attention > 0
+      ? gt("{count, plural, other {{count} needs you}}", { count: summary.attention })
+      : null,
+    summary.failed > 0
+      ? gt("{count, plural, other {{count} failed}}", { count: summary.failed })
+      : null,
+    summary.done > 0 ? gt("{count, plural, other {{count} new}}", { count: summary.done }) : null,
+    summary.working > 0
+      ? gt("{count, plural, other {{count} working}}", { count: summary.working })
+      : null,
+  ].filter((label): label is string => label !== null);
 }
 
 function ThreadListV2ShelfHeader(
@@ -549,27 +545,33 @@ function ThreadListV2ShelfHeader(
   const copy = SHELF_COPY[props.kind];
   const label = m(copy.label);
   const countLabel = m(copy.count, { count: props.count });
-  const summary =
+  const hasPinnedSummary = props.kind === "pinned" && !props.expanded && Boolean(props.summary);
+  const statuses =
     props.kind === "pinned" && !props.expanded && props.summary
-      ? resolvePinnedShelfSummaryLabels(props.summary, props.hiddenCount ?? 0, props.count, gt)
+      ? resolvePinnedShelfSummaryLabels(props.summary, gt)
+      : [];
+  const hiddenCount = props.kind === "pinned" && !props.expanded ? (props.hiddenCount ?? 0) : 0;
+  const hiddenLabel =
+    hiddenCount > 0
+      ? gt("{hiddenCount} of {count} hidden", { hiddenCount, count: props.count })
       : null;
   const accessibilityLabel = [
     props.dot ? m(SHELF_DOT_LABEL[props.dot], { countLabel }) : countLabel,
-    ...(summary?.statuses ?? []),
-    summary?.hidden ?? null,
+    ...statuses,
+    hiddenLabel,
   ]
     .filter((part): part is string => part !== null)
     .join(", ");
   return (
     <ThreadListV2Section
       label={
-        summary
+        hasPinnedSummary
           ? gt("{label} {count}", { label, count: props.count })
           : props.expanded
             ? label
             : gt("{label} ({count})", { label, count: props.count })
       }
-      labelStrong={summary !== null}
+      labelStrong={hasPinnedSummary}
       dot={props.dot}
       pane={props.pane}
       tone={props.kind === "snoozed" ? "snoozed" : "default"}
@@ -588,14 +590,13 @@ export const ThreadListV2PinnedShelfHeader = memo(function ThreadListV2PinnedShe
   props: ThreadListV2ShelfHeaderProps,
 ) {
   const gt = useGT();
-  const summary =
-    !props.expanded && props.summary
-      ? resolvePinnedShelfSummaryLabels(props.summary, props.hiddenCount ?? 0, props.count, gt)
-      : null;
+  const statuses =
+    !props.expanded && props.summary ? resolvePinnedShelfSummaryLabels(props.summary, gt) : [];
+  const hiddenCount = !props.expanded ? (props.hiddenCount ?? 0) : 0;
   return (
     <View>
       <ThreadListV2ShelfHeader {...props} kind="pinned" />
-      {summary && (summary.statuses.length > 0 || summary.hidden !== null) ? (
+      {statuses.length > 0 || hiddenCount > 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -604,14 +605,14 @@ export const ThreadListV2PinnedShelfHeader = memo(function ThreadListV2PinnedShe
           className={props.pane === "sidebar" ? "mb-1.5 px-3" : "mb-1.5 px-5"}
           contentContainerClassName="flex-row gap-3"
         >
-          {summary.statuses.length > 0 ? (
+          {statuses.length > 0 ? (
             <Text className="text-xs text-foreground-secondary" style={{ fontSize: 11 }}>
-              {summary.statuses.join(" · ")}
+              {statuses.join(" · ")}
             </Text>
           ) : null}
-          {summary.hidden ? (
+          {hiddenCount > 0 ? (
             <Text className="text-xs text-foreground-secondary" style={{ fontSize: 11 }}>
-              {summary.hidden}
+              +{hiddenCount}
             </Text>
           ) : null}
         </ScrollView>
@@ -714,6 +715,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
   readonly environmentMachine?: EnvironmentMachineKind;
   readonly pane?: "screen" | "sidebar";
   readonly showPendingDivider: boolean;
+  readonly outsideFilter?: boolean;
   readonly showTrailingDivider?: boolean;
   readonly onSelectPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
@@ -924,7 +926,12 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
 
   return (
     <>
-      {props.showPendingDivider ? (
+      {props.outsideFilter ? (
+        <ThreadListV2SectionDivider
+          label={gt("Open conversation (outside filter)")}
+          pane={props.pane}
+        />
+      ) : props.showPendingDivider ? (
         <ThreadListV2SectionDivider
           label={gt("Unsent", { $context: "section of tasks not yet sent" })}
           pane={props.pane}
@@ -1000,8 +1007,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly variant: "card" | "slim";
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
+  readonly settled?: boolean;
   readonly pinned?: boolean;
   readonly preserveFailedStatus?: boolean;
+  readonly compactPinnedPreview?: boolean;
+  readonly outsideFilter?: boolean;
   readonly wokeAt: string | null;
   readonly snoozeWakeLabelText?: string;
   readonly timeLabel: string;
@@ -1129,6 +1139,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
+  const compactPinnedReason = !props.compactPinnedPreview
+    ? null
+    : status === "failed"
+      ? gt("agent stopped")
+      : status === "approval"
+        ? gt("approval needed")
+        : status === "input" || status === "request" || status === "limited"
+          ? gt("input needed")
+          : isUnread
+            ? gt("new result")
+            : null;
   const recede = shouldRecedeThreadRow({ status, selected });
   const pendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
@@ -1140,6 +1161,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const snoozeWakeLabelText =
     props.snoozeWakeLabelText === undefined ? undefined : m(props.snoozeWakeLabelText);
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
+  const resolvedStatusSpeechLabel =
+    statusLabel &&
+    (statusLabel.label ??
+      (status === "waiting"
+        ? gt("Waiting", { $context: "thread status" })
+        : gt("Working", { $context: "thread status" })));
   const baseAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
       title: thread.title,
@@ -1147,11 +1174,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       woke: showsWoke,
       // Working and waiting rows show only an icon and a duration, so name them for speech.
       statusLabel:
-        statusLabel &&
-        (statusLabel.label ??
-          (status === "waiting"
-            ? gt("Waiting", { $context: "thread status" })
-            : gt("Working", { $context: "thread status" }))),
+        resolvedStatusSpeechLabel && compactPinnedReason
+          ? `${resolvedStatusSpeechLabel}, ${compactPinnedReason}`
+          : resolvedStatusSpeechLabel,
       timeLabel,
       snoozeWakeLabel: snoozedRow && !pendingSync ? snoozeWakeLabelText : undefined,
       providerNameLabel,
@@ -1224,7 +1249,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const handleMoveDown = useCallback(() => onMoveThread?.(thread, "down"), [onMoveThread, thread]);
   const handleArchive = useCallback(() => onArchiveThread(thread), [onArchiveThread, thread]);
 
-  const canUnsettle = variant === "slim";
+  const canUnsettle = props.settled ?? (variant === "slim" && !snoozedRow);
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
@@ -1240,6 +1265,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     snoozeSupported: props.snoozeSupported,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
+    settled: canUnsettle,
   });
   const snoozePresets =
     swipeActions.secondary === "snooze" && props.snoozePresetMinute && props.resolvedSnoozePresets
@@ -1652,6 +1678,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ? primaryAction.swipeHint
       : primaryAction.swipeSnoozeHint;
 
+  const showTerminalsBadge =
+    variant === "card" &&
+    !props.compactPinnedPreview &&
+    (!props.rowLayout ||
+      props.rowLayout.top.some((token) => token.id === "terminals") ||
+      props.rowLayout.middle.some((token) => token.id === "terminals") ||
+      props.rowLayout.bottom.some((token) => token.id === "terminals"));
+  const runningTerminalIds = useThreadRunningTerminalIds({
+    environmentId: showTerminalsBadge ? thread.environmentId : null,
+    threadId: showTerminalsBadge ? thread.id : null,
+    enabled: showTerminalsBadge,
+  });
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
@@ -1678,6 +1716,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           earlier: providerStack.slice(0, -1),
         }
       : null,
+    terminals: runningTerminalIds.length,
     subagents: thread.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length,
     timeLabel,
     metrics,
@@ -1697,7 +1736,79 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const cardContent = (
+  const statusNode = showsWoke ? (
+    <ThreadRowStatus
+      environmentId={thread.environmentId}
+      selected={selected}
+      value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
+    />
+  ) : statusEntry ? (
+    <ThreadRowStatus
+      environmentId={thread.environmentId}
+      selected={selected}
+      value={{
+        kind: "run",
+        label: statusEntry,
+        timerStartedAt:
+          status === "working"
+            ? resolveThreadWorkingStartedAt(thread)
+            : status === "waiting"
+              ? (thread.latestRun?.completedAt ?? null)
+              : null,
+      }}
+    />
+  ) : undefined;
+  const cardContent = props.compactPinnedPreview ? (
+    <View className="flex-row items-center gap-2">
+      <SymbolView
+        name="pin"
+        size={11}
+        tintColorClassName={rowAppearance.mutedIconTintClassName}
+        type="monochrome"
+      />
+      {props.project ? (
+        <ProjectFavicon
+          environmentId={thread.environmentId}
+          faviconPath={props.project.faviconPath}
+          projectIcon={props.project.projectIcon}
+          size={metrics.projectIconSize}
+          projectTitle={props.project.title}
+          workspaceRoot={props.project.workspaceRoot}
+        />
+      ) : null}
+      <Text
+        className={cn(
+          "min-w-0 flex-1 text-sm",
+          !recede && "font-t3-medium",
+          selected
+            ? selectedThreadRowColors.foregroundClassName
+            : rowAppearance.foregroundClassName,
+          isRegeneratingTitle && "opacity-55",
+        )}
+        numberOfLines={1}
+      >
+        {thread.title}
+      </Text>
+      {statusNode ? (
+        <View className="shrink-0 flex-row items-center gap-1">
+          {statusNode}
+          {compactPinnedReason ? (
+            <Text
+              className={cn(
+                "text-xs",
+                selected
+                  ? selectedThreadRowColors.mutedForegroundClassName
+                  : rowAppearance.tertiaryForegroundClassName,
+              )}
+              numberOfLines={1}
+            >
+              {compactPinnedReason}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  ) : (
     <ThreadRowLines
       content={rowItemContent}
       layout={rowLayout}
@@ -1734,30 +1845,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ) : null}
         </>
       }
-      status={
-        showsWoke ? (
-          <ThreadRowStatus
-            environmentId={thread.environmentId}
-            selected={selected}
-            value={{ kind: "woke", onDismiss: handleAcknowledgeWoke }}
-          />
-        ) : statusEntry ? (
-          <ThreadRowStatus
-            environmentId={thread.environmentId}
-            selected={selected}
-            value={{
-              kind: "run",
-              label: statusEntry,
-              timerStartedAt:
-                status === "working"
-                  ? resolveThreadWorkingStartedAt(thread)
-                  : status === "waiting"
-                    ? (thread.latestRun?.completedAt ?? null)
-                    : null,
-            }}
-          />
-        ) : undefined
-      }
+      status={statusNode}
       belowTitle={
         props.searchMatch ? (
           <ThreadSearchMatchExcerpt
@@ -1904,10 +1992,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
 
   if (!canSwipe)
-    return <View style={rowAppearance.swipeContainerStyle}>{rowContent(() => {})}</View>;
+    return (
+      <View style={rowAppearance.swipeContainerStyle}>
+        {props.outsideFilter ? (
+          <ThreadListV2SectionDivider
+            label={gt("Open conversation (outside filter)")}
+            pane={props.pane}
+          />
+        ) : null}
+        {rowContent(() => {})}
+      </View>
+    );
 
   return (
     <View collapsable={false}>
+      {props.outsideFilter ? (
+        <ThreadListV2SectionDivider
+          label={gt("Open conversation (outside filter)")}
+          pane={props.pane}
+        />
+      ) : null}
       {customSnoozeOpen && (
         <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
       )}
@@ -2005,6 +2109,8 @@ export interface ThreadRowItemContent {
     /** Providers the thread was handed off from, oldest first. */
     readonly earlier?: ReadonlyArray<ThreadListProvider>;
   } | null;
+  /** Running terminal subprocesses in the thread. */
+  readonly terminals?: number;
   /** Subagents the thread is running. */
   readonly subagents: number;
   readonly timeLabel: string;
@@ -2196,7 +2302,12 @@ export function threadRowItemNode(
     case "spacer":
       return <View className="flex-1" />;
     case "terminals":
-      return null;
+      return (content.terminals ?? 0) > 0 ? (
+        <View className="flex-row items-center gap-1">
+          <SymbolView name="terminal" size={12} tintColorClassName={tone.icon} />
+          <Text className={cn("font-mono text-xs", tone.text)}>{content.terminals}</Text>
+        </View>
+      ) : null;
   }
 }
 

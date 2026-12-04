@@ -182,4 +182,32 @@ describe("buildPendingNewTasks", () => {
       ]),
     );
   });
+  it("includes only the active blank draft while hiding other blank drafts", () => {
+    const emptyDraft = (createdAt: string): ComposerDraft => ({
+      text: "   ",
+      attachments: [],
+      project: {
+        environmentId: EnvironmentId.make("env-1"),
+        projectId: ProjectId.make("project-1"),
+        createdAt,
+      },
+    });
+    const tasks = buildPendingNewTasks({
+      queuedMessages: [],
+      drafts: {
+        "new-task:active": emptyDraft("2026-10-26T00:00:00.000Z"),
+        "new-task:inactive": emptyDraft("2026-10-26T00:01:00.000Z"),
+      },
+      activeDraftKey: "new-task:active",
+      sendGate: {
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set(),
+        shellStatuses: new Map(),
+        retryingMessageIds: {},
+      },
+    });
+
+    expect(tasks.map((task) => task.key)).toEqual(["draft-task:new-task:active"]);
+    expect(tasks[0]?.title).toBe("New thread");
+  });
 });

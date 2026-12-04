@@ -48,7 +48,9 @@ const threadOutboxSendGateAtom = Atom.make((get): ThreadOutboxSendGate => {
   };
 }).pipe(Atom.withLabel("mobile:pending-new-tasks:send-gate"));
 
-export function usePendingNewTasks(): ReadonlyArray<PendingNewTask> {
+export function usePendingNewTasks(
+  activeDraftKey: string | null = null,
+): ReadonlyArray<PendingNewTask> {
   const resolve = useMessages();
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const drafts = useAtomValue(newTaskComposerDraftsAtom);
@@ -63,6 +65,7 @@ export function usePendingNewTasks(): ReadonlyArray<PendingNewTask> {
       queuedMessages,
       drafts,
       sendGate,
+      activeDraftKey,
     },
     resolve,
   );

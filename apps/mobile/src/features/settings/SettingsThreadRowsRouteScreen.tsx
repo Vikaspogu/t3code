@@ -11,7 +11,6 @@ import {
   setSidebarRowTokenForm,
   sidebarRowItemForms,
   storedSidebarRowLayout,
-  withoutSidebarRowItem,
   type SidebarRowItemForm,
   type SidebarRowLayout,
   type SidebarRowToken,
@@ -97,6 +96,7 @@ function useSampleContent() {
       iconUrl: null,
       nameLabel: null,
     },
+    terminals: 1,
     subagents: 2,
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 3 * HOUR).toISOString(), SAMPLE_NOW, m),
     metrics,
@@ -116,6 +116,7 @@ function useSampleContent() {
     pr: null,
     environmentLabel: null,
     agents: null,
+    terminals: 0,
     subagents: 0,
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 48 * HOUR).toISOString(), SAMPLE_NOW, m),
   };
@@ -124,6 +125,7 @@ function useSampleContent() {
     title: gt("Fix the flaky deploy check", { $context: "sample thread title" }),
     issues: undefined,
     pr: null,
+    terminals: 0,
     subagents: 0,
     timeLabel: relativeTime(new Date(SAMPLE_NOW - 26 * HOUR).toISOString(), SAMPLE_NOW, m),
   };
@@ -233,8 +235,7 @@ export function SettingsThreadRowsRouteScreen() {
     AsyncResult.isSuccess(preferences) ? (preferences.value.threadRowLayout ?? {}) : {},
     MOBILE_DEFAULT_STORED_LAYOUT,
   );
-  // The thread list does not track terminals, so the preview leaves them out as the list does.
-  const rowLayout = withoutSidebarRowItem(layout, "terminals");
+  const rowLayout = layout;
   // Each edit reads the newest saved layout, so quick changes never undo one another.
   const edit = (change: (current: SidebarRowLayout) => SidebarRowLayout) => {
     void save({

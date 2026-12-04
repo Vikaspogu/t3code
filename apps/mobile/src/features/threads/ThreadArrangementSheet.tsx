@@ -522,7 +522,20 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                               canMoveUp={planner?.(item.key, "up") != null}
                               canMoveDown={planner?.(item.key, "down") != null}
                               onStep={(direction) => {
-                                void moveThread(thread, direction);
+                                if (item.section !== "pinned" && item.section !== "active") return;
+                                if (!planner?.(item.key, direction)) return;
+                                const sectionRows = sections[item.section];
+                                const index = sectionRows.findIndex(
+                                  (entry) => keyOf(entry) === item.key,
+                                );
+                                if (index < 0) return;
+                                const target = sectionRows[index + (direction === "up" ? -1 : 1)];
+                                if (!target) return;
+                                void moveThread(thread, {
+                                  section: item.section,
+                                  targetId: keyOf(target),
+                                  placement: direction === "up" ? "before" : "after",
+                                });
                               }}
                               onStart={() => start(item)}
                               onMove={update}

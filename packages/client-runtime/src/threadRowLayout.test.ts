@@ -147,9 +147,29 @@ describe.each([
 });
 
 describe("mobile thread row defaults", () => {
-  it("saves an unchanged mobile layout as empty, so later default changes reach it", () => {
+  it("matches the default three-line layout, keeps the bottom line for single-environment cards, and saves an unchanged mobile layout as empty", () => {
     const layout = resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT);
-    expect(ids(layout.top)).toEqual(["projectIcon", "title", "time"]);
+    expect(ids(layout.top)).toEqual(["projectIcon", "projectName", "spacer", "time"]);
+    expect(ids(layout.middle)).toEqual(["title"]);
+    expect(layout.keepLines).toEqual(["middle", "bottom"]);
+    const resolved = resolveSidebarRowLines({
+      lines: layout,
+      titleLine: "middle",
+      keepLines: layout.keepLines,
+      hasContent: (token) =>
+        ["projectIcon", "projectName", "time", "title", "agents"].includes(token.id),
+    });
+    expect(ids(resolved.top)).toEqual(["projectIcon", "projectName", "spacer", "time"]);
+    expect(ids(resolved.middle)).toEqual(["title"]);
+    expect(ids(resolved.bottom)).toEqual([
+      "environment",
+      "spacer",
+      "terminals",
+      "subagents",
+      "pullRequest",
+      "issues",
+      "agents",
+    ]);
     expect(storedSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT)).toEqual({});
   });
 });

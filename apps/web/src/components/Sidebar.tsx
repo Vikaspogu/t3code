@@ -187,7 +187,11 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import type { SidebarThreadSummary } from "../types";
-import { DEFAULT_SIDEBAR_ROW_LAYOUT, resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  isDefaultSidebarRowLayout,
+  resolveSidebarRowLayout,
+} from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
 import { ProjectRowActions } from "./ProjectComboboxRow";
@@ -1435,6 +1439,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
+  const hasCustomRowLayout = !isDefaultSidebarRowLayout(rowLayout);
   // Pinning from a row keeps rows in place while the menu is open.
   const projectScopeItems = useOrderWhileOpen(
     lookupProjectScopeItems,
@@ -4115,6 +4120,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : "settle";
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
+                      const isCompactPinnedPreview =
+                        !folderRow &&
+                        (isCard || isFilteringConversations) &&
+                        pinnedPreviewThread !== null &&
+                        threadShellKey(thread) === threadShellKey(pinnedPreviewThread);
                       const rowVariant = folderRow
                         ? folderRowsMultiline
                           ? "folder-multiline"
@@ -4122,15 +4132,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         : isFilteringConversations
                           ? "card"
                           : isCard
-                            ? pinnedStatusEnabled
+                            ? pinnedStatusEnabled && (!hasCustomRowLayout || isCompactPinnedPreview)
                               ? "organization"
                               : "card"
                             : "slim";
-                      const isCompactPinnedPreview =
-                        (rowVariant === "organization" ||
-                          (isFilteringConversations && rowVariant === "card")) &&
-                        pinnedPreviewThread !== null &&
-                        threadShellKey(thread) === threadShellKey(pinnedPreviewThread);
                       const bindings = scheduledTaskBindings
                         .get(thread.environmentId)
                         ?.get(thread.id);
@@ -4161,14 +4166,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           variant={rowVariant}
                           organizationEnabled={
                             rowVariant === "organization" ||
-                            (isFilteringConversations && rowVariant === "card")
+                            (pinnedStatusEnabled && rowVariant === "card")
                           }
                           compactPinnedPreview={isCompactPinnedPreview}
                           preserveFailedStatus={
                             isCompactPinnedPreview &&
                             resolveSidebarThreadStatus(thread) === "failed"
                           }
-                          layout={isFilteringConversations ? DEFAULT_SIDEBAR_ROW_LAYOUT : rowLayout}
+                          layout={
+                            isFilteringConversations && !hasCustomRowLayout
+                              ? DEFAULT_SIDEBAR_ROW_LAYOUT
+                              : rowLayout
+                          }
                           navigationParent={
                             isFilteringConversations
                               ? undefined

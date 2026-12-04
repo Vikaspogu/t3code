@@ -68,7 +68,7 @@ export function useThreadListV2ShelfPreferences() {
     snoozedShelfExpanded,
     workingShelfEnabled,
     sidebarPinnedStatusEnabled:
-      loaded && preferencesResult.value.sidebarPinnedStatusEnabled === true,
+      loaded && preferencesResult.value.sidebarPinnedStatusEnabled !== false,
     workingShelfExpanded,
     pinnedShelfExpanded,
     idleShelfExpanded,

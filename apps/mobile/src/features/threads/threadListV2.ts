@@ -23,6 +23,7 @@ import {
   resolveThreadProviderStack,
 } from "@t3tools/client-runtime/state/models";
 import {
+  attachedHermesHomes,
   conversationActivity,
   conversationHomeKey,
   groupConversationsByHome,
@@ -47,7 +48,13 @@ import {
   sortPinnedThreadsByOrderKey,
   sortSettledThreads,
 } from "@t3tools/client-runtime/state/thread-sort";
-import { isListedThreadLineage, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import {
+  isListedThreadLineage,
+  type EnvironmentId,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import type { MenuAction } from "@react-native-menu/menu";
 
@@ -165,6 +172,7 @@ export function resolveThreadListV2SwipeActions(input: {
   readonly snoozeSupported: boolean;
   readonly snoozable: boolean;
   readonly snoozed?: boolean;
+  readonly settled?: boolean;
 }): {
   readonly primary: Exclude<ThreadListV2SwipeAction, "snooze">;
   readonly secondary: "snooze" | null;
@@ -172,11 +180,8 @@ export function resolveThreadListV2SwipeActions(input: {
   if (input.snoozed === true) {
     return { primary: "unsnooze", secondary: null };
   }
-  const primary = input.settlementSupported
-    ? input.variant === "slim"
-      ? "unsettle"
-      : "settle"
-    : "archive";
+  const isSettled = input.settled ?? input.variant === "slim";
+  const primary = input.settlementSupported ? (isSettled ? "unsettle" : "settle") : "archive";
   return {
     primary,
     secondary: input.snoozeSupported && input.snoozable ? "snooze" : null,
@@ -520,26 +525,235 @@ export function getThreadListV2OrderedSection(input: {
   return applyPendingThreadOrder(ordered, input.section, pending);
 }
 
+function resolveThreadHermesHomeKey(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "providerInstanceId">,
+  homes: ReadonlyArray<Pick<HermesConversationHome, "environmentId" | "instanceId">>,
+): string | null {
+  for (const home of homes) {
+    if (
+      home.environmentId === thread.environmentId &&
+      home.instanceId === thread.providerInstanceId
+    ) {
+      return conversationHomeKey(home.environmentId, home.instanceId);
+    }
+  }
+  return null;
+}
+
+export function groupThreadListV2ActiveByHome(
+  ordered: readonly EnvironmentThreadShell[],
+  homes: ReadonlyArray<Pick<HermesConversationHome, "environmentId" | "instanceId">> | undefined,
+): EnvironmentThreadShell[][] {
+  if (!homes || homes.length === 0) return [[...ordered]];
+  const groups = new Map<string, EnvironmentThreadShell[]>();
+  for (const thread of ordered) {
+    const groupKey = resolveThreadHermesHomeKey(thread, homes) ?? "__idle__";
+    const group = groups.get(groupKey);
+    if (group) {
+      group.push(thread);
+    } else {
+      groups.set(groupKey, [thread]);
+    }
+  }
+  return [...groups.values()];
+}
+
+export function resolveThreadListV2HermesHomes(input: {
+  readonly homes?:
+    | ReadonlyArray<
+        Pick<HermesConversationHome, "environmentId" | "instanceId"> &
+          Partial<Pick<HermesConversationHome, "displayName" | "enabled">>
+      >
+    | undefined;
+  readonly configs?:
+    | ReadonlyMap<
+        EnvironmentId,
+        {
+          readonly settings?: Pick<ServerSettings, "providerInstances"> | undefined;
+          readonly providers?:
+            | ReadonlyArray<{
+                readonly instanceId: ProviderInstanceId;
+                readonly driver?: string;
+                readonly driverKind?: string;
+                readonly displayName?: string;
+                readonly enabled?: boolean;
+              }>
+            | undefined;
+        }
+      >
+    | undefined;
+  readonly providersByEnvironmentId?:
+    | ReadonlyMap<
+        EnvironmentId,
+        ReadonlyArray<{
+          readonly instanceId: ProviderInstanceId;
+          readonly driver?: string;
+          readonly driverKind?: string;
+          readonly displayName?: string;
+          readonly enabled?: boolean;
+        }>
+      >
+    | undefined;
+  readonly environmentIds?: Iterable<EnvironmentId> | undefined;
+}): ReadonlyArray<HermesConversationHome> {
+  const allowedEnvironmentIds = input.environmentIds ? new Set(input.environmentIds) : null;
+  const byKey = new Map<string, HermesConversationHome>();
+  const addHome = (home: HermesConversationHome) => {
+    if (allowedEnvironmentIds !== null && !allowedEnvironmentIds.has(home.environmentId)) {
+      return;
+    }
+    const key = conversationHomeKey(home.environmentId, home.instanceId);
+    if (!byKey.has(key)) {
+      byKey.set(key, home);
+    }
+  };
+  for (const home of input.homes ?? []) {
+    addHome({
+      environmentId: home.environmentId,
+      instanceId: home.instanceId,
+      displayName: home.displayName ?? home.instanceId,
+      enabled: home.enabled !== false,
+    });
+  }
+  const orderedEnvironmentIds = allowedEnvironmentIds
+    ? Array.from(allowedEnvironmentIds)
+    : Array.from(
+        new Set([
+          ...(input.configs?.keys() ?? []),
+          ...(input.providersByEnvironmentId?.keys() ?? []),
+        ]),
+      );
+  for (const environmentId of orderedEnvironmentIds) {
+    const config = input.configs?.get(environmentId);
+    if (config?.settings?.providerInstances) {
+      for (const home of attachedHermesHomes([[environmentId, config.settings]])) {
+        addHome(home);
+      }
+      continue;
+    }
+    for (const provider of config?.providers ?? []) {
+      if (provider.driver === "hermes" || provider.driverKind === "hermes") {
+        addHome({
+          environmentId,
+          instanceId: provider.instanceId,
+          displayName: provider.displayName ?? provider.instanceId,
+          enabled: provider.enabled !== false,
+        });
+      }
+    }
+    for (const provider of input.providersByEnvironmentId?.get(environmentId) ?? []) {
+      if (provider.driver === "hermes" || provider.driverKind === "hermes") {
+        addHome({
+          environmentId,
+          instanceId: provider.instanceId,
+          displayName: provider.displayName ?? provider.instanceId,
+          enabled: provider.enabled !== false,
+        });
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+
+export function filterThreadListV2ActiveMoveOrder(input: {
+  readonly ordered: readonly EnvironmentThreadShell[];
+  readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "providerInstanceId">;
+  readonly homes?: ReadonlyArray<Pick<HermesConversationHome, "environmentId" | "instanceId">>;
+  readonly configs?:
+    | ReadonlyMap<
+        EnvironmentId,
+        {
+          readonly settings?: Pick<ServerSettings, "providerInstances"> | undefined;
+          readonly providers?:
+            | ReadonlyArray<{
+                readonly instanceId: ProviderInstanceId;
+                readonly driver?: string;
+                readonly driverKind?: string;
+                readonly displayName?: string;
+                readonly enabled?: boolean;
+              }>
+            | undefined;
+        }
+      >
+    | undefined;
+  readonly providersByEnvironmentId?: ReadonlyMap<
+    EnvironmentId,
+    ReadonlyArray<{
+      readonly instanceId: ProviderInstanceId;
+      readonly driver?: string;
+      readonly driverKind?: string;
+      readonly displayName?: string;
+      readonly enabled?: boolean;
+    }>
+  >;
+  readonly pinnedStatusEnabled?: boolean;
+}): EnvironmentThreadShell[] {
+  if (input.pinnedStatusEnabled === false) return [...input.ordered];
+  const homes = resolveThreadListV2HermesHomes({
+    homes: input.homes,
+    configs: input.configs,
+    providersByEnvironmentId: input.providersByEnvironmentId,
+  });
+  const groups = groupThreadListV2ActiveByHome(input.ordered, homes);
+  const targetHomeKey = homes.length > 0 ? resolveThreadHermesHomeKey(input.thread, homes) : null;
+  return (
+    groups.find(
+      (group) =>
+        group[0] !== undefined &&
+        (homes.length > 0 ? resolveThreadHermesHomeKey(group[0], homes) : null) === targetHomeKey,
+    ) ?? []
+  );
+}
+
 export interface ThreadListV2Item {
   readonly thread: EnvironmentThreadShell;
   readonly variant: "card" | "slim";
   readonly snoozed: boolean;
+  readonly settled?: boolean;
   readonly pinned: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
   readonly preserveFailedStatus?: boolean;
+  readonly compactPinnedPreview?: boolean;
+  readonly outsideFilter?: boolean;
 }
 
 export interface ThreadListConversationFilter {
   readonly homes: readonly HermesConversationHome[];
-  readonly homeKey: string | null;
   readonly lens: ConversationLens;
   readonly liveEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly collapsedHomeKeys?: ReadonlySet<string>;
+}
+
+export interface ThreadListV2HermesHomeLayout {
+  readonly key: string;
+  readonly home: HermesConversationHome;
+  readonly collapsed: boolean;
+  readonly loadedCount: number;
+  readonly attentionCount: number;
+  readonly unknownCount: number;
+  readonly dot: ThreadListV2ShelfDot | null;
+  readonly pendingTasks?: ReadonlyArray<PendingNewTask>;
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+function resolvePendingTaskProviderInstanceId(
+  pendingTask: PendingNewTask,
+): ProviderInstanceId | null {
+  return pendingTask.kind === "draft"
+    ? (pendingTask.draft.providerScope?.instanceId ??
+        pendingTask.draft.modelSelection?.instanceId ??
+        null)
+    : (pendingTask.message.modelSelection?.instanceId ?? null);
 }
 
 export interface ThreadListV2Layout {
   readonly items: ThreadListV2Item[];
-  readonly conversationCounts?: Readonly<Record<"needs-you" | "running" | "unknown", number>>;
+  readonly conversationCounts?: Readonly<
+    Record<"all" | "needs-you" | "completed" | "running" | "unknown", number>
+  >;
+  readonly hermesHomes?: ReadonlyArray<ThreadListV2HermesHomeLayout>;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -586,6 +800,7 @@ export interface ThreadListV2PendingListItem {
   readonly key: string;
   readonly pendingTask: PendingNewTask;
   readonly showPendingDivider: boolean;
+  readonly outsideFilter?: boolean;
   readonly showTrailingDivider: boolean;
 }
 
@@ -598,6 +813,19 @@ export interface ThreadListV2PinnedShelfListItem {
   readonly dot: ThreadListV2ShelfDot | null;
   readonly summary?: ReturnType<typeof summarizeStatuses> | null;
   readonly hiddenCount?: number;
+}
+
+export interface ThreadListV2HermesHomeListItem {
+  readonly type: "v2-hermes-home";
+  readonly key: `v2-hermes-home:${string}`;
+  readonly homeKey: string;
+  readonly home: HermesConversationHome;
+  readonly collapsed: boolean;
+  readonly loadedCount: number;
+  readonly attentionCount: number;
+  readonly unknownCount: number;
+  readonly dot: ThreadListV2ShelfDot | null;
+  readonly disabled: boolean;
 }
 
 export interface ThreadListV2IdleShelfListItem {
@@ -641,6 +869,7 @@ export type ThreadListV2ListItem =
   | ThreadListV2ThreadListItem
   | ThreadListV2PendingListItem
   | ThreadListV2PinnedShelfListItem
+  | ThreadListV2HermesHomeListItem
   | ThreadListV2IdleShelfListItem
   | ThreadListV2WorkingShelfListItem
   | ThreadListV2SnoozedShelfListItem
@@ -653,6 +882,7 @@ export function isThreadListV2ListItem(value: {
     value.type === "v2-thread" ||
     value.type === "v2-pending" ||
     value.type === "v2-pinned-shelf" ||
+    value.type === "v2-hermes-home" ||
     value.type === "v2-idle-shelf" ||
     value.type === "v2-working-shelf" ||
     value.type === "v2-snoozed-shelf" ||
@@ -673,8 +903,11 @@ export function threadListV2ListItemsAreEqual(
         previous.item.thread === item.item.thread &&
         previous.item.variant === item.item.variant &&
         previous.item.snoozed === item.item.snoozed &&
+        previous.item.settled === item.item.settled &&
         previous.item.pinned === item.item.pinned &&
+        previous.item.compactPinnedPreview === item.item.compactPinnedPreview &&
         previous.item.preserveFailedStatus === item.item.preserveFailedStatus &&
+        previous.item.outsideFilter === item.item.outsideFilter &&
         previous.item.wokeAt === item.item.wokeAt &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
@@ -690,6 +923,7 @@ export function threadListV2ListItemsAreEqual(
         previous.key === item.key &&
         previous.pendingTask === item.pendingTask &&
         previous.showPendingDivider === item.showPendingDivider &&
+        previous.outsideFilter === item.outsideFilter &&
         previous.showTrailingDivider === item.showTrailingDivider
       );
     case "v2-pinned-shelf":
@@ -707,6 +941,19 @@ export function threadListV2ListItemsAreEqual(
             previous.summary.failed === item.summary.failed &&
             previous.summary.done === item.summary.done &&
             previous.summary.working === item.summary.working))
+      );
+    case "v2-hermes-home":
+      return (
+        previous.type === "v2-hermes-home" &&
+        previous.key === item.key &&
+        previous.home.displayName === item.home.displayName &&
+        previous.home.enabled === item.home.enabled &&
+        previous.collapsed === item.collapsed &&
+        previous.loadedCount === item.loadedCount &&
+        previous.attentionCount === item.attentionCount &&
+        previous.unknownCount === item.unknownCount &&
+        previous.disabled === item.disabled &&
+        previous.dot === item.dot
       );
     case "v2-idle-shelf":
       return (
@@ -769,6 +1016,9 @@ function resolveThreadListV2ItemTimeLabel(
 export function buildThreadListV2ListItems(input: {
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
+  readonly activePendingKey?: string | null;
+  readonly selectedThreadKey?: string | null;
+  readonly lens?: ConversationLens;
   readonly pinnedCount?: number;
   readonly pinnedShelfExpanded?: boolean;
   readonly pinnedShelfHeaderIndex?: number | null;
@@ -784,6 +1034,7 @@ export function buildThreadListV2ListItems(input: {
   readonly pinnedShelfDot?: ThreadListV2ShelfDot | null;
   readonly pinnedSummary?: ReturnType<typeof summarizeStatuses> | null;
   readonly pinnedHiddenCount?: number;
+  readonly hermesHomes?: ReadonlyArray<ThreadListV2HermesHomeLayout>;
   readonly idleCount?: number;
   readonly idleShelfExpanded?: boolean;
   readonly idleShelfDot?: ThreadListV2ShelfDot | null;
@@ -830,13 +1081,43 @@ export function buildThreadListV2ListItems(input: {
       canMoveDown: move?.canMoveDown === true,
     };
   });
-  const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListV2ListItem => ({
-    type: "v2-pending",
-    key: `v2-${pendingTask.key}`,
-    pendingTask,
-    showPendingDivider: index === 0,
-    showTrailingDivider: false,
-  }));
+  const isFilteredLens = input.lens !== undefined && input.lens !== "all";
+  const isActivePendingTask = (task: PendingNewTask) =>
+    task.key === input.activePendingKey ||
+    (task.kind === "pending" &&
+      `${task.environmentId}:${task.message.threadId}` === (input.selectedThreadKey ?? null));
+  const toPendingListItems = (
+    tasks: ReadonlyArray<PendingNewTask>,
+    outsideFilter = false,
+  ): ThreadListV2ListItem[] =>
+    tasks.map((pendingTask, index): ThreadListV2ListItem => ({
+      type: "v2-pending",
+      key: `v2-${pendingTask.key}`,
+      pendingTask,
+      showPendingDivider: !outsideFilter && index === 0,
+      ...(outsideFilter && index === 0 ? { outsideFilter: true } : {}),
+      showTrailingDivider: false,
+    }));
+  const groupedPending =
+    input.hermesHomes && input.hermesHomes.length > 0
+      ? groupConversationsByHome(
+          input.pendingTasks.map((pendingTask) => ({
+            pendingTask,
+            environmentId: pendingTask.environmentId,
+            providerInstanceId:
+              resolvePendingTaskProviderInstanceId(pendingTask) ?? ("" as ProviderInstanceId),
+          })),
+          input.hermesHomes.map((entry) => entry.home),
+        )
+      : null;
+  const codingPendingItems = isFilteredLens
+    ? []
+    : toPendingListItems(
+        groupedPending
+          ? groupedPending.coding.map((entry) => entry.pendingTask)
+          : input.pendingTasks,
+      );
+  const retainedPendingItems = isFilteredLens ? toPendingListItems(input.pendingTasks, true) : [];
   const pinnedCount = input.pinnedCount ?? 0;
   const pinnedShelfHeaderIndex = input.pinnedShelfHeaderIndex ?? null;
   const workingCount = input.workingCount ?? 0;
@@ -848,7 +1129,7 @@ export function buildThreadListV2ListItems(input: {
   const snoozedEnd = settledShelfHeaderIndex ?? threadItems.length;
   const workingEnd = snoozedShelfHeaderIndex ?? snoozedEnd;
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
-  const result: ThreadListV2ListItem[] = [...pendingItems];
+  const result: ThreadListV2ListItem[] = [...codingPendingItems];
   const shelfDisabled = input.shelfPreferencesLoading === true;
   if (pinnedShelfHeaderIndex !== null && pinnedCount > 0) {
     result.push({
@@ -863,6 +1144,37 @@ export function buildThreadListV2ListItems(input: {
     });
     result.push(...threadItems.slice(0, pinnedShelfHeaderIndex));
   }
+  for (const hermesHome of input.hermesHomes ?? []) {
+    const allHomePending =
+      groupedPending?.hermes
+        .find(
+          (entry) =>
+            conversationHomeKey(entry.home.environmentId, entry.home.instanceId) === hermesHome.key,
+        )
+        ?.conversations.map((entry) => entry.pendingTask) ?? [];
+    const visibleHomePending =
+      hermesHome.pendingTasks ??
+      (hermesHome.collapsed ? allHomePending.filter(isActivePendingTask) : allHomePending);
+    const loadedCount =
+      hermesHome.pendingTasks !== undefined
+        ? hermesHome.loadedCount
+        : hermesHome.loadedCount + allHomePending.length;
+    result.push({
+      type: "v2-hermes-home",
+      key: `v2-hermes-home:${hermesHome.key}`,
+      homeKey: hermesHome.key,
+      home: hermesHome.home,
+      collapsed: hermesHome.collapsed,
+      loadedCount,
+      attentionCount: hermesHome.attentionCount,
+      unknownCount: hermesHome.unknownCount,
+      dot: hermesHome.dot,
+      disabled: shelfDisabled,
+    });
+    result.push(...toPendingListItems(visibleHomePending));
+    result.push(...threadItems.slice(hermesHome.startIndex, hermesHome.endIndex));
+  }
+  const idleStart = input.hermesHomes?.at(-1)?.endIndex ?? pinnedShelfHeaderIndex ?? 0;
   const idleCount = input.idleCount ?? 0;
   if (idleCount > 0) {
     result.push({
@@ -874,7 +1186,7 @@ export function buildThreadListV2ListItems(input: {
       dot: input.idleShelfDot ?? null,
     });
   }
-  result.push(...threadItems.slice(pinnedShelfHeaderIndex ?? 0, activeEnd));
+  result.push(...threadItems.slice(idleStart, activeEnd));
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
       type: "v2-working-shelf",
@@ -908,11 +1220,13 @@ export function buildThreadListV2ListItems(input: {
     });
     result.push(...threadItems.slice(settledShelfHeaderIndex));
   }
+  result.push(...retainedPendingItems);
   return result.map((entry, index) => {
     if (entry.type !== "v2-thread" && entry.type !== "v2-pending") return entry;
     const next = result[index + 1];
     const showTrailingDivider =
-      next?.type === "v2-thread" || (next?.type === "v2-pending" && !next.showPendingDivider);
+      (next?.type === "v2-thread" && !next.item.outsideFilter) ||
+      (next?.type === "v2-pending" && !next.showPendingDivider && !next.outsideFilter);
     return showTrailingDivider === entry.showTrailingDivider
       ? entry
       : { ...entry, showTrailingDivider };
@@ -971,6 +1285,8 @@ export function buildThreadListV2Items(input: {
   /** Settled threads in scope that are not local (older settled threads not loaded). */
   readonly unloadedSettledCount?: number;
   readonly conversation?: ThreadListConversationFilter;
+  readonly pendingTasks?: ReadonlyArray<PendingNewTask>;
+  readonly activePendingKey?: string | null;
 }): ThreadListV2Layout {
   const now = input.now;
   const pending =
@@ -992,6 +1308,7 @@ export function buildThreadListV2Items(input: {
 
   const workingShelfEnabled = input.workingShelfEnabled === true;
   const pinned: EnvironmentThreadShell[] = [];
+  const scopedPinned: EnvironmentThreadShell[] = [];
   const active: EnvironmentThreadShell[] = [];
   const working: EnvironmentThreadShell[] = [];
   const settled: EnvironmentThreadShell[] = [];
@@ -1006,36 +1323,55 @@ export function buildThreadListV2Items(input: {
       (projectKeys === null || projectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
   );
   const conversation = query.length === 0 ? input.conversation : undefined;
-  const conversationCounts = conversation ? { "needs-you": 0, running: 0, unknown: 0 } : undefined;
+  const conversationCounts = conversation
+    ? { all: 0, "needs-you": 0, completed: 0, running: 0, unknown: 0 }
+    : undefined;
+  let selectedOutsideLens: EnvironmentThreadShell | undefined;
   const listedThreads =
     conversation && conversationCounts
-      ? (() => {
-          const grouped =
-            conversation.homeKey === "all"
-              ? null
-              : groupConversationsByHome(scopedThreads, conversation.homes);
-          const home = grouped?.hermes.find(
-            ({ home }) =>
-              conversationHomeKey(home.environmentId, home.instanceId) === conversation.homeKey,
+      ? scopedThreads.filter((thread) => {
+          const selected = `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
+          const supportsSettlement =
+            input.settlementEnvironmentIds?.has(thread.environmentId) ?? true;
+          const supportsSnooze = input.snoozeEnvironmentIds?.has(thread.environmentId) ?? true;
+          const isSnoozed = supportsSnooze && effectiveSnoozed(thread, { now });
+          const hasQueuedMessages =
+            queuedThreadKeys?.has(`${thread.environmentId}:${thread.id}`) === true;
+          const isSettled =
+            !isSnoozed &&
+            supportsSettlement &&
+            thread.settledOverride === "settled" &&
+            !hasQueuedMessages;
+          if (!isSettled) {
+            conversationCounts.all++;
+          }
+          if (!isSnoozed && !isSettled && thread.pinnedAt != null) {
+            scopedPinned.push(thread);
+          }
+          const activity = conversationActivity(
+            thread,
+            conversation.liveEnvironmentIds.has(thread.environmentId),
           );
-          const inHome =
-            conversation.homeKey === "all"
-              ? null
-              : new Set(home?.conversations ?? grouped?.coding ?? []);
-          return scopedThreads.filter((thread) => {
-            const selected = `${thread.environmentId}:${thread.id}` === input.selectedThreadKey;
-            const pinned = thread.pinnedAt != null;
-            if (!selected && !pinned && inHome !== null && !inHome.has(thread)) return false;
-            const activity = conversationActivity(
-              thread,
-              conversation.liveEnvironmentIds.has(thread.environmentId),
-            );
-            if (activity !== "idle") conversationCounts[activity]++;
-            return (
-              selected || pinned || conversation.lens === "all" || activity === conversation.lens
-            );
-          });
-        })()
+          const completed =
+            activity === "idle" &&
+            thread.latestRun?.status === "completed" &&
+            threadHasUnseenCompletion(thread);
+          const lensActivity = completed ? "completed" : activity;
+          if (completed) conversationCounts.completed++;
+          else if (activity !== "idle") conversationCounts[activity]++;
+          if (
+            query.length > 0 ||
+            conversation.lens === "all" ||
+            lensActivity === conversation.lens
+          ) {
+            return true;
+          }
+          if (selected) {
+            selectedOutsideLens = thread;
+            return true;
+          }
+          return false;
+        })
       : scopedThreads;
   const rankedMatches =
     query.length > 0
@@ -1190,10 +1526,71 @@ export function buildThreadListV2Items(input: {
   );
   const pinnedStatusCollapsed =
     input.pinnedShelfExpanded === false && input.pinnedStatusEnabled === true;
+  const scopedOrderedPinned =
+    conversation && conversation.lens !== "all"
+      ? applyPendingThreadOrder(sortPinnedThreadsByOrderKey(scopedPinned), "pinned", pending)
+      : orderedPinned;
   const pinnedPreview = pinnedStatusCollapsed
-    ? (orderedPinned.find((thread) => resolvePinnedSummaryStatus(thread) === "attention") ??
-      orderedPinned.find((thread) => resolvePinnedSummaryStatus(thread) === "failed"))
+    ? (scopedOrderedPinned.find((thread) => resolvePinnedSummaryStatus(thread) === "attention") ??
+      scopedOrderedPinned.find((thread) => resolvePinnedSummaryStatus(thread) === "failed"))
     : undefined;
+  if (conversation && conversation.lens !== "all") {
+    const slim = new Set([...snoozed, ...settled]);
+    const snoozedThreads = new Set(snoozed);
+    const settledThreads = new Set(settled);
+    const pinnedThreads = new Set(pinned);
+    const ordered = [
+      ...orderedPinned,
+      ...orderedActive,
+      ...orderedWorking,
+      ...orderedSnoozed,
+      ...orderedSettled,
+    ];
+    const results = [
+      ...ordered.filter((thread) => thread !== selectedOutsideLens),
+      ...(selectedOutsideLens ? [selectedOutsideLens] : []),
+    ];
+    return {
+      ...(conversationCounts ? { conversationCounts } : {}),
+      items: results.map((thread, index) => {
+        const isPinnedPreview = pinnedStatusCollapsed && thread === pinnedPreview;
+        return {
+          thread,
+          variant: "card",
+          snoozed: snoozedThreads.has(thread),
+          ...(settledThreads.has(thread) ? { settled: true } : {}),
+          pinned: pinnedThreads.has(thread),
+          ...(isPinnedPreview ? { compactPinnedPreview: true } : {}),
+          ...(thread === selectedOutsideLens ? { outsideFilter: true } : {}),
+          ...(isPinnedPreview && resolveThreadListV2Status(thread) === "failed"
+            ? { preserveFailedStatus: true }
+            : {}),
+          wokeAt: slim.has(thread) ? null : resolveThreadListV2WokeAt(thread, { now }),
+          isLast: index === results.length - 1,
+        };
+      }),
+      hiddenSettledCount: 0,
+      listedSettledThreads: [],
+      pinnedCount: 0,
+      pinnedShelfHeaderIndex: null,
+      pinnedShelfDot: null,
+      pinnedSummary: null,
+      pinnedHiddenCount: 0,
+      idleCount: 0,
+      idleShelfDot: null,
+      workingShelfDot: null,
+      snoozedShelfDot: null,
+      settledShelfDot: null,
+      workingCount: 0,
+      workingShelfHeaderIndex: null,
+      snoozedCount: 0,
+      snoozedShelfHeaderIndex: null,
+      settledCount: 0,
+      settledShelfHeaderIndex: null,
+      nextSnoozeWakeAt,
+      contentOnlyThreadKeys,
+    };
+  }
   const visiblePinned =
     input.pinnedShelfExpanded !== false
       ? orderedPinned
@@ -1223,25 +1620,97 @@ export function buildThreadListV2Items(input: {
   const settledShelfDot =
     input.settledShelfExpanded === false ? hiddenShelfDot(orderedSettled) : null;
   for (const thread of visiblePinned) {
+    const isPinnedPreview = pinnedStatusCollapsed && thread === pinnedPreview;
     items.push({
       thread,
       variant: "card",
       snoozed: false,
       pinned: true,
-      ...(pinnedStatusCollapsed &&
-      thread === pinnedPreview &&
-      resolveThreadListV2Status(thread) === "failed"
+      ...(isPinnedPreview ? { compactPinnedPreview: true } : {}),
+      ...(isPinnedPreview && resolveThreadListV2Status(thread) === "failed"
         ? { preserveFailedStatus: true }
         : {}),
       wokeAt: resolveThreadListV2WokeAt(thread, { now }),
       isLast: false,
     });
   }
+  const renderedHomes = conversation
+    ? conversation.homes.filter(
+        (home) => input.environmentId === null || home.environmentId === input.environmentId,
+      )
+    : [];
+  const groupedActive =
+    renderedHomes.length > 0
+      ? groupConversationsByHome(orderedActive, renderedHomes)
+      : { coding: orderedActive, hermes: [] };
+  const groupedPending =
+    renderedHomes.length > 0 && input.pendingTasks !== undefined
+      ? groupConversationsByHome(
+          input.pendingTasks.map((pendingTask) => ({
+            pendingTask,
+            environmentId: pendingTask.environmentId,
+            providerInstanceId:
+              resolvePendingTaskProviderInstanceId(pendingTask) ?? ("" as ProviderInstanceId),
+          })),
+          renderedHomes,
+        )
+      : null;
+  const hermesHomes: ThreadListV2HermesHomeLayout[] = [];
+  for (const { home, conversations } of groupedActive.hermes) {
+    const key = conversationHomeKey(home.environmentId, home.instanceId);
+    const collapsed = conversation?.collapsedHomeKeys?.has(key) === true;
+    const isLive = conversation?.liveEnvironmentIds.has(home.environmentId) === true;
+    const homePendingTasks =
+      groupedPending?.hermes
+        .find(
+          (entry) => conversationHomeKey(entry.home.environmentId, entry.home.instanceId) === key,
+        )
+        ?.conversations.map((entry) => entry.pendingTask) ?? [];
+    const visiblePendingTasks = collapsed
+      ? homePendingTasks.filter(
+          (task) =>
+            task.key === input.activePendingKey ||
+            (task.kind === "pending" &&
+              `${task.environmentId}:${task.message.threadId}` === selectedThreadKey),
+        )
+      : homePendingTasks;
+    const visibleHermes = collapsed
+      ? conversations.filter((t) => !notSelectedThread(t))
+      : conversations;
+    const startIndex = items.length;
+    for (const thread of visibleHermes) {
+      items.push({
+        thread,
+        variant: "card",
+        snoozed: false,
+        pinned: false,
+        wokeAt: resolveThreadListV2WokeAt(thread, { now }),
+        isLast: false,
+      });
+    }
+    hermesHomes.push({
+      key,
+      home,
+      collapsed,
+      loadedCount: conversations.length + homePendingTasks.length,
+      ...(input.pendingTasks !== undefined ? { pendingTasks: visiblePendingTasks } : {}),
+      attentionCount: isLive
+        ? conversations.filter((thread) => conversationActivity(thread, true) === "needs-you")
+            .length
+        : 0,
+      unknownCount: isLive ? 0 : conversations.length,
+      dot: collapsed ? hiddenShelfDot(conversations) : null,
+      startIndex,
+      endIndex: items.length,
+    });
+  }
+  const orderedCodingActive = groupedActive.coding;
   const visibleActive =
     input.idleShelfExpanded !== false
-      ? orderedActive
-      : orderedActive.filter((t) => !notSelectedThread(t));
-  const idleShelfDot = input.idleShelfExpanded === false ? hiddenShelfDot(orderedActive) : null;
+      ? orderedCodingActive
+      : orderedCodingActive.filter((t) => !notSelectedThread(t));
+  const idleShelfDot =
+    input.idleShelfExpanded === false ? hiddenShelfDot(orderedCodingActive) : null;
   for (const thread of visibleActive) {
     items.push({
       thread,
@@ -1280,6 +1749,7 @@ export function buildThreadListV2Items(input: {
       thread,
       variant: "slim",
       snoozed: false,
+      settled: true,
       pinned: false,
       wokeAt: null,
       isLast: false,
@@ -1292,6 +1762,7 @@ export function buildThreadListV2Items(input: {
   return {
     items,
     ...(conversationCounts ? { conversationCounts } : {}),
+    ...(hermesHomes.length > 0 ? { hermesHomes } : {}),
     hiddenSettledCount: Math.max(0, settledTotal - pagedSettled.length),
     listedSettledThreads: listedSettled,
     pinnedCount: orderedPinned.length,
@@ -1305,7 +1776,7 @@ export function buildThreadListV2Items(input: {
     pinnedShelfDot,
     pinnedSummary,
     pinnedHiddenCount,
-    idleCount: orderedActive.length,
+    idleCount: orderedCodingActive.length,
     idleShelfDot,
     workingShelfDot,
     snoozedShelfDot,
