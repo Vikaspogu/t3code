@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { nextOpenItemsBoundary } from "@t3tools/client-runtime/state/open-items";
+import { nextOpenItemsBoundary, nextThreadWake } from "@t3tools/client-runtime/state/open-items";
+import type { ThreadSnoozeShell } from "@t3tools/client-runtime/state/thread-settled";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -60,11 +61,15 @@ export function useCanAddOpenItem(): boolean {
   return enabled && canWrite && environmentId !== null;
 }
 /** A clock that advances only when a group, badge, or due state can change, or on focus. */
-export function useOpenItemsClock(items: ReadonlyArray<OpenItem>): Date {
+export function useOpenItemsClock(
+  items: ReadonlyArray<OpenItem>,
+  threads: ReadonlyArray<Pick<ThreadSnoozeShell, "snoozedUntil">> = [],
+): Date {
   const [clockMs, setClockMs] = useState(() => Date.now());
-  const boundaryPassed = useDeadlinePassed(
-    nextOpenItemsBoundary(items, new Date(clockMs)).getTime(),
-  );
+  const now = new Date(clockMs);
+  const boundaryMs = nextOpenItemsBoundary(items, now).getTime();
+  const wakeMs = nextThreadWake(threads, now);
+  const boundaryPassed = useDeadlinePassed(boundaryMs < wakeMs ? boundaryMs : wakeMs);
   if (boundaryPassed) setClockMs(() => Date.now());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a sleeping laptop delays timers; focus re-reads the wall clock
   useEffect(() => {

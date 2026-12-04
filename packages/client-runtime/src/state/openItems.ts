@@ -1,6 +1,9 @@
 // @effect-diagnostics globalDate:off -- due dates and "done today" use the viewer's local calendar.
 import type { OpenItem } from "@t3tools/contracts";
 
+import type { EnvironmentThreadShell } from "./models.ts";
+import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
+
 const OPEN_ITEM_DUE_SOON_MS = 24 * 60 * 60 * 1_000;
 
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
@@ -105,4 +108,72 @@ export function nextOpenItemsBoundary(items: ReadonlyArray<OpenItem>, now: Date)
     }
   }
   return new Date(next);
+}
+
+export type AgentWaitingReason = "approval" | "input";
+
+type AgentWaitingInput = ThreadSnoozeShell &
+  Pick<
+    EnvironmentThreadShell,
+    "archivedAt" | "deletedAt" | "updatedAt" | "pendingUserInputAt" | "pendingApprovalAt"
+  >;
+
+/** Threads whose agent waits on an approval or an answer, longest wait first. Never stored. */
+export function agentsWaiting<T extends AgentWaitingInput>(
+  threads: ReadonlyArray<T>,
+  now: Date,
+): ReadonlyArray<{ readonly thread: T; readonly reason: AgentWaitingReason }> {
+  const waiting: Array<{ readonly thread: T; readonly reason: AgentWaitingReason }> = [];
+  for (const thread of threads) {
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    if (effectiveSnoozed(thread, { now: now.toISOString() })) continue;
+    if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
+      waiting.push({ thread, reason: "approval" });
+    } else if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+      waiting.push({ thread, reason: "input" });
+    }
+  }
+  // Sort by when the wait began, not the last update: a rename must not reorder the list.
+  const waitingSince = (thread: AgentWaitingInput) =>
+    at(thread.pendingUserInputAt ?? thread.pendingApprovalAt ?? thread.updatedAt);
+  return waiting.sort((a, b) => waitingSince(a.thread) - waitingSince(b.thread));
+}
+
+/** When the next snoozed thread wakes, so its waiting agent shows again. Infinity if none. */
+export function nextThreadWake(
+  threads: ReadonlyArray<Pick<ThreadSnoozeShell, "snoozedUntil">>,
+  now: Date,
+): number {
+  let next = Infinity;
+  for (const thread of threads) {
+    const wake = thread.snoozedUntil == null ? NaN : at(thread.snoozedUntil);
+    if (wake > now.getTime() && wake < next) next = wake;
+  }
+  return next;
+}
+
+export interface OpenItemsWeek {
+  readonly closed: ReadonlyArray<OpenItem>;
+  readonly needsMe: ReadonlyArray<OpenItem>;
+  readonly waitingOnOther: ReadonlyArray<OpenItem>;
+  readonly openLongest: ReadonlyArray<OpenItem>;
+}
+
+/** The last 7 local days, today included. Reopened items no longer count as closed. */
+export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenItemsWeek {
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  const open = items.filter((item) => item.status === "open");
+  return {
+    closed: items
+      .filter((item) => {
+        if (item.status === "open" || item.closedAt === null) return false;
+        const closedAt = at(item.closedAt);
+        return closedAt >= since && closedAt < tomorrow;
+      })
+      .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? "")),
+    needsMe: open.filter((item) => item.direction === "needs_me"),
+    waitingOnOther: open.filter((item) => item.direction === "waiting_on_other"),
+    openLongest: [...open].sort((a, b) => at(a.createdAt) - at(b.createdAt)).slice(0, 3),
+  };
 }

@@ -1,8 +1,10 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  agentsWaiting,
   groupOpenItems,
   openItemDueAtFromLocalDate,
   openItemDueState,
+  openItemsWeek,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   type EnvironmentId,
@@ -23,8 +25,9 @@ import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 
 import { getFormattingLocale } from "../../i18n/runtime";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
 import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
@@ -41,9 +44,13 @@ type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
   const gt = useGT();
   const { environmentId, enabled, items, error, isPending } = useOpenItems();
-  const now = useOpenItemsClock(items);
+  const threads = useVisibleThreadShells(enabled).filter(
+    (thread) => thread.environmentId === environmentId,
+  );
+  const now = useOpenItemsClock(items, threads);
   const actions = useOpenItemActions(environmentId);
   const groups = groupOpenItems(items, now);
+  const waitingThreads = agentsWaiting(threads, now);
   // Kept here so a title edit survives its row moving to another section, such as a snooze ending.
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const sections = [
@@ -94,7 +101,37 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                     {error}
                   </p>
                 ) : null}
-                {!isPending && sections.every((section) => section.items.length === 0) && !error ? (
+                {waitingThreads.length > 0 ? (
+                  <section aria-label={gt("Agents waiting")} className="grid gap-1">
+                    <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+                      {gt("Agents waiting")}
+                      <span className="tabular-nums">{waitingThreads.length}</span>
+                    </h2>
+                    <ul className="grid gap-px">
+                      {waitingThreads.map(({ thread, reason }) => (
+                        <li
+                          key={`${thread.environmentId}:${thread.id}`}
+                          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50"
+                        >
+                          <OpenItemThreadLink
+                            environmentId={thread.environmentId}
+                            threadId={thread.id}
+                          />
+                          <Badge variant="warning" size="sm" className="shrink-0">
+                            {reason === "approval" ? gt("Needs approval") : gt("Needs an answer")}
+                          </Badge>
+                          <span className="ml-auto shrink-0 text-muted-foreground text-xs">
+                            {formatWhen(thread.updatedAt)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ) : null}
+                {!isPending &&
+                waitingThreads.length === 0 &&
+                sections.every((section) => section.items.length === 0) &&
+                !error ? (
                   <p className="text-muted-foreground text-sm">
                     {gt("Nothing open. Add what you need to follow up on.")}
                   </p>
@@ -122,12 +159,74 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                     </section>
                   ),
                 )}
+                <OpenItemsWeekSummary items={items} now={now} />
               </>
             )}
           </WorkspacePageContainer>
         </div>
       </div>
     </SidebarInset>
+  );
+}
+
+function OpenItemsWeekSummary({
+  items,
+  now,
+}: {
+  readonly items: ReadonlyArray<OpenItem>;
+  readonly now: Date;
+}) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const week = openItemsWeek(items, now);
+  const tiles = [
+    { key: "closed", label: gt("Closed"), items: week.closed },
+    { key: "needs-me", label: gt("Still need you"), items: week.needsMe },
+    { key: "waiting", label: gt("Waiting on others"), items: week.waitingOnOther },
+  ];
+  if (tiles.every((tile) => tile.items.length === 0)) return null;
+  const markdown = [
+    `## ${gt("Last 7 days")}`,
+    ...[
+      ...tiles,
+      { key: "longest", label: gt("Open the longest"), items: week.openLongest },
+    ].flatMap((tile) =>
+      tile.items.length === 0
+        ? []
+        : [
+            "",
+            `### ${tile.label} (${tile.items.length})`,
+            ...tile.items.map((item) => `- ${item.title}`),
+          ],
+    ),
+  ].join("\n");
+  return (
+    <section aria-label={gt("Last 7 days")} className="grid gap-2">
+      <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+        {gt("Last 7 days")}
+        <Button
+          size="xs"
+          variant="ghost"
+          className="ml-auto"
+          onClick={() => copyToClipboard(markdown, undefined)}
+        >
+          {isCopied ? gt("Copied") : gt("Copy as Markdown")}
+        </Button>
+      </h2>
+      <dl className="grid grid-cols-3 gap-2">
+        {tiles.map((tile) => (
+          <div key={tile.key} className="rounded-md border px-3 py-2">
+            <dt className="text-muted-foreground text-xs">{tile.label}</dt>
+            <dd className="font-medium text-lg tabular-nums">{tile.items.length}</dd>
+          </div>
+        ))}
+      </dl>
+      {week.openLongest.length > 0 ? (
+        <p className="truncate text-muted-foreground text-xs">
+          {gt("Open the longest")}: {week.openLongest.map((item) => item.title).join(", ")}
+        </p>
+      ) : null}
+    </section>
   );
 }
 

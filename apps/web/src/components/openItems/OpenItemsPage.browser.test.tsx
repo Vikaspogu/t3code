@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
   // Set to hold the next store write open, so a test can act while the request is pending.
   hold: null as Promise<void> | null,
   lastWrite: null as Promise<boolean> | null,
+  threads: [] as Array<Record<string, unknown>>,
+  copy: vi.fn(),
 }));
 
 vi.mock(import("../../state/openItems"), async () => {
@@ -103,12 +105,54 @@ vi.mock(import("../../state/entities"), async (original) => ({
     useEffect(() => setLoaded(true), []);
     return ref === null || !loaded ? null : { title: "Relay timeout" };
   }) as never,
+  useVisibleThreadShells: (() => state.threads) as never,
+}));
+vi.mock(import("../../hooks/useCopyToClipboard"), () => ({
+  useCopyToClipboard: (() => ({ copyToClipboard: state.copy, isCopied: false })) as never,
 }));
 
 import { OpenItemsPage } from "./OpenItemsPage";
 
 describe("OpenItemsPage", () => {
+  it("lists threads whose agent waits on you and opens them", async () => {
+    state.items = [];
+    state.navigate.mockClear();
+    const waiting = {
+      environmentId: EnvironmentId.make("primary"),
+      id: ThreadId.make("thread-1"),
+      title: "Relay timeout",
+      hasPendingApprovals: true,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      archivedAt: null,
+      deletedAt: null,
+      snoozedUntil: null,
+      updatedAt: new Date(2026, 11, 3, 9, 0).toISOString(),
+    };
+    state.threads = [
+      waiting,
+      { ...waiting, id: ThreadId.make("thread-2"), hasPendingApprovals: false },
+      // Open items live on the primary server, so another environment's thread never lists here.
+      { ...waiting, environmentId: EnvironmentId.make("secondary"), title: "Secondary wait" },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const section = screen.getByRole("region", { name: "Agents waiting" });
+    await expect.element(section.getByText("Needs approval")).toBeVisible();
+    expect(section.getByRole("listitem").all()).toHaveLength(1);
+    await expect
+      .element(screen.getByText("Nothing open.", { exact: false }))
+      .not.toBeInTheDocument();
+
+    await userEvent.click(section.getByRole("button", { name: "Relay timeout" }));
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "primary", threadId: "thread-1" },
+    });
+  });
+
   it("adds an item, marks it done, and reopens it", async () => {
+    state.threads = [];
     state.items = [];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
@@ -130,7 +174,56 @@ describe("OpenItemsPage", () => {
     await expect.element(doneToday).not.toBeInTheDocument();
   });
 
+  it("sums up the last 7 days and copies them as Markdown", async () => {
+    state.threads = [];
+    const item = (id: string, patch: Partial<OpenItem>): OpenItem => ({
+      id: OpenItemId.make(id),
+      title: id,
+      direction: "needs_me",
+      status: "open",
+      dueAt: null,
+      snoozedUntil: null,
+      threadId: null,
+      createdAt: new Date(2026, 10, 20).toISOString(),
+      updatedAt: new Date(2026, 10, 20).toISOString(),
+      closedAt: null,
+      ...patch,
+    });
+    state.items = [
+      item("Ship relay fix", { status: "done", closedAt: new Date(2026, 11, 1).toISOString() }),
+      item("Old close", { status: "done", closedAt: new Date(2026, 10, 25).toISOString() }),
+      item("Reply to Ana", {}),
+      item("Review from Bo", { direction: "waiting_on_other" }),
+    ];
+    state.copy.mockClear();
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const week = screen.getByRole("region", { name: "Last 7 days" });
+    await expect.element(week.getByRole("definition").first()).toHaveTextContent("1");
+    await userEvent.click(week.getByRole("button", { name: "Copy as Markdown" }));
+    expect(state.copy).toHaveBeenCalledWith(
+      [
+        "## Last 7 days",
+        "",
+        "### Closed (1)",
+        "- Ship relay fix",
+        "",
+        "### Still need you (1)",
+        "- Reply to Ana",
+        "",
+        "### Waiting on others (1)",
+        "- Review from Bo",
+        "",
+        "### Open the longest (2)",
+        "- Reply to Ana",
+        "- Review from Bo",
+      ].join("\n"),
+      undefined,
+    );
+  });
+
   it("adds an item from a thread with its title and link, then clears the thread from the URL", async () => {
+    state.threads = [];
     state.items = [];
     state.navigate.mockClear();
     const threadId = ThreadId.make("thread-1");
@@ -148,6 +241,7 @@ describe("OpenItemsPage", () => {
   });
 
   it("locks the add form and the title editor while their requests are pending", async () => {
+    state.threads = [];
     state.items = [];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const newItem = screen.getByLabelText("New open item");
@@ -179,6 +273,7 @@ describe("OpenItemsPage", () => {
   });
 
   it("leaves the URL alone when an add from a thread finishes after the page closed", async () => {
+    state.threads = [];
     state.items = [];
     state.navigate.mockClear();
     await using screen = await render(<OpenItemsPage draftThreadId={ThreadId.make("thread-1")} />);
@@ -197,6 +292,7 @@ describe("OpenItemsPage", () => {
   });
 
   it("keeps an unsaved title edit when the item moves to another section", async () => {
+    state.threads = [];
     state.items = [];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     await userEvent.fill(screen.getByLabelText("New open item"), "Reply to Ana");
@@ -216,6 +312,7 @@ describe("OpenItemsPage", () => {
   });
 
   it("keeps a reopened title edit when an earlier save finishes", async () => {
+    state.threads = [];
     state.items = [];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     for (const title of ["Reply to Ana", "Ping Bo"]) {
@@ -246,6 +343,7 @@ describe("OpenItemsPage", () => {
   });
 
   it("refuses to add an item with a due date it cannot read", async () => {
+    state.threads = [];
     state.items = [];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     await userEvent.fill(screen.getByLabelText("New open item"), "Reply to Ana");

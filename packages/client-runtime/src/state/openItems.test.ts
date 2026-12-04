@@ -3,11 +3,14 @@ import { OpenItemId, type OpenItem } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  agentsWaiting,
   groupOpenItems,
   nextOpenItemsBoundary,
   openItemDueAtFromLocalDate,
   openItemDueState,
   openItemsBadge,
+  openItemsWeek,
+  nextThreadWake,
 } from "./openItems.ts";
 
 const local = (...parts: [number, number, number, number?, number?]) =>
@@ -112,5 +115,152 @@ describe("open items", () => {
     expect(nextOpenItemsBoundary([items[0]!], local(2026, 3, 10, 5))).toEqual(
       local(2026, 3, 10, 6),
     );
+  });
+
+  it("lists threads waiting on an approval or an answer, longest wait first", () => {
+    const now = local(2026, 3, 10, 12);
+    const thread = (
+      title: string,
+      overrides: Partial<Parameters<typeof agentsWaiting>[0][number]>,
+    ) => ({
+      title,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      archivedAt: null,
+      deletedAt: null,
+      snoozedUntil: null,
+      updatedAt: local(2026, 3, 10, 9).toISOString(),
+      ...overrides,
+    });
+    const waiting = agentsWaiting(
+      [
+        thread("answer", { hasPendingUserInput: true }),
+        thread("approval", {
+          hasPendingApprovals: true,
+          updatedAt: local(2026, 3, 10, 8).toISOString(),
+        }),
+        thread("subagent", {
+          pendingSubagentRequest: "user_input",
+          updatedAt: local(2026, 3, 10, 10).toISOString(),
+        }),
+        thread("idle", {}),
+        thread("archived", { hasPendingApprovals: true, archivedAt: now.toISOString() }),
+        thread("snoozed", {
+          hasPendingUserInput: true,
+          pendingUserInputAt: local(2026, 3, 10, 9).toISOString(),
+          snoozedAt: local(2026, 3, 10, 10).toISOString(),
+          snoozedUntil: local(2026, 3, 11).toISOString(),
+        }),
+        // A new question after the snooze wakes the thread early.
+        thread("asked again", {
+          hasPendingUserInput: true,
+          pendingUserInputAt: local(2026, 3, 10, 11).toISOString(),
+          snoozedAt: local(2026, 3, 10, 10).toISOString(),
+          snoozedUntil: local(2026, 3, 11).toISOString(),
+          updatedAt: local(2026, 3, 10, 11).toISOString(),
+        }),
+        thread("woke", {
+          hasPendingUserInput: true,
+          snoozedUntil: local(2026, 3, 10, 11).toISOString(),
+        }),
+      ],
+      now,
+    );
+
+    expect(waiting.map(({ thread, reason }) => [thread.title, reason])).toEqual([
+      ["approval", "approval"],
+      ["answer", "input"],
+      ["woke", "input"],
+      ["subagent", "input"],
+      ["asked again", "input"],
+    ]);
+    expect(
+      agentsWaiting([thread("subagent approval", { pendingSubagentRequest: "approval" })], now).map(
+        ({ reason }) => reason,
+      ),
+    ).toEqual(["approval"]);
+    // A rename bumps `updatedAt`; the wait order still follows when the question was asked.
+    expect(
+      agentsWaiting(
+        [
+          thread("older", {
+            hasPendingUserInput: true,
+            pendingUserInputAt: local(2026, 3, 10, 8).toISOString(),
+            updatedAt: local(2026, 3, 10, 11).toISOString(),
+          }),
+          thread("newer", {
+            hasPendingUserInput: true,
+            pendingUserInputAt: local(2026, 3, 10, 10).toISOString(),
+            updatedAt: local(2026, 3, 10, 10).toISOString(),
+          }),
+        ],
+        now,
+      ).map(({ thread }) => thread.title),
+    ).toEqual(["older", "newer"]);
+    expect(
+      agentsWaiting(
+        [
+          thread("old approval", {
+            hasPendingApprovals: true,
+            pendingApprovalAt: local(2026, 3, 10, 8).toISOString(),
+            updatedAt: local(2026, 3, 10, 11).toISOString(),
+          }),
+          thread("new approval", {
+            hasPendingApprovals: true,
+            pendingApprovalAt: local(2026, 3, 10, 10).toISOString(),
+            updatedAt: local(2026, 3, 10, 10).toISOString(),
+          }),
+        ],
+        now,
+      ).map(({ thread }) => thread.title),
+    ).toEqual(["old approval", "new approval"]);
+  });
+
+  it("finds the next snoozed thread wake after now", () => {
+    const now = local(2026, 3, 10, 12);
+    const wakes = [local(2026, 3, 10, 11), local(2026, 3, 11), local(2026, 3, 10, 15)];
+    expect(
+      nextThreadWake(
+        wakes.map((wake) => ({ snoozedUntil: wake.toISOString() })),
+        now,
+      ),
+    ).toBe(local(2026, 3, 10, 15).getTime());
+    expect(nextThreadWake([], now)).toBe(Infinity);
+  });
+
+  it("summarizes the last 7 local days and the items open the longest", () => {
+    const week = openItemsWeek(
+      [
+        item("newest", { createdAt: local(2026, 3, 9).toISOString() }),
+        item("oldest", { createdAt: local(2026, 2, 1).toISOString() }),
+        item("waiting", {
+          direction: "waiting_on_other",
+          createdAt: local(2026, 2, 15).toISOString(),
+        }),
+        item("snoozed", { snoozedUntil: local(2026, 3, 12).toISOString() }),
+        item("closed-6-days-ago", { status: "done", closedAt: local(2026, 3, 4).toISOString() }),
+        item("closed-7-days-ago", {
+          status: "done",
+          closedAt: local(2026, 3, 3, 23).toISOString(),
+        }),
+        item("closed-today", { status: "done", closedAt: local(2026, 3, 10, 9).toISOString() }),
+        item("reopened", {
+          createdAt: local(2026, 3, 9, 1).toISOString(),
+          closedAt: local(2026, 3, 9).toISOString(),
+        }),
+        item("closed-tomorrow", { status: "done", closedAt: local(2026, 3, 11, 1).toISOString() }),
+      ],
+      now,
+    );
+    expect(week.closed.map((entry) => entry.id)).toEqual(["closed-today", "closed-6-days-ago"]);
+    expect(week.needsMe.map((entry) => entry.id)).toEqual([
+      "newest",
+      "oldest",
+      "snoozed",
+      "reopened",
+    ]);
+    expect(week.waitingOnOther.map((entry) => entry.id)).toEqual(["waiting"]);
+    expect(week.openLongest.map((entry) => entry.id)).toEqual(["oldest", "waiting", "snoozed"]);
   });
 });
