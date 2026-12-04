@@ -445,6 +445,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
             showPendingDivider={item.showPendingDivider}
             outsideFilter={item.outsideFilter}
+            hermesHome={item.hermesHome}
             onSelectPendingTask={props.onOpenPendingTask}
             onDeletePendingTask={confirmDeletePendingTask}
             fullSwipeWidth={props.width - 20}
@@ -469,6 +470,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pinned={item.item.pinned}
             compactPinnedPreview={item.item.compactPinnedPreview}
             outsideFilter={item.item.outsideFilter}
+            hermesHome={item.item.hermesHome}
             preserveFailedStatus={item.item.preserveFailedStatus}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}

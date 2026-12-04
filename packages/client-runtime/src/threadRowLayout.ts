@@ -103,9 +103,21 @@ function parseToken(stored: string): Omit<SidebarRowToken, "key"> | null {
   };
 }
 
+// Mobile cards default to two lines so the title sits next to the project icon and time; the rest
+// of the items stay available in the layout editor.
 export const MOBILE_DEFAULT_STORED_LAYOUT: DefaultStoredLayout = {
   ...DEFAULT_STORED_LAYOUT,
-  keep: ["middle", "bottom"],
+  top: ["projectIcon", "title", "spacer", "agents", "time"],
+  middle: [
+    "projectName",
+    "environment:wide",
+    "spacer",
+    "terminals",
+    "subagents",
+    "pullRequest",
+    "issues",
+  ],
+  bottom: [],
 };
 
 export function resolveSidebarRowLayout(
