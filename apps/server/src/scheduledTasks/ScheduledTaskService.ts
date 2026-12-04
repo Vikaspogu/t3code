@@ -26,6 +26,7 @@ import {
   type ScheduledTaskUpsertInput,
   managedPolicyDeniedMessage,
   scheduledTaskThreadMode,
+  scheduledTaskPrompt,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -233,6 +234,8 @@ interface ScheduledTaskRow {
   readonly project_id: string;
   readonly thread_id: string | null;
   readonly thread_mode: string;
+  readonly open_items_source: string | null;
+  readonly open_items_source_host: string | null;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -424,6 +427,10 @@ const decodeRow = Effect.fnUntraced(
       projectId: row.project_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
+      ...(row.open_items_source === null ? {} : { openItemsSource: row.open_items_source }),
+      ...(row.open_items_source_host === null
+        ? {}
+        : { openItemsSourceHost: row.open_items_source_host }),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -562,6 +569,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        open_items_source,
+        open_items_source_host,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -604,6 +613,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        open_items_source,
+        open_items_source_host,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -684,6 +695,8 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
+          open_items_source,
+        open_items_source_host,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -709,6 +722,8 @@ export const layer = Layer.effect(
           ${task.projectId},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
+          ${task.openItemsSource ?? null},
+          ${task.openItemsSourceHost ?? null},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -741,6 +756,8 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
+          open_items_source = excluded.open_items_source,
+          open_items_source_host = excluded.open_items_source_host,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -784,6 +801,7 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
+            Effect.andThen(sql`DELETE FROM open_item_reports WHERE scheduled_task_id = ${id}`),
             Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
           ),
         )
@@ -1094,7 +1112,7 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const prompt = webhook?.prompt ?? scheduledTaskPrompt(active);
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1149,26 +1167,53 @@ export const layer = Layer.effect(
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
+                      ...(active.openItemsSource != null
+                        ? {}
+                        : {
+                            initialMessage: {
+                              messageId,
+                              scheduledTaskId: active.id,
+                              text: prompt,
+                              attachments: [],
+                            },
+                          }),
                       createdBy: active.createdBy,
                       creationSource: active.creationSource,
                     }),
                   ),
                   Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                  Effect.flatMap((threadId) =>
+                    active.openItemsSource != null
+                      ? bindThread(active, threadId).pipe(
+                          Effect.andThen(sendBound(threadId, active.projectId, 2)),
+                          Effect.as(threadId),
+                        )
+                      : threadMode === "new_thread"
+                        ? Effect.succeed(threadId)
+                        : bindThread(active, threadId).pipe(Effect.as(threadId)),
                   ),
                 ),
               )
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                // A source run may only write with approval, even in a thread the user bound.
+                (active.openItemsSource == null
+                  ? Effect.void
+                  : threadManagement
+                      .getThreadShell(ThreadId.make(active.threadId))
+                      .pipe(
+                        Effect.flatMap((shell) =>
+                          shell === null || shell.runtimeMode === "approval-required"
+                            ? Effect.void
+                            : taskError(
+                                "An Open items source can only run in a thread that requires approval.",
+                                { taskId: active.id },
+                              ),
+                        ),
+                      )
+                ).pipe(
+                  Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
@@ -1511,6 +1556,56 @@ export const layer = Layer.effect(
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
       const threadMode = resolveThreadMode(input, existingTask);
+      const openItemsSource =
+        input.openItemsSource === undefined
+          ? (existingTask?.openItemsSource ?? null)
+          : input.openItemsSource;
+      const requestedSourceHost =
+        input.openItemsSourceHost === undefined
+          ? (existingTask?.openItemsSourceHost ?? null)
+          : input.openItemsSourceHost;
+      let openItemsSourceHost: string | null = null;
+      if (openItemsSource === "jira" || openItemsSource === "outlook") {
+        const url = URL.parse(
+          requestedSourceHost ??
+            (openItemsSource === "outlook" ? "https://outlook.office.com" : ""),
+        );
+        if (
+          url === null ||
+          url.protocol !== "https:" ||
+          url.username !== "" ||
+          url.password !== "" ||
+          url.pathname !== "/" ||
+          url.search !== "" ||
+          url.hash !== "" ||
+          (openItemsSource === "outlook" &&
+            !["outlook.office.com", "outlook.office365.com"].includes(url.hostname))
+        ) {
+          return yield* taskError(
+            openItemsSource === "jira"
+              ? "Jira sources need an HTTPS base origin, such as https://jira.example.com."
+              : "Outlook sources must use outlook.office.com or outlook.office365.com over HTTPS.",
+            { taskId: id },
+          );
+        }
+        openItemsSourceHost = url.origin;
+      }
+      if (openItemsSource !== null && threadMode === "new_thread") {
+        return yield* taskError("An Open items source must continue one thread.", { taskId: id });
+      }
+      if (
+        openItemsSource !== null &&
+        (input.schedule.type === "once" || input.schedule.type === "webhook")
+      ) {
+        return yield* taskError(
+          "An Open items source requires an interval or fixed-time schedule.",
+          {
+            taskId: id,
+          },
+        );
+      }
+      // Source runs may read automatically, but every write still needs user approval.
+      const runtimeMode = openItemsSource === null ? input.runtimeMode : "approval-required";
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1529,7 +1624,7 @@ export const layer = Layer.effect(
       // the save consumes a webhook secret.
       const modeDenial =
         input.enabled && threadId === null
-          ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
+          ? managedRuntimeModeDenial(managedPolicy.summary, runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
       // Keep the existing next_run_at when the schedule itself is untouched:
@@ -1621,9 +1716,11 @@ export const layer = Layer.effect(
         projectId: input.projectId,
         threadId,
         threadMode,
+        ...(openItemsSource === null ? {} : { openItemsSource }),
+        ...(openItemsSourceHost === null ? {} : { openItemsSourceHost }),
         workspaceStrategy,
         modelSelection: input.modelSelection,
-        runtimeMode: input.runtimeMode,
+        runtimeMode: runtimeMode,
         interactionMode: input.interactionMode,
         createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
         creationSource: input.creationSource ?? "web",
@@ -1748,6 +1845,10 @@ export const layer = Layer.effect(
             DELETE FROM scheduled_task_webhook_deliveries
             WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
           `;
+            yield* sql`
+              DELETE FROM open_item_reports
+              WHERE scheduled_task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
+            `;
             return yield* sql<{ task_id: ScheduledTaskId }>`
             DELETE FROM scheduled_tasks WHERE thread_id = ${threadId} RETURNING task_id
           `;

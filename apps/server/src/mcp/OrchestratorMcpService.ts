@@ -303,6 +303,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
+    openItemsSource: task.openItemsSource ?? null,
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2536,6 +2537,7 @@ const make = Effect.gen(function* () {
         prompt: input.prompt,
         enabled: input.enabled ?? true,
         schedule: input.schedule,
+        openItemsSource: input.openItemsSource ?? null,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
@@ -2642,6 +2644,9 @@ const make = Effect.gen(function* () {
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
           schedule: input.schedule ?? existing.schedule,
+          ...(input.openItemsSource === undefined
+            ? {}
+            : { openItemsSource: input.openItemsSource }),
           projectId: existing.projectId,
           threadId,
           threadMode:

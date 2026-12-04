@@ -1,0 +1,36 @@
+# Open items
+
+Open items is a personal list of follow-ups across your T3 Code threads and connected work sources. It helps you see what needs your attention, what is waiting on someone else, and what you have already closed. It does not send push notifications.
+
+## Turn it on
+
+Open **Settings → Open items** and enable **Show Open items**. The list appears in the sidebar on web and desktop, and in its own tab on mobile.
+
+T3 threads with agents waiting for an answer or approval appear automatically. You can also add your own item with **Add item**.
+
+## Connect Slack, Outlook, or Jira
+
+Create or edit a scheduled task in **Settings → Scheduled tasks**. Choose **Continue one thread**, then select **Slack**, **Outlook**, or **Jira** as its Open items source.
+
+Use a task prompt that names the conversations or issues to check. Source tasks run in **Approval-required** mode. The agent reads the source through the CLI or MCP server already installed on your machine, such as `slack-cli` or a Slack MCP server. T3 Code adds no connector of its own. Review each requested call before allowing it, and approve read-only checks only. The task stores short excerpts and source links, not full messages.
+
+For Jira, enter the HTTPS origin of your Jira site, such as `https://jira.example.com`. Outlook uses `outlook.office.com` or `outlook.office365.com`.
+
+A scheduled task adds items only after T3 Code verifies the reported source IDs and link. Disable or delete the task to stop adding items from that source. Items already on your list stay there until you close or dismiss them.
+
+## Work through the list
+
+- **Needs you** contains your next actions.
+- **Waiting on others** contains replies, reviews, and approvals you are waiting for.
+- **Maybe** contains reports with incomplete source proof. Confirm their direction or dismiss them. Maybe items do not increase the badge count.
+- **Done** contains your closed-item history.
+
+Open the source link to read the original message or issue. You can change an item's direction, snooze it until a date, mark it done, reopen it, or dismiss it. Reopen an item when the conversation becomes active again.
+
+The badge counts needs-you items and waiting agents whose snooze has elapsed. It does not count waiting-on-others, Maybe, done, or currently snoozed items.
+
+## Freshness and privacy
+
+The list shows when each source last ran. If a run cannot start, its error appears under the source. Problems during a run appear in that run's thread. Items reported earlier stay visible.
+
+All analysis runs on your T3 Code server through the scheduled agent and the CLI or MCP server calls you approve. Open items stores only the short title, excerpt, source identifiers, and link needed for the follow-up.

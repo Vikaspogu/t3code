@@ -160,6 +160,7 @@ import {
   useEnvironmentMachines,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { useCanAddOpenItem } from "../state/openItems";
 import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
@@ -1251,6 +1252,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const canAddOpenItem = useCanAddOpenItem();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
@@ -3204,6 +3206,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadCanStartHandoff(thread.handoff) &&
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              canAddOpenItem: canAddOpenItem && threadRef.environmentId === primaryEnvironmentId,
               canRename: !fromSearch,
               supports: {
                 settlement: configLoaded,
@@ -3290,6 +3293,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "add-open-item":
+            void router.navigate({ to: "/open-items", search: { threadId: threadRef.threadId } });
             return;
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);

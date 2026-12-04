@@ -1186,6 +1186,16 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
       freshSession: true,
     });
     expect(fresh.structuredContent).toMatchObject({ freshSession: true });
+    const sourced = yield* call("schedule_task", {
+      scheduledTaskId: "task-auto",
+      openItemsSource: "slack",
+    });
+    expect(sourced.structuredContent).toMatchObject({ openItemsSource: "slack" });
+    const ordinary = yield* call("schedule_task", {
+      scheduledTaskId: "task-auto",
+      openItemsSource: null,
+    });
+    expect(ordinary.structuredContent).toMatchObject({ openItemsSource: null });
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(

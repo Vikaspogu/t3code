@@ -485,6 +485,16 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
+import {
+  OpenItemAddInput,
+  OpenItemDeleteInput,
+  OpenItemDeleteResult,
+  OpenItemError,
+  OpenItemListInput,
+  OpenItemListResult,
+  OpenItemMutationResult,
+  OpenItemUpdateInput,
+} from "./openItems.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
@@ -700,6 +710,10 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  openItemsSubscribe: "openItems.subscribe",
+  openItemsAdd: "openItems.add",
+  openItemsUpdate: "openItems.update",
+  openItemsDelete: "openItems.delete",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2599,6 +2613,31 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsOpenItemsSubscribeRpc = Rpc.make(WS_METHODS.openItemsSubscribe, {
+  payload: OpenItemListInput,
+  success: OpenItemListResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsOpenItemsAddRpc = Rpc.make(WS_METHODS.openItemsAdd, {
+  payload: OpenItemAddInput,
+  success: OpenItemMutationResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
+const WsOpenItemsUpdateRpc = Rpc.make(WS_METHODS.openItemsUpdate, {
+  payload: OpenItemUpdateInput,
+  success: OpenItemMutationResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
+const WsOpenItemsDeleteRpc = Rpc.make(WS_METHODS.openItemsDelete, {
+  payload: OpenItemDeleteInput,
+  success: OpenItemDeleteResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2729,6 +2768,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsOpenItemsSubscribeRpc,
+  WsOpenItemsAddRpc,
+  WsOpenItemsUpdateRpc,
+  WsOpenItemsDeleteRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

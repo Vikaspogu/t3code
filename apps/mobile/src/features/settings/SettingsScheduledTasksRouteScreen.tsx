@@ -10,12 +10,16 @@ import {
 import { readEnvironmentScope } from "../../state/session";
 import type {
   EnvironmentId,
+  OpenItemsSourceKind,
   ProjectId,
   ScheduledTask,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
 import {
+  DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
+  DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
+  DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   resolveEnvironmentMachineKind,
@@ -81,6 +85,7 @@ import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-en
 import {
   changeDraftProject,
   editDraft,
+  jiraSourceOrigin,
   parseIntervalMinutes,
   scheduledTaskDefaultModel,
   scheduleFromDraft,
@@ -202,11 +207,17 @@ function repeatLabel(
   );
 }
 
+const SOURCE_PROMPTS: Record<OpenItemsSourceKind, string> = {
+  slack: DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
+  jira: DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
+  outlook: DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
+};
+
 function FormField(props: {
   readonly label: string;
   readonly value: string;
   readonly onChange: (value: string) => void;
-  readonly keyboardType?: "decimal-pad" | "number-pad";
+  readonly keyboardType?: "decimal-pad" | "number-pad" | "url";
   readonly disabled?: boolean;
   readonly placeholder?: string;
   readonly borderTop?: boolean;
@@ -225,6 +236,8 @@ function FormField(props: {
         onChangeText={props.onChange}
         textAlignVertical="center"
         keyboardType={props.keyboardType}
+        autoCapitalize={props.keyboardType === "url" ? "none" : undefined}
+        autoCorrect={props.keyboardType === "url" ? false : undefined}
         placeholder={props.placeholder}
         placeholderTextColorClassName="accent-foreground-muted"
         className="min-h-8 font-sans text-base text-foreground"
@@ -686,6 +699,11 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         ...draftForEnvironment(target.environmentId),
                         title: current.draft.title,
                         prompt: current.draft.prompt,
+                        openItemsSource: current.draft.openItemsSource,
+                        openItemsSourceHost: current.draft.openItemsSourceHost,
+                        ...(current.draft.openItemsSource != null
+                          ? { threadMode: "continue" as const }
+                          : {}),
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
                       },
@@ -739,6 +757,17 @@ function TaskForm({
   const locale = useLocale();
   const { readEditor } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
+  const sourceLabels = {
+    none: gt("None", { $context: "no Open items source" }),
+    slack: "Slack",
+    jira: "Jira",
+    outlook: "Outlook",
+  };
+  const sourceTitles: Record<OpenItemsSourceKind, string> = {
+    slack: gt("Slack Open items"),
+    jira: gt("Jira Open items"),
+    outlook: gt("Outlook Open items"),
+  };
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
@@ -880,6 +909,25 @@ function TaskForm({
       Dialog.alert(gt("Project unavailable"), gt("Choose a project in this environment."));
       return;
     }
+    if (
+      draft.openItemsSource != null &&
+      draft.schedule.mode !== "fixed_time" &&
+      draft.schedule.mode !== "interval"
+    ) {
+      Dialog.alert(
+        gt("Invalid Open items schedule"),
+        gt("Open items sources must run on an interval or at a fixed time."),
+      );
+      return;
+    }
+    const sourceHost = jiraSourceOrigin(draft);
+    if (draft.openItemsSource === "jira" && sourceHost === null) {
+      Dialog.alert(
+        gt("Invalid Jira URL"),
+        gt("Enter the HTTPS base address of your Jira site, such as https://jira.example.com."),
+      );
+      return;
+    }
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),
@@ -888,6 +936,8 @@ function TaskForm({
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
+      openItemsSource: draft.openItemsSource,
+      openItemsSourceHost: sourceHost,
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
@@ -977,6 +1027,60 @@ function TaskForm({
             onChange={(title) => setDraft((current) => ({ ...current, title }))}
           />
           {promptField}
+        </SettingsSection>
+        <SettingsSection
+          title={gt("Open items")}
+          footer={gt(
+            "Read the source with its read-only CLI, then add grounded follow-ups to Open items. The CLI must be installed and signed in on this environment.",
+          )}
+        >
+          <SelectRow
+            label={gt("Source")}
+            value={sourceLabels[draft.openItemsSource ?? "none"]}
+            actions={(["none", "slack", "jira", "outlook"] as const).map((id) => ({
+              id,
+              title: sourceLabels[id],
+              state: (draft.openItemsSource ?? "none") === id ? "on" : undefined,
+            }))}
+            onSelect={(id) => {
+              const source = id === "none" ? null : (id as OpenItemsSourceKind);
+              setDraft((current) => {
+                const previous = current.openItemsSource;
+                const isDefault = (value: string, defaults: Record<OpenItemsSourceKind, string>) =>
+                  !value.trim() || (previous != null && value === defaults[previous]);
+                return {
+                  ...current,
+                  openItemsSource: source,
+                  threadMode: source ? "continue" : current.threadMode,
+                  title:
+                    source && isDefault(current.title, sourceTitles)
+                      ? sourceTitles[source]
+                      : current.title,
+                  prompt:
+                    source && isDefault(current.prompt, SOURCE_PROMPTS)
+                      ? SOURCE_PROMPTS[source]
+                      : current.prompt,
+                  schedule:
+                    source && !previous
+                      ? { ...current.schedule, mode: "interval", intervalMinutes: "15" }
+                      : current.schedule,
+                };
+              });
+            }}
+          />
+          {draft.openItemsSource === "jira" ? (
+            <FormField
+              label={gt("Jira URL")}
+              borderTop
+              disabled={saving}
+              keyboardType="url"
+              value={draft.openItemsSourceHost}
+              placeholder="https://jira.example.com"
+              onChange={(openItemsSourceHost) =>
+                setDraft((current) => ({ ...current, openItemsSourceHost }))
+              }
+            />
+          ) : null}
         </SettingsSection>
 
         <SettingsSection title={gt("Context", { $context: "section heading: project and model" })}>

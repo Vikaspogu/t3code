@@ -1,4 +1,5 @@
 import { msg } from "gt-react-native";
+import { nextThreadWake } from "@t3tools/client-runtime/state/open-items";
 import {
   canSnooze,
   effectiveSnoozed,
@@ -252,13 +253,8 @@ export function nextSnoozeWakeAfter(
   threads: ReadonlyArray<{ readonly snoozedUntil?: string | null }>,
   nowMs: number,
 ): number | null {
-  let next: number | null = null;
-  for (const thread of threads) {
-    if (thread.snoozedUntil == null) continue;
-    const wakeAtMs = Date.parse(thread.snoozedUntil);
-    if (wakeAtMs > nowMs && (next === null || wakeAtMs < next)) next = wakeAtMs;
-  }
-  return next;
+  const next = nextThreadWake(threads, new Date(nowMs));
+  return next === Infinity ? null : next;
 }
 
 // Outside search, the clock only changes list membership/order at snooze deadlines.

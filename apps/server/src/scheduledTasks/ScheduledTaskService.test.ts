@@ -726,6 +726,129 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect.each([
+  ["full-access", "failed", 0],
+  ["approval-required", "succeeded", 1],
+] as const)("a bound source run on a %s thread ends %s", ([threadRuntimeMode, status, sendCount]) =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:source");
+    const sends = yield* Ref.make(0);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: () =>
+              Ref.update(sends, (count) => count + 1).pipe(Effect.as({} as never)),
+            getThreadShell: () =>
+              Effect.succeed({
+                projectId,
+                archivedAt: null,
+                deletedAt: null,
+                runtimeMode: threadRuntimeMode,
+              } as never),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:bound-source"),
+        title: "Slack follow-ups",
+        prompt: "Check my Slack follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId: ThreadId.make("thread:writes-freely"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsSource: "slack",
+      });
+
+      const result = yield* service.runNow({ id: task.id });
+
+      assert.equal(result.task.lastRunStatus, status);
+      assert.equal(yield* Ref.get(sends), sendCount);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an unbound source run launches without a message, binds, then sends the prompt", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:source");
+    const launched = ThreadId.make("thread:source-launched");
+    const launches = yield* Ref.make<Array<{ hasInitialMessage: boolean }>>([]);
+    const sends = yield* Ref.make<Array<ThreadId>>([]);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: (input) =>
+              Ref.update(launches, (all) => [
+                ...all,
+                { hasInitialMessage: input.initialMessage !== undefined },
+              ]).pipe(Effect.as({ threadId: launched, resumed: false } as never)),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: (input) =>
+              Ref.update(sends, (all) => [...all, input.threadId]).pipe(Effect.as({} as never)),
+            getThreadShell: () =>
+              Effect.succeed({
+                projectId,
+                archivedAt: null,
+                deletedAt: null,
+                runtimeMode: "approval-required",
+              } as never),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:unbound-source"),
+        title: "Slack follow-ups",
+        prompt: "Check my Slack follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId: null,
+        threadMode: "continue",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsSource: "slack",
+      });
+
+      const result = yield* service.runNow({ id: task.id });
+
+      assert.deepStrictEqual(yield* Ref.get(launches), [{ hasInitialMessage: false }]);
+      assert.equal(result.task.threadId, launched);
+      assert.deepStrictEqual(yield* Ref.get(sends), [launched]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a fresh-session task launches one thread, then starts each later run fresh in it", () =>
   Effect.gen(function* () {
     const launches = yield* Ref.make(0);
@@ -820,6 +943,77 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       });
       assert.equal(cleared.task.threadId, null);
       assert.equal(cleared.task.threadMode, "continue");
+      const sourced = yield* service.upsert({
+        ...input,
+        threadMode: "continue",
+        openItemsSource: "slack",
+      });
+      assert.equal(sourced.task.openItemsSource, "slack");
+      const keptSource = yield* service.upsert({ ...input, threadMode: "continue" });
+      assert.equal(keptSource.task.openItemsSource, "slack");
+      assert.equal(keptSource.task.runtimeMode, "approval-required");
+      const outlook = yield* service.upsert({
+        ...input,
+        threadMode: "continue",
+        openItemsSource: "outlook",
+      });
+      assert.equal(outlook.task.openItemsSourceHost, "https://outlook.office.com");
+      const jira = yield* service.upsert({
+        ...input,
+        threadMode: "continue",
+        openItemsSource: "jira",
+        openItemsSourceHost: "https://jira.example.com",
+      });
+      assert.equal(jira.task.openItemsSourceHost, "https://jira.example.com");
+      const invalidJira = yield* service
+        .upsert({
+          ...input,
+          threadMode: "continue",
+          openItemsSource: "jira",
+          openItemsSourceHost: "https://evil.test/path",
+        })
+        .pipe(Effect.flip);
+      assert.match(invalidJira.message, /HTTPS base origin/);
+      const invalidOutlook = yield* service
+        .upsert({
+          ...input,
+          threadMode: "continue",
+          openItemsSource: "outlook",
+          openItemsSourceHost: "https://evil.test",
+        })
+        .pipe(Effect.flip);
+      assert.match(invalidOutlook.message, /outlook.office.com or outlook.office365.com/);
+      const ordinary = yield* service.upsert({
+        ...input,
+        threadMode: "continue",
+        openItemsSource: null,
+      });
+      assert.equal(ordinary.task.openItemsSource, undefined);
+      const invalid = yield* service
+        .upsert({ ...input, threadMode: "new_thread", openItemsSource: "slack" })
+        .pipe(Effect.flip);
+      assert.equal(invalid.message, "An Open items source must continue one thread.");
+      const once = yield* service
+        .upsert({
+          ...input,
+          threadMode: "continue",
+          openItemsSource: "slack",
+          schedule: { type: "once", runAt: "2026-11-01T07:01:00.000Z" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(
+        once.message,
+        "An Open items source requires an interval or fixed-time schedule.",
+      );
+      const webhook = yield* service
+        .upsert({
+          ...input,
+          threadMode: "continue",
+          openItemsSource: "slack",
+          schedule: { type: "webhook" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(webhook.message, once.message);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

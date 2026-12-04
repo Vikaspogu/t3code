@@ -22,6 +22,7 @@ import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  scheduleDraftErrors,
   scheduleFromDraft,
   scheduleLabel,
   taskToDraft,
@@ -148,6 +149,7 @@ const legacyTask: ScheduledTask = {
   title: "Review issues",
   prompt: "Review open issues",
   enabled: true,
+  openItemsSource: null,
   schedule: { type: "interval", everyMs: 60_000 },
   projectId: ProjectId.make("project"),
   threadId: null,
@@ -166,6 +168,18 @@ const legacyTask: ScheduledTask = {
   runCount: 0,
 };
 
+describe("Open items source tasks", () => {
+  it("keeps Slack reports on a recurring schedule", () => {
+    const draft = { ...taskToDraft(legacyTask), openItemsSource: "slack" as const };
+    expect(scheduleDraftErrors(draft)).toEqual([]);
+    expect(scheduleDraftErrors({ ...draft, scheduleMode: "webhook" })[0]?.title).toBe(
+      "Invalid Open items schedule",
+    );
+    expect(
+      scheduleDraftErrors({ ...draft, scheduleMode: "once", runAt: "2027-01-01T09:00" })[0]?.title,
+    ).toBe("Invalid Open items schedule");
+  });
+});
 describe("editing scheduled task branch settings", () => {
   it("keeps an omitted origin flag on the local base branch", () => {
     const draft = taskToDraft(legacyTask);

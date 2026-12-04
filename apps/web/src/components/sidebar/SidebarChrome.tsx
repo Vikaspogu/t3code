@@ -49,6 +49,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { OpenItemsBoardButton } from "../openItems/OpenItemsPopover";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -212,10 +213,12 @@ function SidebarUtilityItem({
   icon,
   label,
   onClick,
+  badge,
 }: {
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  badge?: ReactNode;
 }) {
   return (
     <SidebarMenuItem className="shrink-0">
@@ -227,6 +230,7 @@ function SidebarUtilityItem({
         }
         label={label}
       />
+      {badge ? <span className="pointer-events-none absolute -end-1 -top-1">{badge}</span> : null}
     </SidebarMenuItem>
   );
 }
@@ -320,6 +324,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleScheduledTasksClick}
             />
           ) : null}
+          <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
           <SidebarUtilityItem
             icon={<ChartNoAxesColumnIcon />}
             label={gt("Usage")}

@@ -9,6 +9,7 @@ export type ThreadActionMenuId =
   | "new-thread-on-branch"
   | "filter-by-project"
   | "turn-into-project"
+  | "add-open-item"
   | "project-settings"
   | "pin"
   | "unpin"
@@ -130,6 +131,8 @@ export interface ThreadActionMenuState {
   readonly canContinueElsewhere?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Open items is on and the thread lives on the primary server that stores them. */
+  readonly canAddOpenItem?: boolean;
 }
 
 /** Local navigation, read markers, and copying remain available to read-only clients. */
@@ -138,6 +141,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "find",
     "new-thread-on-branch",
     "project-settings",
+    "add-open-item",
     "mark-unread",
     "share-guest",
     "copy",
@@ -333,6 +337,15 @@ export function buildThreadActionMenuItems(
         { id: "copy-thread-id", label: resolve(msg("Thread ID")), icon: "hash" },
       ],
     },
+    ...(state.canAddOpenItem
+      ? [
+          {
+            id: "add-open-item" as const,
+            label: resolve(msg("Add to Open items")),
+            icon: "circle-check",
+          },
+        ]
+      : []),
     { id: "project-settings", label: resolve(msg("Project settings")), icon: "settings" },
     {
       id: "archive",
