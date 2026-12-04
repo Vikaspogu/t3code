@@ -73,8 +73,12 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string, scope: string) =>
     state.scopes.get(environmentId)?.has(scope) !== true,
 }));
+vi.mock("../../state/preferences", () => ({
+  sidebarPinnedStatusEnabledAtom: "sidebar-pinned-status-enabled",
+}));
 vi.mock("../../state/presentation", () => ({
   connectedEnvironmentIdsAtom: "connected-environments",
+  threadListEnvironmentsAtom: "thread-list-environments",
 }));
 vi.mock("../../state/server", () => ({
   environmentServerConfigsAtom: "server-configs",
@@ -96,22 +100,26 @@ vi.mock("../../state/atom-registry", async () => {
               ? state.shells
               : atom === "queued-thread-keys" || atom === "pending-sync"
                 ? new Set<string>()
-                : new Map(
-                    [...state.scopes.keys()].map((environmentId) => [
-                      environmentId,
-                      {
-                        environment: {
-                          capabilities: {
-                            threadSettlement: true,
-                            threadSnooze: true,
-                            threadPinning: true,
-                            threadPinReorder: true,
-                            threadTitleRegeneration: true,
+                : atom === "sidebar-pinned-status-enabled"
+                  ? true
+                  : atom === "thread-list-environments"
+                    ? { providersByEnvironmentId: new Map() }
+                    : new Map(
+                        [...state.scopes.keys()].map((environmentId) => [
+                          environmentId,
+                          {
+                            environment: {
+                              capabilities: {
+                                threadSettlement: true,
+                                threadSnooze: true,
+                                threadPinning: true,
+                                threadPinReorder: true,
+                                threadTitleRegeneration: true,
+                              },
+                            },
                           },
-                        },
-                      },
-                    ]),
-                  ),
+                        ]),
+                      ),
   };
   // Real atoms such as composerDraftsAtom go to a real registry; strings are stubbed state.
   return {

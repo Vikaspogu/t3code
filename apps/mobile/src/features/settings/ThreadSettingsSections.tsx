@@ -228,7 +228,7 @@ export function WorkingSectionSettings() {
           subtitle={gt("Group Hermes conversations and filter threads by activity.")}
           value={
             AsyncResult.isSuccess(preferences) &&
-            preferences.value.sidebarPinnedStatusEnabled === true
+            preferences.value.sidebarPinnedStatusEnabled !== false
           }
           disabled={!AsyncResult.isSuccess(preferences)}
           onValueChange={(sidebarPinnedStatusEnabled) => {

@@ -125,7 +125,7 @@ export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
 export const sidebarPinnedStatusEnabledAtom = Atom.make((get) => {
   const preferences = get(mobilePreferencesAtom);
   return (
-    AsyncResult.isSuccess(preferences) && preferences.value.sidebarPinnedStatusEnabled === true
+    AsyncResult.isSuccess(preferences) && preferences.value.sidebarPinnedStatusEnabled !== false
   );
 });
 export const saveMobilePreferences = mobilePreferencesState.savePreferences;

@@ -333,11 +333,11 @@ describe("ClientSettings notifications", () => {
 });
 
 describe("ClientSettings sidebar", () => {
-  it("keeps pinned status summaries opt-in", () => {
-    expect(decodeClientSettings({}).sidebarPinnedStatusEnabled).toBe(false);
+  it("enables pinned status summaries by default", () => {
+    expect(decodeClientSettings({}).sidebarPinnedStatusEnabled).toBe(true);
     expect(
-      decodeClientSettings({ sidebarPinnedStatusEnabled: true }).sidebarPinnedStatusEnabled,
-    ).toBe(true);
+      decodeClientSettings({ sidebarPinnedStatusEnabled: false }).sidebarPinnedStatusEnabled,
+    ).toBe(false);
     expect(decodeClientSettingsPatch({})).not.toHaveProperty("sidebarPinnedStatusEnabled");
   });
 });

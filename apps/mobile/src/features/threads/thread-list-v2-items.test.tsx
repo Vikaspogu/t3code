@@ -2,6 +2,11 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
+const testHarness = vi.hoisted(() => ({
+  operateScope: false,
+  openScratch: vi.fn(),
+}));
+
 vi.hoisted(() => {
   vi.stubGlobal("__DEV__", false);
 });
@@ -18,6 +23,9 @@ vi.mock("react-native", () => ({
     readonly accessibilityHint?: string;
     readonly disabled?: boolean;
     readonly onPress?: () => void;
+    readonly style?:
+      | ComponentProps<"button">["style"]
+      | ((state: { readonly pressed: boolean }) => ComponentProps<"button">["style"]);
   }) => (
     <button
       aria-label={props.accessibilityLabel}
@@ -25,6 +33,7 @@ vi.mock("react-native", () => ({
       aria-description={props.accessibilityHint}
       disabled={props.disabled}
       onClick={props.onPress}
+      style={typeof props.style === "function" ? props.style({ pressed: false }) : props.style}
     >
       {props.children}
     </button>
@@ -42,7 +51,9 @@ vi.mock("react-native", () => ({
     </span>
   ),
   useWindowDimensions: () => ({ width: 390, fontScale: 1 }),
-  View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
+  View: (props: { readonly children?: ReactNode; readonly className?: string }) => (
+    <div className={props.className}>{props.children}</div>
+  ),
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: {
@@ -75,7 +86,10 @@ vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: vi.fn() }))
 vi.mock("../../lib/copyThreadReference", () => ({ copyThreadReference: vi.fn() }));
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { environmentPresentations: { presentationsAtom: Atom.make(new Map()) } };
+  return {
+    environmentPresentations: { presentationsAtom: Atom.make(new Map()) },
+    threadListEnvironmentsAtom: Atom.make({ providersByEnvironmentId: new Map() }),
+  };
 });
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: {} }));
 vi.mock("../../state/thread-order", async () => {
@@ -138,9 +152,12 @@ vi.mock("./thread-list-v2-row-appearance", () => ({
   getThreadListV2NewBranchMenuTitle: () => "New branch",
   getThreadListV2RowAppearance: () => ({}),
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => testHarness.openScratch,
+}));
 vi.mock("../../state/session", () => ({
-  useEnvironmentScope: () => false,
+  readEnvironmentScope: () => testHarness.operateScope,
+  useEnvironmentScope: () => testHarness.operateScope,
   useEnvironmentScopeDenied: () => false,
 }));
 vi.mock("../settings/appearance/useScaledTextRole", () => ({
@@ -149,16 +166,71 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
 vi.mock("../../state/threadHandoff", () => ({ useCanMoveThreads: () => false }));
 vi.mock("./useCanShareWithGuest", () => ({ useCanShareWithGuest: () => false }));
 vi.mock("../../state/use-thread-pr", () => ({ useThreadPr: () => null }));
+let mockRunningTerminalIds: ReadonlyArray<string> = [];
+const mockUseThreadRunningTerminalIds = vi.fn(
+  (input?: {
+    readonly enabled?: boolean;
+    readonly environmentId?: string | null;
+    readonly threadId?: string | null;
+  }) => (input?.enabled === false || input?.environmentId === null ? [] : mockRunningTerminalIds),
+);
+vi.mock("../../state/use-terminal-session", () => ({
+  useThreadRunningTerminalIds: (input?: {
+    readonly enabled?: boolean;
+    readonly environmentId?: string | null;
+    readonly threadId?: string | null;
+  }) => mockUseThreadRunningTerminalIds(input),
+}));
 vi.mock("../home/swipe-row-activation", () => ({ useSwipeRowDormant: () => false }));
 vi.mock("../../lib/clock", () => ({ useNowAfter: () => Date.parse("2026-06-02T00:00:00.000Z") }));
 vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => null }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+vi.mock("../../connection/catalog", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentCatalog: { catalogValueAtom: Atom.make([]) } };
+});
+vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
+vi.mock("../../state/shell", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentShell: { statusAtom: () => Atom.make("live") } };
+});
+vi.mock("../../state/use-composer-drafts", () => ({
+  createNewTaskDraft: vi.fn(),
+  waitForComposerDraftsLoaded: vi.fn(),
+}));
+vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
+  useSelectWorkspaceDetail: () => vi.fn(),
+}));
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    saveMobilePreferences: {},
+    sidebarPinnedStatusEnabledAtom: Atom.make(true),
+  };
+});
 
 import { DEFAULT_SIDEBAR_ROW_LAYOUT } from "@t3tools/client-runtime/thread-row-layout";
 
-import { ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import { useContext } from "react";
+import { RegistryContext } from "@effect/atom-react";
 
+import * as Dialog from "../../components/ui/Dialog";
+import { environmentCatalog } from "../../connection/catalog";
+import { environmentServerConfigsAtom } from "../../state/server";
 import { makeThreadShellFixture } from "../../test-fixtures";
+import {
+  ThreadConversationFilters,
+  ThreadListV2HermesHomeHeader,
+  useThreadConversationFilters,
+} from "./ThreadConversationFilters";
 import { ThreadListV2PinnedShelfHeader, ThreadListV2Row } from "./thread-list-v2-items";
 
 function mount(node: ReactNode) {
@@ -207,10 +279,21 @@ it("renders the enabled pinned header with accessible counts and horizontal summ
     const summary = screen.container.querySelector("[data-horizontal='true'] span") as HTMLElement;
     expect(summary.style.fontSize).toBe("11px");
     expect(screen.container.querySelector("[data-horizontal='true']")?.textContent).toContain(
-      "1 needs you · 1 failed · 1 new · 1 working3 of 5 hidden",
+      "1 needs you · 1 failed · 1 new · 1 working+3",
     );
     act(() => button.click());
     expect(onToggle).toHaveBeenCalledOnce();
+    screen.render(
+      <ThreadListV2PinnedShelfHeader
+        count={5}
+        expanded={false}
+        hiddenCount={3}
+        onToggle={onToggle}
+        summary={null}
+      />,
+    );
+    expect(button.getAttribute("aria-label")).toBe("5 pinned threads, 3 of 5 hidden");
+    expect(screen.container.querySelector("[data-horizontal='true']")?.textContent).toContain("+3");
     screen.render(
       <ThreadListV2PinnedShelfHeader
         count={5}
@@ -290,17 +373,291 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
     onSwipeableWillOpen: vi.fn(),
     onSwipeableClose: vi.fn(),
   };
-  const screen = mount(<ThreadListV2Row {...props} preserveFailedStatus />);
+  const screen = mount(<ThreadListV2Row {...props} compactPinnedPreview preserveFailedStatus />);
   try {
     const button = screen.container.querySelector("button")!;
     expect(button.textContent).toContain("Failed");
-    expect(button.getAttribute("aria-label")).toContain("Failed");
+    expect(button.textContent).toContain("agent stopped");
+    expect(button.getAttribute("aria-label")).toContain("Failed, agent stopped");
     act(() => button.click());
     expect(onSelectThread).toHaveBeenCalledWith(thread);
 
+    const approvalThread = makeThreadShellFixture({
+      id: ThreadId.make("pinned-approval"),
+      title: "Approve deploy",
+      hasPendingApprovals: true,
+    });
+    screen.render(<ThreadListV2Row {...props} thread={approvalThread} compactPinnedPreview />);
+    expect(screen.container.querySelector("button")?.textContent).toContain("approval needed");
+
+    expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
+      environmentId: null,
+      threadId: null,
+      enabled: false,
+    });
+    mockRunningTerminalIds = ["default", "term-2"];
+    screen.render(<ThreadListV2Row {...props} variant="slim" preserveFailedStatus={false} />);
+    expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
+      environmentId: null,
+      threadId: null,
+      enabled: false,
+    });
     screen.render(<ThreadListV2Row {...props} preserveFailedStatus={false} />);
+    expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
+      environmentId: approvalThread.environmentId,
+      threadId: thread.id,
+      enabled: true,
+    });
     expect(screen.container.querySelector("button")?.textContent).not.toContain("Failed");
+    expect(screen.container.querySelector("button")?.textContent).toContain("2");
+    mockRunningTerminalIds = [];
   } finally {
+    screen.unmount();
+  }
+});
+
+it("renders the 4-button conversation activity filter bar and toggles lenses", () => {
+  const setLens = vi.fn();
+  const controller = {
+    filter: {
+      homes: [],
+      lens: "needs-you" as const,
+      liveEnvironmentIds: new Set<EnvironmentId>(),
+      collapsedHomeKeys: new Set<string>(),
+    },
+    homes: [],
+    setLens,
+    toggleHomeCollapsed: vi.fn(),
+  };
+  const screen = mount(
+    <ThreadConversationFilters
+      controller={controller}
+      counts={{ all: 8, "needs-you": 2, completed: 3, running: 0, unknown: 0 }}
+      pane="sidebar"
+    />,
+  );
+  try {
+    const buttons = Array.from(screen.container.querySelectorAll("button"));
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "All, 8",
+      "Needs input, 2",
+      "Completed, 3",
+      "Running, 0",
+    ]);
+    expect(buttons[3]?.textContent).toContain("0");
+    act(() => buttons[2]!.click());
+    expect(setLens).toHaveBeenCalledWith("completed");
+    act(() => buttons[1]!.click());
+    expect(setLens).toHaveBeenCalledWith("all");
+    expect(buttons[1]?.style.flexBasis).toBe("48%");
+
+    screen.render(
+      <ThreadConversationFilters
+        controller={controller}
+        counts={{ all: 8, "needs-you": 2, completed: 3, running: 0, unknown: 0 }}
+        pane="screen"
+      />,
+    );
+    const wideButtons = Array.from(screen.container.querySelectorAll("button"));
+    expect(wideButtons[1]?.style.flexBasis).toBe("0px");
+  } finally {
+    screen.unmount();
+  }
+});
+
+it("resolves Hermes homes through useThreadConversationFilters when enabledEnvironmentIds yields a generator", () => {
+  const envId = EnvironmentId.make("env-live");
+  const hermesId = ProviderInstanceId.make("hermes-live");
+  const observed: { current: ReturnType<typeof useThreadConversationFilters> } = {
+    current: null,
+  };
+  function Probe() {
+    const registry = useContext(RegistryContext);
+    registry.set(
+      environmentCatalog.catalogValueAtom as never,
+      {
+        entries: new Map([[envId, { environmentId: envId, enabled: true }]]),
+        liveStatus: new Map([[envId, true]]),
+      } as never,
+    );
+    registry.set(
+      environmentServerConfigsAtom as never,
+      new Map([
+        [
+          envId,
+          {
+            settings: {
+              providerInstances: {
+                [hermesId]: {
+                  driver: ProviderDriverKind.make("hermes"),
+                  conversationHome: true,
+                  displayName: "Hermes Live",
+                  enabled: true,
+                },
+              },
+            },
+          },
+        ],
+      ]) as never,
+    );
+    observed.current = useThreadConversationFilters(true, null);
+    return null;
+  }
+  const screen = mount(<Probe />);
+  try {
+    expect(observed.current?.homes).toEqual([
+      {
+        environmentId: envId,
+        instanceId: hermesId,
+        displayName: "Hermes Live",
+        enabled: true,
+      },
+    ]);
+    expect(observed.current?.filter.liveEnvironmentIds.has(envId)).toBe(true);
+  } finally {
+    screen.unmount();
+  }
+});
+
+it("renders the collapsible Hermes home header with counts and toggles collapse", () => {
+  const onToggle = vi.fn();
+  const environmentId = EnvironmentId.make("env-1");
+  const instanceId = ProviderInstanceId.make("hermes-1");
+  const homeKey = JSON.stringify([environmentId, instanceId]);
+  const screen = mount(
+    <ThreadListV2HermesHomeHeader
+      item={{
+        type: "v2-hermes-home",
+        key: `v2-hermes-home:${homeKey}`,
+        homeKey,
+        home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
+        collapsed: false,
+        loadedCount: 4,
+        attentionCount: 1,
+        unknownCount: 0,
+        dot: null,
+        disabled: false,
+      }}
+      pane="sidebar"
+      environments={[{ environmentId, label: "Local" }]}
+      liveEnvironmentIds={new Set([environmentId])}
+      onToggle={onToggle}
+    />,
+  );
+  try {
+    const buttons = Array.from(screen.container.querySelectorAll("button"));
+    expect(buttons[0]?.getAttribute("aria-label")).toBe("Hermes, Unavailable, 4, 1 needs input");
+    expect(buttons[0]?.textContent).toContain("Hermes");
+    expect(buttons[0]?.textContent).toContain("1 needs input");
+    expect(buttons[0]?.textContent).toContain("4");
+    expect(buttons[1]?.getAttribute("aria-label")).toBe("New conversation in Hermes");
+    act(() => buttons[0]!.click());
+    expect(onToggle).toHaveBeenCalledWith(homeKey);
+    screen.render(
+      <ThreadListV2HermesHomeHeader
+        item={{
+          type: "v2-hermes-home",
+          key: `v2-hermes-home:${homeKey}`,
+          homeKey,
+          home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
+          collapsed: true,
+          loadedCount: 4,
+          attentionCount: 0,
+          unknownCount: 2,
+          dot: "unread",
+          disabled: false,
+        }}
+        pane="sidebar"
+        environments={[{ environmentId, label: "Local" }]}
+        liveEnvironmentIds={new Set([environmentId])}
+        onToggle={onToggle}
+      />,
+    );
+    const collapsedToggle = screen.container.querySelector("button")!;
+    expect(collapsedToggle.getAttribute("aria-label")).toBe(
+      "Hermes, Unavailable, 4, 2 unchecked, unread",
+    );
+    expect(screen.container.querySelector(".bg-success")).not.toBeNull();
+  } finally {
+    screen.unmount();
+  }
+});
+
+it("alerts Could not open draft when the Hermes + button fails to open Scratch", async () => {
+  const environmentId = EnvironmentId.make("env-scratch-fail");
+  const instanceId = ProviderInstanceId.make("hermes-scratch-fail");
+  const homeKey = JSON.stringify([environmentId, instanceId]);
+  testHarness.operateScope = true;
+  testHarness.openScratch.mockReset().mockResolvedValue({ _tag: "Failure", cause: null });
+  vi.mocked(Dialog.alert).mockClear();
+  function ConfiguredHeader() {
+    const registry = useContext(RegistryContext);
+    registry.set(
+      environmentServerConfigsAtom as never,
+      new Map([
+        [
+          environmentId,
+          {
+            providers: [
+              {
+                driver: "hermes",
+                instanceId,
+                displayName: "Hermes",
+                enabled: true,
+                installed: true,
+                auth: { status: "authenticated" },
+                availability: "available",
+                status: "ready",
+                models: [{ slug: "hermes-default", name: "Hermes Default", isCustom: false }],
+              },
+            ],
+            settings: {
+              providerInstances: {
+                [instanceId]: {
+                  driver: ProviderDriverKind.make("hermes"),
+                  conversationHome: true,
+                  displayName: "Hermes",
+                  enabled: true,
+                },
+              },
+            },
+          },
+        ],
+      ]) as never,
+    );
+    return (
+      <ThreadListV2HermesHomeHeader
+        item={{
+          type: "v2-hermes-home",
+          key: `v2-hermes-home:${homeKey}`,
+          homeKey,
+          home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
+          collapsed: false,
+          loadedCount: 1,
+          attentionCount: 0,
+          unknownCount: 0,
+          dot: null,
+          disabled: false,
+        }}
+        pane="sidebar"
+        environments={[{ environmentId, label: "Local" }]}
+        liveEnvironmentIds={new Set([environmentId])}
+        onToggle={vi.fn()}
+      />
+    );
+  }
+  const screen = mount(<ConfiguredHeader />);
+  try {
+    const plusButton = screen.container.querySelector<HTMLButtonElement>(
+      '[aria-label="New conversation in Hermes"]',
+    )!;
+    expect(plusButton.disabled).toBe(false);
+    await act(async () => {
+      plusButton.click();
+    });
+    expect(Dialog.alert).toHaveBeenCalledWith("Could not open draft");
+  } finally {
+    testHarness.operateScope = false;
     screen.unmount();
   }
 });

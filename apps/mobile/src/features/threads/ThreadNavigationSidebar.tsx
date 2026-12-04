@@ -12,6 +12,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import type { OpenThread } from "../home/HostPressurePill";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_LIST_ROW_LAYOUT } from "./threadListAnimations";
@@ -44,6 +45,7 @@ import { useSavedRemoteConnections } from "../../state/use-remote-environment-re
 import { useThreadListV2, useThreadListV2SnoozePresets } from "./useThreadListV2";
 import {
   ThreadConversationFilters,
+  ThreadListV2HermesHomeHeader,
   useThreadConversationFilters,
 } from "./ThreadConversationFilters";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
@@ -166,9 +168,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     renameThread,
     regenerateThreadTitle,
   } = useThreadListActions();
-  const pendingTasks = usePendingNewTasks();
-  const launchingThreads = useLaunchingThreads(threads);
   const activeNewTask = useActiveNewTask();
+  const pendingTasks = usePendingNewTasks(activeNewTask?.pendingKey ?? null);
+  const launchingThreads = useLaunchingThreads(threads);
   const queuedThreadKeys = useQueuedThreadKeys();
   const selectDetail = useSelectWorkspaceDetail();
   const { confirmDeletePendingTask } = usePendingTaskListActions((params) =>
@@ -253,7 +255,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${props.searchQuery.trim()}`;
+  const foldedSearchQuery = foldSearchQuery(props.searchQuery);
+  const settledResetKey = `${options.selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${foldedSearchQuery}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -328,6 +331,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    activePendingKey: activeNewTask?.pendingKey ?? null,
   });
   const listItems: readonly SidebarListItem[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
@@ -437,6 +441,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
             pane="sidebar"
             showPendingDivider={item.showPendingDivider}
+            outsideFilter={item.outsideFilter}
             onSelectPendingTask={props.onOpenPendingTask}
             onDeletePendingTask={confirmDeletePendingTask}
             fullSwipeWidth={props.width - 20}
@@ -457,7 +462,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             variant={item.item.variant}
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
+            settled={item.item.settled}
             pinned={item.item.pinned}
+            compactPinnedPreview={item.item.compactPinnedPreview}
+            outsideFilter={item.item.outsideFilter}
             preserveFailedStatus={item.item.preserveFailedStatus}
             wokeAt={item.item.wokeAt}
             snoozePresetMinute={item.snoozePresetMinute}
@@ -543,6 +551,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             pane="sidebar"
           />
         );
+      case "v2-hermes-home":
+        return (
+          <ThreadListV2HermesHomeHeader
+            item={item}
+            pane="sidebar"
+            environments={environments}
+            liveEnvironmentIds={conversation?.filter.liveEnvironmentIds}
+            onToggle={(homeKey) => conversation?.toggleHomeCollapsed(homeKey)}
+          />
+        );
       case "v2-idle-shelf":
         return (
           <ThreadListV2IdleShelfHeader
@@ -601,13 +619,103 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         );
     }
   };
+  const hasConversations =
+    launchingThreads.some(
+      (thread) =>
+        thread.archivedAt === null &&
+        (options.selectedEnvironmentId === null ||
+          thread.environmentId === options.selectedEnvironmentId),
+    ) ||
+    pendingTasks.some(
+      (task) =>
+        options.selectedEnvironmentId === null ||
+        task.environmentId === options.selectedEnvironmentId,
+    ) ||
+    threadListV2Layout.settledCount > 0 ||
+    (conversation?.homes.length ?? 0) > 0;
+  const showAddEnvironment =
+    !catalogState.isLoadingConnections &&
+    !catalogState.hasReadyEnvironment &&
+    !catalogState.hasConnectingEnvironment;
+  const listEmpty = (
+    <View>
+      <Text
+        className={
+          Platform.OS === "android"
+            ? "px-4 py-4 text-center text-sm text-drawer-foreground-muted"
+            : "px-2 py-4 text-sm text-drawer-foreground-muted"
+        }
+      >
+        {catalogState.isLoadingConnections
+          ? gt("Loading threads…")
+          : showAddEnvironment
+            ? gt("No environments connected")
+            : foldedSearchQuery.length > 0
+              ? threadSearch.isPending
+                ? gt("Searching thread messages…")
+                : threadSearch.failed
+                  ? gt("Couldn't search thread messages")
+                  : gt("No matching threads")
+              : conversation && conversation.filter.lens !== "all"
+                ? conversation.filter.lens === "needs-you"
+                  ? gt("Nothing needs input")
+                  : conversation.filter.lens === "completed"
+                    ? gt("No completed results")
+                    : gt("Nothing is running")
+                : selectedProjectScope !== null
+                  ? gt("No threads in {project}", { project: selectedProjectScope.title })
+                  : gt("No threads yet")}
+      </Text>
+      {showAddEnvironment ? (
+        <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
+          <Button
+            tone="primary"
+            size="compact"
+            icon="plus"
+            label={gt("Add environment")}
+            onPress={props.onOpenEnvironmentSettings}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+  const activeFilterEmptyTitle =
+    foldedSearchQuery.length === 0 && conversation && conversation.filter.lens !== "all"
+      ? conversation.filter.lens === "needs-you"
+        ? gt("Nothing needs input")
+        : conversation.filter.lens === "completed"
+          ? gt("No completed results")
+          : gt("Nothing is running")
+      : null;
+  const showActiveFilterEmptyAboveRetainedRows =
+    activeFilterEmptyTitle !== null &&
+    listItems.length > 0 &&
+    !catalogState.isLoadingConnections &&
+    threadListV2Layout.conversationCounts?.[conversation!.filter.lens] === 0;
   const conversationFilters =
-    conversation && threadListV2Layout.conversationCounts ? (
-      <ThreadConversationFilters
-        controller={conversation}
-        counts={threadListV2Layout.conversationCounts}
-        environments={environments}
-      />
+    conversation &&
+    threadListV2Layout.conversationCounts &&
+    (hasConversations || conversation.filter.lens !== "all") ? (
+      <>
+        <ThreadConversationFilters
+          controller={conversation}
+          counts={threadListV2Layout.conversationCounts}
+          environments={environments}
+          pane="sidebar"
+          width={props.width}
+        />
+        {showActiveFilterEmptyAboveRetainedRows ? (
+          <Text
+            className={
+              Platform.OS === "android"
+                ? "px-4 py-4 text-center text-sm text-drawer-foreground-muted"
+                : "px-2 py-4 text-sm text-drawer-foreground-muted"
+            }
+          >
+            {activeFilterEmptyTitle}
+          </Text>
+        ) : null}
+      </>
     ) : undefined;
   const header = (
     <WorkspaceListHeader
@@ -640,46 +748,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         onRequestVisibility: props.onRequestVisibility,
       }}
     />
-  );
-  const showAddEnvironment =
-    !catalogState.isLoadingConnections &&
-    !catalogState.hasReadyEnvironment &&
-    !catalogState.hasConnectingEnvironment;
-  const listEmpty = (
-    <View>
-      <Text
-        className={
-          Platform.OS === "android"
-            ? "px-4 py-4 text-center text-sm text-drawer-foreground-muted"
-            : "px-2 py-4 text-sm text-drawer-foreground-muted"
-        }
-      >
-        {catalogState.isLoadingConnections
-          ? gt("Loading threads…")
-          : showAddEnvironment
-            ? gt("No environments connected")
-            : props.searchQuery.trim().length > 0
-              ? threadSearch.isPending
-                ? gt("Searching thread messages…")
-                : threadSearch.failed
-                  ? gt("Couldn't search thread messages")
-                  : gt("No matching threads")
-              : selectedProjectScope !== null
-                ? gt("No threads in {project}", { project: selectedProjectScope.title })
-                : gt("No threads yet")}
-      </Text>
-      {showAddEnvironment ? (
-        <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
-          <Button
-            tone="primary"
-            size="compact"
-            icon="plus"
-            label={gt("Add environment")}
-            onPress={props.onOpenEnvironmentSettings}
-          />
-        </View>
-      ) : null}
-    </View>
   );
 
   if (Platform.OS === "ios") {
@@ -743,7 +811,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         }}
       >
         {listItems.length === 0 ? (
-          <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          <>
+            {conversationFilters}
+            <View className="flex-1 items-center justify-center">{listEmpty}</View>
+          </>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
             <GestureDetector gesture={sidebarScrollGesture}>

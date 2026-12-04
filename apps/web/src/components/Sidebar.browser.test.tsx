@@ -287,6 +287,7 @@ describe("sidebar project labels for older records", () => {
       stack.defer(() => __setClientSettingsForTests(previousSettings));
       __setClientSettingsForTests({
         ...DEFAULT_CLIENT_SETTINGS,
+        sidebarPinnedStatusEnabled: false,
         sidebarProjectGroupingMode: mode,
       });
       const older = { ...project("older"), title: "Desktop", workspaceRoot: "/projects/Desktop" };
@@ -1025,7 +1026,11 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => style.remove());
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarRowLayout: layout });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarPinnedStatusEnabled: false,
+      sidebarRowLayout: layout,
+    });
     const shortProject = project("web");
     const longName = "a-project-name-long-enough-to-crowd-any-line-it-is-placed-on";
     const remoteId = EnvironmentId.make("remote");
@@ -1188,5 +1193,131 @@ describe("sidebar thread card layout", () => {
       await userEvent.hover(card);
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
+  });
+  it("applies a saved custom row layout to pinned cards while keeping project folders and compact preview with organization enabled", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const previousExpanded = localStorage.getItem("t3code:sidebar:pinned-expanded");
+    localStorage.setItem("t3code:sidebar:pinned-expanded", "true");
+    stack.defer(() => {
+      if (previousExpanded === null) localStorage.removeItem("t3code:sidebar:pinned-expanded");
+      else localStorage.setItem("t3code:sidebar:pinned-expanded", previousExpanded);
+    });
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarPinnedStatusEnabled: true,
+      sidebarRowLayout: {
+        top: ["title", "spacer", "time"],
+        middle: [],
+        bottom: ["branch:compact", "spacer", "pullRequest", "agents"],
+        hidden: ["projectIcon", "projectName", "environment", "terminals", "issues", "subagents"],
+      },
+    });
+    const shortProject = project("web");
+    const environmentId = shortProject.environmentId;
+    vi.mocked(useEnvironmentIdentities).mockReturnValue([{ environmentId, label: "This Mac" }]);
+    stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+    const serverConfig = {
+      environment: { capabilities: {} },
+    } as unknown as EnvironmentServerConfig;
+    vi.mocked(useServerConfigs).mockReturnValue(new Map([[environmentId, serverConfig]]));
+    vi.mocked(useProjects).mockReturnValue([shortProject]);
+    const pinnedThread = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("thread-pinned-custom"),
+      projectId: shortProject.id,
+      title: "Pinned custom card",
+      branch: "feat/custom-layout",
+      pinnedAt: "2026-01-01T00:00:00.000Z",
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number: 4242,
+          url: "https://github.com/pingdotgg/t3code/pull/4242",
+          source: "manual" as const,
+          linkedAt: "2026-01-01T00:00:00.000Z",
+          snapshot: null,
+          stack: null,
+        },
+      ],
+    });
+    const urgentPinnedThread = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("thread-pinned-urgent"),
+      projectId: shortProject.id,
+      title: "Urgent pinned monitor",
+      pinnedAt: "2026-01-02T00:00:00.000Z",
+      runtime: {
+        status: "failed" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+      latestRun: {
+        runId: "failed-run" as never,
+        status: "failed" as const,
+        assistantMessageId: null,
+        requestedAt: "2026-01-02T00:00:00.000Z",
+        startedAt: "2026-01-02T00:00:00.000Z",
+        completedAt: "2026-01-02T00:01:00.000Z",
+      },
+    });
+    const folderThread = makeThreadFixture({
+      environmentId,
+      id: ThreadId.make("thread-folder"),
+      projectId: shortProject.id,
+      title: "Folder coding thread",
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      urgentPinnedThread,
+      pinnedThread,
+      folderThread,
+    ]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId, projectId: shortProject.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    await expect.element(screen.getByText("Pinned custom card")).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: /PR #4242/ })).toBeInTheDocument();
+    const pinnedItem = screen.container.querySelector<HTMLElement>(
+      '[data-thread-item$="thread-pinned-custom"]',
+    )!;
+    const card = pinnedItem.querySelector<HTMLElement>("[data-testid=sidebar-row-card] > div")!;
+    expect(card.children).toHaveLength(2);
+    expect(card.textContent).not.toContain(shortProject.title);
+    expect(screen.getByText("Pinned custom card", { exact: true }).element().className).toContain(
+      "font-normal",
+    );
+    await expect.element(screen.getByText("Folder coding thread")).toBeVisible();
+    const folderRow = screen.container.querySelector<HTMLElement>(
+      '[data-thread-item$="thread-folder"] [data-sidebar-row]',
+    )!;
+    expect(folderRow.getAttribute("data-sidebar-parent")).toContain("folder:");
+
+    await userEvent.click(screen.getByRole("button", { name: /^Pinned/ }));
+    await expect
+      .element(screen.getByText("Pinned custom card", { exact: true }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Urgent pinned monitor", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("agent stopped", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("1 of 2", { exact: true })).toBeVisible();
   });
 });

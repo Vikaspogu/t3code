@@ -21,6 +21,7 @@ import {
   MessageId,
   OrchestrationV2ThreadShell,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   RuntimeRequestId,
@@ -36,7 +37,9 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  filterThreadListV2ActiveMoveOrder,
   getThreadListV2OrderedSection,
+  resolveThreadListV2HermesHomes,
   resolveThreadListV2ShelfDot,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2SnoozeMenuSelection,
@@ -486,7 +489,7 @@ describe("getThreadListV2OrderedSection", () => {
 });
 
 describe("buildThreadListV2Items", () => {
-  it("keeps pins and selected context visible while applying scoped conversation activity", () => {
+  it("renders activity matches directly and keeps only the selected thread outside the filter", () => {
     const instanceId = ProviderInstanceId.make("hermes-shared");
     const otherEnvironment = EnvironmentId.make("environment-2");
     const request = makeThread({
@@ -502,7 +505,39 @@ describe("buildThreadListV2Items", () => {
       hasPendingApprovals: true,
     });
     const pin = { ...coding, id: ThreadId.make("pin"), pinnedAt: NOW, hasPendingApprovals: false };
-    const threads = [request, stale, coding, pin];
+    const running = makeThread({
+      id: ThreadId.make("running"),
+      title: "Running",
+      runtime: {
+        status: "running",
+        activeRunId: RunId.make("run-active"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: NOW,
+      },
+    });
+    const settledUnread = makeThread({
+      id: ThreadId.make("settled-unread"),
+      title: "Settled unread",
+      settledOverride: "settled",
+      lastVisitedAt: "2026-06-01T00:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-settled"),
+        status: "completed",
+        requestedAt: NOW,
+        startedAt: NOW,
+        completedAt: NOW,
+        assistantMessageId: null,
+      },
+    });
+    const snoozedIdle = makeThread({
+      id: ThreadId.make("snoozed-idle"),
+      title: "Snoozed idle",
+      snoozedUntil: "2026-06-03T10:00:00.000Z",
+      snoozedAt: NOW,
+    });
+    const threads = [request, stale, coding, pin, running, settledUnread, snoozedIdle];
     const layout = buildThreadListV2Items({
       threads,
       environmentId: null,
@@ -511,16 +546,52 @@ describe("buildThreadListV2Items", () => {
       selectedThreadKey: `${otherEnvironment}:${stale.id}`,
       conversation: {
         homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: false }],
-        homeKey: JSON.stringify([environmentId, instanceId]),
         lens: "needs-you",
         liveEnvironmentIds: new Set([environmentId]),
       },
     });
-    expect(layout.items.map(({ thread }) => thread.id)).toEqual([pin.id, request.id, stale.id]);
-    expect(layout.conversationCounts).toEqual({ "needs-you": 1, running: 0, unknown: 1 });
+    expect(layout.items.map(({ thread }) => thread.id)).toEqual([coding.id, request.id, stale.id]);
+    expect(layout.conversationCounts).toEqual({
+      all: 6,
+      "needs-you": 2,
+      completed: 1,
+      running: 1,
+      unknown: 1,
+    });
+
+    const completedLayout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: false }],
+        lens: "completed",
+        liveEnvironmentIds: new Set([environmentId]),
+      },
+    });
+    expect(completedLayout.items.map(({ thread }) => thread.id)).toEqual([settledUnread.id]);
+
+    const runningLayout = buildThreadListV2Items({
+      threads,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      workingShelfEnabled: true,
+      workingShelfExpanded: false,
+      pinnedShelfExpanded: false,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: false }],
+        lens: "running",
+        liveEnvironmentIds: new Set([environmentId]),
+      },
+    });
+    expect(runningLayout.items.map(({ thread }) => thread.id)).toEqual([running.id]);
+    expect(runningLayout.workingCount).toBe(0);
+    expect(runningLayout.pinnedCount).toBe(0);
   });
 
-  it("shows coding and Hermes together when the conversation home is All", () => {
+  it("shows coding and Hermes together when the conversation lens is All", () => {
     const instanceId = ProviderInstanceId.make("hermes-shared");
     const coding = makeThread({
       id: ThreadId.make("coding"),
@@ -539,7 +610,6 @@ describe("buildThreadListV2Items", () => {
       now: NOW,
       conversation: {
         homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
-        homeKey: "all",
         lens: "all",
         liveEnvironmentIds: new Set([environmentId]),
       },
@@ -548,7 +618,75 @@ describe("buildThreadListV2Items", () => {
     expect(new Set(layout.items.map(({ thread }) => thread.id))).toEqual(
       new Set([coding.id, hermes.id]),
     );
-    expect(layout.conversationCounts).toEqual({ "needs-you": 1, running: 0, unknown: 0 });
+    expect(layout.conversationCounts).toEqual({
+      all: 2,
+      "needs-you": 1,
+      completed: 0,
+      running: 0,
+      unknown: 0,
+    });
+    expect(layout.hermesHomes).toHaveLength(1);
+    const listItems = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [],
+      hermesHomes: layout.hermesHomes,
+      idleCount: layout.idleCount,
+      idleShelfExpanded: true,
+    });
+    expect(
+      listItems.map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.type)),
+    ).toEqual(["v2-hermes-home", hermes.id, "v2-idle-shelf", coding.id]);
+
+    const collapsedLayout = buildThreadListV2Items({
+      threads: [coding, hermes],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        lens: "all",
+        liveEnvironmentIds: new Set([environmentId]),
+        collapsedHomeKeys: new Set([JSON.stringify([environmentId, instanceId])]),
+      },
+    });
+    expect(collapsedLayout.items.map(({ thread }) => thread.id)).toEqual([coding.id]);
+    expect(collapsedLayout.hermesHomes?.[0]).toMatchObject({
+      collapsed: true,
+      loadedCount: 1,
+    });
+
+    const completedThread = makeThread({
+      id: ThreadId.make("done-thread"),
+      title: "Completed",
+      lastVisitedAt: "2026-06-01T00:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-done"),
+        status: "completed",
+        requestedAt: "2026-06-01T12:00:00.000Z",
+        startedAt: "2026-06-01T12:00:00.000Z",
+        completedAt: "2026-06-01T12:05:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const completedLayout = buildThreadListV2Items({
+      threads: [coding, hermes, completedThread],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        lens: "completed",
+        liveEnvironmentIds: new Set([environmentId]),
+      },
+    });
+    expect(completedLayout.items.map(({ thread }) => thread.id)).toEqual([completedThread.id]);
+    expect(completedLayout.conversationCounts).toEqual({
+      all: 3,
+      "needs-you": 1,
+      completed: 1,
+      running: 0,
+      unknown: 0,
+    });
 
     const needsYouLayout = buildThreadListV2Items({
       threads: [coding, hermes],
@@ -557,12 +695,87 @@ describe("buildThreadListV2Items", () => {
       now: NOW,
       conversation: {
         homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
-        homeKey: "all",
         lens: "needs-you",
         liveEnvironmentIds: new Set([environmentId]),
       },
     });
     expect(needsYouLayout.items.map(({ thread }) => thread.id)).toEqual([coding.id]);
+    const hermesDraft = {
+      kind: "draft" as const,
+      key: "draft-task:draft-hermes",
+      environmentId,
+      projectId: coding.projectId,
+      projectTitle: undefined,
+      projectCwd: undefined,
+      title: "Hermes draft",
+      createdAt: NOW,
+      draftKey: "draft-hermes",
+      draft: {
+        text: "Hermes draft",
+        attachments: [],
+        updatedAt: NOW,
+        providerScope: { environmentId, instanceId },
+      },
+    };
+    const draftExpanded = buildThreadListV2ListItems({
+      ...buildThreadListV2Items({
+        threads: [coding, hermes],
+        pendingTasks: [hermesDraft],
+        environmentId: null,
+        searchQuery: "",
+        now: NOW,
+        conversation: {
+          homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+          lens: "all",
+          liveEnvironmentIds: new Set([environmentId]),
+        },
+      }),
+      pendingTasks: [hermesDraft],
+      idleShelfExpanded: true,
+    });
+    expect(
+      draftExpanded.map((item) =>
+        item.type === "v2-thread"
+          ? item.item.thread.id
+          : item.type === "v2-pending"
+            ? item.pendingTask.key
+            : item.type,
+      ),
+    ).toEqual(["v2-hermes-home", "draft-task:draft-hermes", hermes.id, "v2-idle-shelf", coding.id]);
+
+    const collapsedHomeWithDraft = buildThreadListV2Items({
+      threads: [coding, hermes],
+      pendingTasks: [hermesDraft],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        lens: "all",
+        liveEnvironmentIds: new Set([environmentId]),
+        collapsedHomeKeys: new Set([JSON.stringify([environmentId, instanceId])]),
+      },
+    });
+    expect(collapsedHomeWithDraft.hermesHomes?.[0]?.loadedCount).toBe(2);
+    expect(collapsedHomeWithDraft.hermesHomes?.[0]?.pendingTasks ?? []).toEqual([]);
+
+    const collapsedHomeWithOpenDraft = buildThreadListV2Items({
+      threads: [coding, hermes],
+      pendingTasks: [hermesDraft],
+      activePendingKey: hermesDraft.key,
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
+        lens: "all",
+        liveEnvironmentIds: new Set([environmentId]),
+        collapsedHomeKeys: new Set([JSON.stringify([environmentId, instanceId])]),
+      },
+    });
+    expect(collapsedHomeWithOpenDraft.hermesHomes?.[0]?.pendingTasks?.map((d) => d.key)).toEqual([
+      hermesDraft.key,
+    ]);
   });
   it("searches across conversation homes and lenses within the selected environment", () => {
     const instanceId = ProviderInstanceId.make("hermes-shared");
@@ -583,7 +796,6 @@ describe("buildThreadListV2Items", () => {
       now: NOW,
       conversation: {
         homes: [{ environmentId, instanceId, displayName: "Hermes", enabled: true }],
-        homeKey: "coding",
         lens: "needs-you",
         liveEnvironmentIds: new Set([environmentId]),
       },
@@ -1063,6 +1275,7 @@ describe("collapsed shelf dots", () => {
     };
     const layout = buildThreadListV2Items(input);
     expect(layout.items.map((item) => item.thread.id)).toEqual(["failed"]);
+    expect(layout.items[0]?.compactPinnedPreview).toBe(true);
     expect(layout.items[0]?.preserveFailedStatus).toBe(true);
     expect(layout.pinnedSummary).toEqual({ attention: 0, failed: 1, done: 0, working: 0 });
     expect(layout.pinnedHiddenCount).toBe(1);
@@ -1072,6 +1285,7 @@ describe("collapsed shelf dots", () => {
       selectedThreadKey: `${environmentId}:failed`,
     });
     expect(selected.items.map((item) => item.thread.id)).toEqual(["failed"]);
+    expect(selected.items[0]?.compactPinnedPreview).toBe(true);
     expect(selected.items[0]?.preserveFailedStatus).toBe(true);
 
     const selectedItems = buildThreadListV2ListItems({
@@ -1088,12 +1302,14 @@ describe("collapsed shelf dots", () => {
       item: { thread: { id: "failed" } },
     });
     expect(threadJumpTarget(selectedItems, "thread.jump.2")).toBeNull();
+
     const legacy = buildThreadListV2Items({
       ...input,
       pinnedStatusEnabled: false,
       selectedThreadKey: `${environmentId}:quiet`,
     });
     expect(legacy.items.map((item) => item.thread.id)).toEqual(["quiet"]);
+    expect(legacy.items[0]?.compactPinnedPreview).toBeUndefined();
     expect(legacy.items[0]?.preserveFailedStatus).toBeUndefined();
     expect(legacy.pinnedSummary).toBeNull();
     expect(legacy.pinnedHiddenCount).toBe(0);
@@ -2523,5 +2739,455 @@ describe("queued messages keep a settled thread active", () => {
       ["settled", "slim"],
     ]);
     expect(layout.settledCount).toBe(1);
+  });
+});
+
+describe("filterThreadListV2ActiveMoveOrder", () => {
+  it("groups disabled Hermes home threads separately from Idle threads", () => {
+    const hermesInstanceId = ProviderInstanceId.make("hermes-disabled");
+    const hermesOne = makeThread({
+      id: ThreadId.make("hermes-1"),
+      title: "Hermes 1",
+      providerInstanceId: hermesInstanceId,
+    });
+    const hermesTwo = makeThread({
+      id: ThreadId.make("hermes-2"),
+      title: "Hermes 2",
+      providerInstanceId: hermesInstanceId,
+    });
+    const idleOne = makeThread({
+      id: ThreadId.make("idle-1"),
+      title: "Idle 1",
+    });
+    const homes = [
+      {
+        environmentId,
+        instanceId: hermesInstanceId,
+        displayName: "Hermes",
+        enabled: false,
+      },
+    ];
+    expect(
+      filterThreadListV2ActiveMoveOrder({
+        ordered: [hermesOne, idleOne, hermesTwo],
+        thread: hermesOne,
+        homes,
+      }).map((row) => row.id),
+    ).toEqual(["hermes-1", "hermes-2"]);
+    expect(
+      filterThreadListV2ActiveMoveOrder({
+        ordered: [hermesOne, idleOne, hermesTwo],
+        thread: idleOne,
+        homes,
+      }).map((row) => row.id),
+    ).toEqual(["idle-1"]);
+  });
+
+  it("resolves Hermes homes per environment when only some environments report settings.providerInstances", () => {
+    const envA = EnvironmentId.make("environment-a");
+    const envB = EnvironmentId.make("environment-b");
+    const hermesA = ProviderInstanceId.make("hermes-a");
+    const hermesB = ProviderInstanceId.make("hermes-b");
+    const homes = resolveThreadListV2HermesHomes({
+      environmentIds: (function* () {
+        yield envA;
+        yield envB;
+      })(),
+      configs: new Map([
+        [
+          envB,
+          {
+            settings: {
+              providerInstances: {
+                [hermesB]: {
+                  driver: ProviderDriverKind.make("hermes"),
+                  conversationHome: true,
+                  displayName: "Hermes B",
+                  enabled: true,
+                },
+              },
+            },
+          },
+        ],
+      ]),
+      providersByEnvironmentId: new Map([
+        [
+          envA,
+          [
+            {
+              instanceId: hermesA,
+              driverKind: "hermes",
+              displayName: "Hermes A",
+              enabled: true,
+            },
+          ],
+        ],
+      ]),
+    });
+    expect(homes.map((home) => [home.environmentId, home.instanceId])).toEqual([
+      [envA, hermesA],
+      [envB, hermesB],
+    ]);
+    expect(
+      resolveThreadListV2HermesHomes({
+        environmentIds: [envB],
+        configs: new Map([
+          [
+            envB,
+            {
+              settings: { providerInstances: {} },
+              providers: [
+                {
+                  instanceId: hermesB,
+                  driverKind: "hermes",
+                  displayName: "Hermes B",
+                  enabled: true,
+                },
+              ],
+            },
+          ],
+        ]),
+        providersByEnvironmentId: new Map([
+          [
+            envB,
+            [
+              {
+                instanceId: hermesB,
+                driverKind: "hermes",
+                displayName: "Hermes B",
+                enabled: true,
+              },
+            ],
+          ],
+        ]),
+      }),
+    ).toEqual([]);
+  });
+
+  it("preserves compactPinnedPreview and preserveFailedStatus for the collapsed pinned preview under a non-all activity lens", () => {
+    const approvalPinned = makeThread({
+      id: ThreadId.make("thread-approval-pinned"),
+      title: "Approval pinned",
+      pinnedAt: "2026-04-01T10:00:00.000Z",
+      hasPendingApprovals: true,
+    });
+    const attentionLayout = buildThreadListV2Items({
+      threads: [approvalPinned],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      pinnedShelfExpanded: false,
+      pinnedStatusEnabled: true,
+      conversation: {
+        lens: "needs-you",
+        homes: [],
+        collapsedHomeKeys: new Set(),
+        liveEnvironmentIds: new Set([approvalPinned.environmentId]),
+      },
+    });
+    expect(attentionLayout.items).toHaveLength(1);
+    expect(attentionLayout.items[0]?.compactPinnedPreview).toBe(true);
+
+    const failedPinned = makeThread({
+      id: ThreadId.make("thread-failed-pinned"),
+      title: "Failed pinned",
+      pinnedAt: "2026-04-01T10:00:00.000Z",
+      runtime: {
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        status: "failed",
+        activeRunId: null,
+        updatedAt: NOW,
+        lastError: null,
+      },
+    });
+    const failedLayout = buildThreadListV2Items({
+      threads: [failedPinned],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      pinnedShelfExpanded: false,
+      pinnedStatusEnabled: true,
+      selectedThreadKey: `${failedPinned.environmentId}:${failedPinned.id}`,
+      conversation: {
+        lens: "needs-you",
+        homes: [],
+        collapsedHomeKeys: new Set(),
+        liveEnvironmentIds: new Set([failedPinned.environmentId]),
+      },
+    });
+    expect(failedLayout.items).toHaveLength(1);
+    expect(failedLayout.items[0]?.compactPinnedPreview).toBe(true);
+    expect(failedLayout.items[0]?.preserveFailedStatus).toBe(true);
+  });
+
+  it("renders settled activity-filter results as cards while preserving settled and snoozed state", () => {
+    const settledUnread = makeThread({
+      id: ThreadId.make("thread-settled-unread"),
+      title: "Settled unread",
+      settledOverride: "settled",
+      settledAt: "2026-04-01T10:00:00.000Z",
+      lastVisitedAt: "2026-04-01T09:00:00.000Z",
+      latestRun: {
+        runId: RunId.make("run-settled-unread"),
+        status: "completed",
+        requestedAt: "2026-04-01T09:50:00.000Z",
+        startedAt: "2026-04-01T09:50:00.000Z",
+        completedAt: "2026-04-01T09:55:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    const completedLayout = buildThreadListV2Items({
+      threads: [settledUnread],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      conversation: {
+        lens: "completed",
+        homes: [],
+        collapsedHomeKeys: new Set(),
+        liveEnvironmentIds: new Set([settledUnread.environmentId]),
+      },
+    });
+    expect(completedLayout.items).toHaveLength(1);
+    expect(completedLayout.items[0]).toMatchObject({
+      variant: "card",
+      settled: true,
+      snoozed: false,
+    });
+    expect(
+      resolveThreadListV2SwipeActions({
+        variant: "card",
+        settled: true,
+        settlementSupported: true,
+        snoozeSupported: true,
+        snoozable: false,
+      }),
+    ).toEqual({ primary: "unsettle", secondary: null });
+  });
+
+  it("retains open queued creations in collapsed Hermes homes and appends retained pending rows with outsideFilter under a non-all lens", () => {
+    const runningThread = makeThread({
+      id: ThreadId.make("thread-running"),
+      title: "Running thread",
+      runtime: {
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        status: "running",
+        activeRunId: RunId.make("run-running"),
+        updatedAt: NOW,
+        lastError: null,
+      },
+    });
+    const hermesCreation = {
+      projectId: runningThread.projectId,
+      workspaceMode: "local" as const,
+      branch: null,
+      worktreePath: null,
+    };
+    const hermesQueued: PendingNewTask = {
+      kind: "pending",
+      key: "pending-task:hermes-queued",
+      environmentId: runningThread.environmentId,
+      projectId: runningThread.projectId,
+      projectTitle: undefined,
+      projectCwd: undefined,
+      title: "Queued Hermes chat",
+      branch: null,
+      createdAt: NOW,
+      creation: hermesCreation,
+      message: {
+        environmentId: runningThread.environmentId,
+        threadId: ThreadId.make("thread-hermes-queued"),
+        messageId: "msg-hermes-queued" as never,
+        commandId: "cmd-hermes-queued" as never,
+        text: "Queued Hermes chat",
+        attachments: [],
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("hermes-1"),
+          model: "hermes",
+        },
+        creation: hermesCreation,
+        createdAt: NOW,
+      },
+    };
+    const codingDraft: PendingNewTask = {
+      kind: "draft",
+      key: "draft-task:new-task:coding-draft",
+      environmentId: runningThread.environmentId,
+      projectId: runningThread.projectId,
+      projectTitle: undefined,
+      projectCwd: undefined,
+      title: "New conversation",
+      createdAt: NOW,
+      draftKey: "new-task:coding-draft",
+      draft: {
+        text: "",
+        attachments: [],
+        project: {
+          environmentId: runningThread.environmentId,
+          projectId: runningThread.projectId,
+          createdAt: NOW,
+        },
+      },
+    };
+    const home = {
+      environmentId: runningThread.environmentId,
+      instanceId: ProviderInstanceId.make("hermes-1"),
+      displayName: "Hermes",
+      enabled: true,
+    };
+    const homeKey = JSON.stringify([home.environmentId, home.instanceId]);
+    const allLensLayout = buildThreadListV2Items({
+      threads: [runningThread],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      selectedThreadKey: `${runningThread.environmentId}:thread-hermes-queued`,
+      conversation: {
+        lens: "all",
+        homes: [home],
+        collapsedHomeKeys: new Set([homeKey]),
+        liveEnvironmentIds: new Set([runningThread.environmentId]),
+      },
+    });
+    const collapsedHermesItems = buildThreadListV2ListItems({
+      items: allLensLayout.items,
+      pendingTasks: [hermesQueued],
+      hermesHomes: allLensLayout.hermesHomes,
+      selectedThreadKey: `${runningThread.environmentId}:thread-hermes-queued`,
+      lens: "all",
+      workingCount: allLensLayout.workingCount,
+      snoozedCount: allLensLayout.snoozedCount,
+      settledCount: allLensLayout.settledCount,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: true,
+      settledShelfExpanded: true,
+      snoozeLabelNow: NOW,
+    });
+    expect(collapsedHermesItems.map((entry) => entry.key)).toContain(`v2-${hermesQueued.key}`);
+
+    const runningLensLayout = buildThreadListV2Items({
+      threads: [runningThread],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      selectedThreadKey: `${runningThread.environmentId}:thread-hermes-queued`,
+      conversation: {
+        lens: "running",
+        homes: [home],
+        collapsedHomeKeys: new Set([homeKey]),
+        liveEnvironmentIds: new Set([runningThread.environmentId]),
+      },
+    });
+    const filteredItems = buildThreadListV2ListItems({
+      items: runningLensLayout.items,
+      pendingTasks: [hermesQueued, codingDraft],
+      hermesHomes: runningLensLayout.hermesHomes,
+      activePendingKey: codingDraft.key,
+      selectedThreadKey: `${runningThread.environmentId}:thread-hermes-queued`,
+      lens: "running",
+      workingCount: runningLensLayout.workingCount,
+      snoozedCount: runningLensLayout.snoozedCount,
+      settledCount: runningLensLayout.settledCount,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: true,
+      settledShelfExpanded: true,
+      snoozeLabelNow: NOW,
+    });
+
+    expect(
+      filteredItems.map((entry) =>
+        entry.type === "v2-pending"
+          ? {
+              type: entry.type,
+              key: entry.key,
+              showPendingDivider: entry.showPendingDivider,
+              outsideFilter: entry.outsideFilter,
+            }
+          : { type: entry.type, key: entry.key },
+      ),
+    ).toEqual([
+      {
+        type: "v2-thread",
+        key: `v2-thread:${runningThread.environmentId}:${runningThread.id}`,
+      },
+      {
+        type: "v2-pending",
+        key: `v2-${hermesQueued.key}`,
+        showPendingDivider: false,
+        outsideFilter: true,
+      },
+      {
+        type: "v2-pending",
+        key: `v2-${codingDraft.key}`,
+        showPendingDivider: false,
+        outsideFilter: undefined,
+      },
+    ]);
+  });
+
+  it("treats a quote-only searchQuery as empty so an active lens and retained open draft stay in filtered mode", () => {
+    const runningThread = makeThread({
+      id: ThreadId.make("thread-running-quote"),
+      title: "Running thread",
+      environmentId: EnvironmentId.make("env-1"),
+      updatedAt: "2026-04-06T12:00:00.000Z",
+    });
+    const openDraft: PendingNewTask = {
+      kind: "draft",
+      key: "draft-task:new-task:open-quote",
+      environmentId: runningThread.environmentId,
+      projectId: runningThread.projectId,
+      projectTitle: undefined,
+      projectCwd: undefined,
+      title: "Open draft while quote typed",
+      createdAt: NOW,
+      draftKey: "new-task:open-quote",
+      draft: {
+        text: "",
+        attachments: [],
+        project: {
+          environmentId: runningThread.environmentId,
+          projectId: runningThread.projectId,
+          createdAt: NOW,
+        },
+      },
+    };
+    const layout = buildThreadListV2Items({
+      threads: [],
+      environmentId: null,
+      searchQuery: '"',
+      now: NOW,
+      activePendingKey: openDraft.key,
+      pendingTasks: [openDraft],
+      conversation: {
+        lens: "running",
+        homes: [],
+        collapsedHomeKeys: new Set(),
+        liveEnvironmentIds: new Set([runningThread.environmentId]),
+      },
+    });
+    expect(layout.conversationCounts?.running).toBe(0);
+    const items = buildThreadListV2ListItems({
+      items: layout.items,
+      pendingTasks: [openDraft],
+      activePendingKey: openDraft.key,
+      lens: "running",
+      workingCount: layout.workingCount,
+      snoozedCount: layout.snoozedCount,
+      settledCount: layout.settledCount,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: true,
+      settledShelfExpanded: true,
+      snoozeLabelNow: NOW,
+    });
+    expect(items).toEqual([
+      expect.objectContaining({
+        type: "v2-pending",
+        key: `v2-${openDraft.key}`,
+        outsideFilter: true,
+      }),
+    ]);
   });
 });

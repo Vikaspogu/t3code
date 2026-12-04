@@ -17,6 +17,7 @@ import {
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
+import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
 import { useAtomValue } from "@effect/atom-react";
 import {
   use,
@@ -66,6 +67,7 @@ import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatche
 import { useThreadListV2, useThreadListV2SnoozePresets } from "../threads/useThreadListV2";
 import {
   ThreadConversationFilters,
+  ThreadListV2HermesHomeHeader,
   useThreadConversationFilters,
 } from "../threads/ThreadConversationFilters";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
@@ -346,7 +348,8 @@ export function HomeScreen(props: HomeScreenProps) {
       ),
     [projects, selectedEnvironmentId, projectGroupingMode, m],
   );
-  const hasSearchQuery = props.searchQuery.trim().length > 0;
+  const foldedSearchQuery = foldSearchQuery(props.searchQuery);
+  const hasSearchQuery = foldedSearchQuery.length > 0;
   const projectByKey = (() => {
     const map = new Map<string, EnvironmentProject>();
     for (const project of props.projects) {
@@ -391,7 +394,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
   );
-  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${props.searchQuery.trim()}`;
+  const settledResetKey = `${props.selectedEnvironmentId ?? "all"}:${v2ProjectScopeKey ?? "all"}:${foldedSearchQuery}`;
   const [lastSettledResetKey, setLastSettledResetKey] = useState(settledResetKey);
   if (lastSettledResetKey !== settledResetKey) {
     setLastSettledResetKey(settledResetKey);
@@ -466,6 +469,7 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
+    activePendingKey: activeNewTask?.pendingKey ?? null,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -513,6 +517,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
           showPendingDivider={item.showPendingDivider}
+          outsideFilter={item.outsideFilter}
           showTrailingDivider={item.showTrailingDivider}
           onSelectPendingTask={props.onSelectPendingTask}
           onDeletePendingTask={props.onDeletePendingTask}
@@ -534,6 +539,17 @@ export function HomeScreen(props: HomeScreenProps) {
           dot={item.dot}
           summary={item.summary}
           hiddenCount={item.hiddenCount}
+        />
+      );
+    }
+    if (item.type === "v2-hermes-home") {
+      return (
+        <ThreadListV2HermesHomeHeader
+          item={item}
+          pane={sidebarSurface ? "sidebar" : "screen"}
+          environments={props.environments}
+          liveEnvironmentIds={conversation?.filter.liveEnvironmentIds}
+          onToggle={(homeKey) => conversation?.toggleHomeCollapsed(homeKey)}
         />
       );
     }
@@ -593,7 +609,10 @@ export function HomeScreen(props: HomeScreenProps) {
         variant={item.item.variant}
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
+        settled={item.item.settled}
         pinned={item.item.pinned}
+        compactPinnedPreview={item.item.compactPinnedPreview}
+        outsideFilter={item.item.outsideFilter}
         preserveFailedStatus={item.item.preserveFailedStatus}
         wokeAt={item.item.wokeAt}
         snoozePresetMinute={item.snoozePresetMinute}
@@ -677,9 +696,30 @@ export function HomeScreen(props: HomeScreenProps) {
   };
 
   const hasAnyThreads =
-    props.threads.some((thread) => thread.archivedAt === null) ||
-    props.pendingTasks.length > 0 ||
-    threadListV2Layout.settledCount > 0;
+    props.threads.some(
+      (thread) =>
+        thread.archivedAt === null &&
+        (props.selectedEnvironmentId === null ||
+          thread.environmentId === props.selectedEnvironmentId),
+    ) ||
+    props.pendingTasks.some(
+      (task) =>
+        props.selectedEnvironmentId === null || task.environmentId === props.selectedEnvironmentId,
+    ) ||
+    threadListV2Layout.settledCount > 0 ||
+    (conversation?.homes.length ?? 0) > 0;
+  const showConversationFilters =
+    conversation !== null &&
+    threadListV2Layout.conversationCounts !== undefined &&
+    (hasAnyThreads || conversation.filter.lens !== "all");
+  const conversationFilterBar = showConversationFilters ? (
+    <ThreadConversationFilters
+      controller={conversation}
+      counts={threadListV2Layout.conversationCounts!}
+      environments={props.environments}
+      pane={sidebarSurface ? "sidebar" : "screen"}
+    />
+  ) : null;
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible && hasAnyThreads && threadListV2Items.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
@@ -692,11 +732,18 @@ export function HomeScreen(props: HomeScreenProps) {
       : (props.savedConnectionsById[props.selectedEnvironmentId]?.environmentLabel ??
         "this environment");
   const emptyState = deriveHomeEmptyState(props.catalogState, props.projects.length, m);
+  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
 
-  if (!hasAnyThreads) {
+  if (!hasAnyThreads && (!conversation || conversation.filter.lens === "all")) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
+          {conversationFilterBar ? (
+            <>
+              {listHeader}
+              {conversationFilterBar}
+            </>
+          ) : null}
           <View
             className={cn(
               "flex-1 items-center justify-center px-8",
@@ -741,18 +788,23 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const activeFilterEmptyTitle =
+    !hasSearchQuery && conversation && conversation.filter.lens !== "all"
+      ? conversation.filter.lens === "needs-you"
+        ? gt("Nothing needs input")
+        : conversation.filter.lens === "completed"
+          ? gt("No completed results")
+          : gt("Nothing is running")
+      : null;
+  const showActiveFilterEmptyAboveRetainedRows =
+    activeFilterEmptyTitle !== null &&
+    threadListV2Items.length > 0 &&
+    threadListV2Layout.conversationCounts?.[conversation!.filter.lens] === 0;
 
   const v2ListHeader = (
     <>
       {listHeader}
-      {conversation && threadListV2Layout.conversationCounts ? (
-        <ThreadConversationFilters
-          controller={conversation}
-          counts={threadListV2Layout.conversationCounts}
-          environments={props.environments}
-        />
-      ) : null}
+      {conversationFilterBar}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -773,6 +825,14 @@ export function HomeScreen(props: HomeScreenProps) {
           onEnvironmentChange={props.onEnvironmentChange}
           onProjectChange={props.onProjectChange}
         />
+      ) : null}
+      {showActiveFilterEmptyAboveRetainedRows ? (
+        <View className={cn("pt-2 pb-1", sidebarSurface ? "px-3" : "px-5")}>
+          <EmptyState
+            title={activeFilterEmptyTitle}
+            variant={Platform.OS === "android" ? "plain" : undefined}
+          />
+        </View>
       ) : null}
     </>
   );
@@ -798,6 +858,11 @@ export function HomeScreen(props: HomeScreenProps) {
         detail={gt('No threads matching "{query}".', { query: props.searchQuery })}
         variant={Platform.OS === "android" ? "plain" : undefined}
       />
+    ) : activeFilterEmptyTitle !== null ? (
+      <EmptyState
+        title={activeFilterEmptyTitle}
+        variant={Platform.OS === "android" ? "plain" : undefined}
+      />
     ) : v2ScopedProjectGroup !== null ? (
       <EmptyState
         title={gt("No threads in {name}", { name: v2ScopedProjectGroup.title })}
@@ -821,6 +886,7 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
+        {v2ListHeader}
         <View
           className="flex-1 items-center justify-center px-4"
           style={{ paddingBottom: insets.bottom }}
