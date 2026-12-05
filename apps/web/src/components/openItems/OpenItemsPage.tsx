@@ -4,6 +4,7 @@ import {
   groupOpenItems,
   openItemDueAtFromLocalDate,
   openItemDueState,
+  openItemLinkHost,
   openItemsWeek,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -468,6 +469,7 @@ export function OpenItemRow({
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const sourceName = item.source ? OPEN_ITEM_SOURCE_NAMES[item.source.kind] : null;
   const externalUrl = item.source?.url ?? null;
+  const linkHost = openItemLinkHost(item);
   const externalExcerpt = item.source?.excerpt ?? null;
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const isDone = item.status === "done";
@@ -498,6 +500,7 @@ export function OpenItemRow({
           <Badge size="sm" variant="outline" className="shrink-0">
             {sourceName ?? gt("T3 agent")}
           </Badge>
+          {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
           {item.direction === "maybe" && !isDone ? (
             <Badge size="sm" variant="warning" className="shrink-0">
               {gt("Needs review")}

@@ -57,11 +57,10 @@ export function mergeOpenItemsResults<E>(
 
 export interface OpenItemsSourceTask {
   readonly environmentId: EnvironmentId;
-  readonly kind: OpenItemsSourceKind;
   readonly task: ScheduledTask;
 }
 
-/** Scheduled tasks that report Open items; they own each source's cadence and health. */
+/** Scheduled tasks that report Open items; each owns its cadence and health. */
 export function openItemsSourceTasks(
   results: ReadonlyArray<
     readonly [
@@ -72,7 +71,7 @@ export function openItemsSourceTasks(
 ): ReadonlyArray<OpenItemsSourceTask> {
   return results.flatMap(([environmentId, result]) =>
     (AsyncResult.getOrElse(result, () => null)?.tasks ?? []).flatMap((task) =>
-      task.openItemsSource == null ? [] : [{ environmentId, kind: task.openItemsSource, task }],
+      task.openItemsEnabled === true ? [{ environmentId, task }] : [],
     ),
   );
 }

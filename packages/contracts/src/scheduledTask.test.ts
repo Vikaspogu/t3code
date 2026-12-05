@@ -43,31 +43,23 @@ describe("ScheduledTaskSchedule", () => {
 });
 
 describe("scheduledTaskPrompt", () => {
-  it("adds the grounded Slack report contract only to source tasks", () => {
+  it("adds the grounded, read-only report contract only to Open items tasks", () => {
     const task = {
-      id: ScheduledTaskId.make("scheduled-task:slack"),
-      prompt: "Check my Slack follow-ups.",
-      openItemsSource: "slack" as const,
+      id: ScheduledTaskId.make("scheduled-task:open-items"),
+      prompt: "Check my follow-ups.",
+      openItemsEnabled: true,
     };
     const prompt = scheduledTaskPrompt(task);
     expect(prompt).toContain(task.prompt);
     expect(prompt).toContain("t3_open_items_report");
-    expect(prompt).toContain('scheduledTaskId "scheduled-task:slack"');
+    expect(prompt).toContain('scheduledTaskId "scheduled-task:open-items"');
     expect(prompt).toContain("never invent records");
-    expect(scheduledTaskPrompt({ ...task, openItemsSource: null })).toBe(task.prompt);
-  });
-  it.each([
-    { source: "outlook", tool: "outlook-cli", id: "internet message ID" },
-    { source: "jira", tool: "jira-cli", id: "issue key" },
-  ] as const)("adds the read-only $source report contract", ({ source, tool, id }) => {
-    const prompt = scheduledTaskPrompt({
-      id: ScheduledTaskId.make(`scheduled-task:${source}`),
-      prompt: "Check my follow-ups.",
-      openItemsSource: source,
-    });
-    expect(prompt).toContain(tool);
-    expect(prompt).toContain(id);
     expect(prompt).toContain("Never send, reply, comment, edit");
+    for (const id of ["for slack", "for jira", "for outlook", "focusedCommentId"]) {
+      expect(prompt).toContain(id);
+    }
+    expect(scheduledTaskPrompt({ ...task, openItemsEnabled: false })).toBe(task.prompt);
+    expect(scheduledTaskPrompt({ id: task.id, prompt: task.prompt })).toBe(task.prompt);
   });
 });
 

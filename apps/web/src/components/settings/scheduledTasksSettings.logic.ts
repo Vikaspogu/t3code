@@ -113,16 +113,13 @@ export function validateScheduledTasksSearch(raw: Record<string, unknown>) {
 
 export type ScheduleMode = "fixed" | "once" | "interval" | "webhook";
 export type WorkspaceMode = "root" | "worktree" | "existing_worktree";
-export type OpenItemsSourceDraft = ScheduledTask["openItemsSource"];
 
 export interface DraftState {
   readonly editingId: string | null;
   readonly title: string;
   readonly prompt: string;
   readonly enabled: boolean;
-  readonly openItemsSource: OpenItemsSourceDraft;
-  /** Jira base origin as typed. Ignored for other sources. */
-  readonly openItemsSourceHost: string;
+  readonly openItemsEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
   readonly timeOfDay: string;
@@ -170,41 +167,12 @@ export function toDateTimeLocalValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-/** The Jira origin to save, or null when the source has no host or the typed one is invalid. */
-export function openItemsSourceHostFromDraft(draft: DraftState): string | null {
-  if (draft.openItemsSource !== "jira") return null;
-  try {
-    // Mirrors the server: an exact HTTPS origin with no credentials, path, query, or hash.
-    const url = new URL(draft.openItemsSourceHost.trim());
-    return url.protocol === "https:" &&
-      url.username === "" &&
-      url.password === "" &&
-      url.pathname === "/" &&
-      url.search === "" &&
-      url.hash === ""
-      ? url.origin
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 export function scheduleDraftErrors(draft: DraftState, resolve: MessageResolver = m) {
-  if (draft.openItemsSource != null && !["fixed", "interval"].includes(draft.scheduleMode)) {
+  if (draft.openItemsEnabled && !["fixed", "interval"].includes(draft.scheduleMode)) {
     return [
       {
         title: resolve(msg("Invalid Open items schedule")),
-        description: resolve(msg("Open items sources must run on an interval or at a fixed time.")),
-      },
-    ];
-  }
-  if (draft.openItemsSource === "jira" && openItemsSourceHostFromDraft(draft) === null) {
-    return [
-      {
-        title: resolve(msg("Invalid Jira URL")),
-        description: resolve(
-          msg("Enter the HTTPS base address of your Jira site, such as https://jira.example.com."),
-        ),
+        description: resolve(msg("Open items tasks must run on an interval or at a fixed time.")),
       },
     ];
   }
@@ -361,8 +329,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     title: task.title,
     prompt: task.prompt,
     enabled: task.enabled,
-    openItemsSource: task.openItemsSource,
-    openItemsSourceHost: task.openItemsSourceHost ?? "",
+    openItemsEnabled: task.openItemsEnabled === true,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",

@@ -234,8 +234,7 @@ interface ScheduledTaskRow {
   readonly project_id: string;
   readonly thread_id: string | null;
   readonly thread_mode: string;
-  readonly open_items_source: string | null;
-  readonly open_items_source_host: string | null;
+  readonly open_items_enabled: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -427,10 +426,7 @@ const decodeRow = Effect.fnUntraced(
       projectId: row.project_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
-      ...(row.open_items_source === null ? {} : { openItemsSource: row.open_items_source }),
-      ...(row.open_items_source_host === null
-        ? {}
-        : { openItemsSourceHost: row.open_items_source_host }),
+      ...(row.open_items_enabled === 1 ? { openItemsEnabled: true } : {}),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -569,8 +565,7 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
-        open_items_source,
-        open_items_source_host,
+        open_items_enabled,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -613,8 +608,7 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
-        open_items_source,
-        open_items_source_host,
+        open_items_enabled,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -662,6 +656,46 @@ export const layer = Layer.effect(
       Effect.mapError((cause) => taskError("Could not generate webhook token.", { cause })),
     );
 
+    // Rows from before migration 124, or whose thread was moved into a project, are moved
+    // back to No project before a run so Open items never runs in a project checkout.
+    const alignOpenItemsTask = Effect.fn("ScheduledTaskService.alignOpenItemsTask")(function* (
+      task: ScheduledTask | null,
+    ) {
+      if (task === null || task.openItemsEnabled !== true) return task;
+      const { projectId } = yield* managedFolders.ensureScratchProject.pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not prepare No project for Open items.", { taskId: task.id, cause }),
+        ),
+      );
+      const shell =
+        task.threadId === null || task.projectId !== projectId
+          ? null
+          : yield* threadManagement
+              .getThreadShell(ThreadId.make(task.threadId))
+              .pipe(Effect.orElseSucceed(() => null));
+      if (
+        task.projectId === projectId &&
+        task.workspaceStrategy.type === "root" &&
+        (shell === null || shell.projectId === projectId)
+      ) {
+        // Reread so a pause or postpone during the lookups above still stops this run.
+        return yield* findTask(task.id);
+      }
+      yield* sql`
+        UPDATE scheduled_tasks
+        SET project_id = ${projectId},
+          workspace_strategy_json = '{"type":"root"}',
+          thread_id = NULL
+        WHERE task_id = ${task.id} AND created_at = ${task.createdAt} AND open_items_enabled = 1
+      `.pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not move Open items to No project.", { taskId: task.id, cause }),
+        ),
+      );
+      // Reread so a concurrent edit (for example turning Open items off) wins over this snapshot.
+      return yield* findTask(task.id);
+    });
+
     const loadTask = Effect.fn("ScheduledTaskService.loadTask")(function* (id: ScheduledTaskId) {
       const task = yield* findTask(id);
       if (task === null) {
@@ -695,8 +729,7 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
-          open_items_source,
-        open_items_source_host,
+          open_items_enabled,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -722,8 +755,7 @@ export const layer = Layer.effect(
           ${task.projectId},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
-          ${task.openItemsSource ?? null},
-          ${task.openItemsSourceHost ?? null},
+          ${task.openItemsEnabled === true ? 1 : 0},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -752,12 +784,13 @@ export const layer = Layer.effect(
           -- without a thread keeps any thread but the one it unbinds.
           thread_id = CASE
             WHEN excluded.thread_mode = 'new_thread' THEN NULL
+            -- Turning Open items on drops even a thread bound during this save.
+            WHEN excluded.open_items_enabled = 1 AND scheduled_tasks.open_items_enabled = 0 THEN NULL
             WHEN excluded.project_id != scheduled_tasks.project_id THEN excluded.thread_id
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
-          open_items_source = excluded.open_items_source,
-          open_items_source_host = excluded.open_items_source_host,
+          open_items_enabled = excluded.open_items_enabled,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -930,6 +963,7 @@ export const layer = Layer.effect(
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
+            AND open_items_enabled = ${task.openItemsEnabled === true ? 1 : 0}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
         `;
         const shell = yield* threadManagement.getThreadShell(threadId);
@@ -1019,7 +1053,34 @@ export const layer = Layer.effect(
       const startedAtIso = iso(startedAt);
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
-        const active = yield* findTask(task.id);
+        const found = yield* findTask(task.id);
+        const notDue = (current: ScheduledTask) => {
+          const nextRunAt =
+            current.nextRunAt === null ? Option.none() : DateTime.make(current.nextRunAt);
+          return (
+            trigger === "scheduled" &&
+            (!current.enabled ||
+              Option.isNone(nextRunAt) ||
+              DateTime.toEpochMillis(nextRunAt.value) > DateTime.toEpochMillis(startedAt))
+          );
+        };
+        // Checked before aligning so a paused or postponed task never records an alignment failure.
+        if (found !== null && notDue(found)) {
+          return { task: found, threadId: null, dispatchFailed: false };
+        }
+        // A scheduled run that cannot reach No project records the failure and waits for its next
+        // occurrence instead of retrying on every poll.
+        const aligned = yield* alignOpenItemsTask(found).pipe(
+          Effect.catch((error) =>
+            trigger === "scheduled" && found !== null
+              ? rescheduleMissedRun(found, startedAt, "No project unavailable", error.message).pipe(
+                  Effect.as("skipped" as const),
+                )
+              : Effect.fail(error),
+          ),
+        );
+        if (aligned === "skipped") return { task, threadId: null, dispatchFailed: false };
+        const active = aligned;
         if (active === null) {
           if (webhook !== undefined) {
             return yield* new WebhookDeliverySkipped({
@@ -1042,14 +1103,7 @@ export const layer = Layer.effect(
             threadId: null,
             dispatchFailed: false,
           };
-        const parsedNextRunAt =
-          active.nextRunAt === null ? Option.none() : DateTime.make(active.nextRunAt);
-        if (
-          trigger === "scheduled" &&
-          (!active.enabled ||
-            Option.isNone(parsedNextRunAt) ||
-            DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt))
-        ) {
+        if (notDue(active)) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the
@@ -1144,7 +1198,10 @@ export const layer = Layer.effect(
                     : threadManagement.getThreadShell(threadId).pipe(
                         Effect.orElseSucceed(() => null),
                         Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
+                          // Open items runs stay in the scratch project, never following a moved thread.
+                          shell === null ||
+                          shell.projectId === projectId ||
+                          active.openItemsEnabled === true
                             ? Effect.fail(error)
                             : sendBound(threadId, shell.projectId, retries - 1),
                         ),
@@ -1167,7 +1224,7 @@ export const layer = Layer.effect(
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
                       workspaceStrategy,
-                      ...(active.openItemsSource != null
+                      ...(active.openItemsEnabled === true
                         ? {}
                         : {
                             initialMessage: {
@@ -1183,7 +1240,7 @@ export const layer = Layer.effect(
                   ),
                   Effect.map((launched) => launched.threadId),
                   Effect.flatMap((threadId) =>
-                    active.openItemsSource != null
+                    active.openItemsEnabled === true
                       ? bindThread(active, threadId).pipe(
                           Effect.andThen(sendBound(threadId, active.projectId, 2)),
                           Effect.as(threadId),
@@ -1198,7 +1255,7 @@ export const layer = Layer.effect(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
                 // A source run may only write with approval, even in a thread the user bound.
-                (active.openItemsSource == null
+                (active.openItemsEnabled !== true
                   ? Effect.void
                   : threadManagement
                       .getThreadShell(ThreadId.make(active.threadId))
@@ -1207,7 +1264,7 @@ export const layer = Layer.effect(
                           shell === null || shell.runtimeMode === "approval-required"
                             ? Effect.void
                             : taskError(
-                                "An Open items source can only run in a thread that requires approval.",
+                                "An Open items task can only run in a thread that requires approval.",
                                 { taskId: active.id },
                               ),
                         ),
@@ -1360,9 +1417,10 @@ export const layer = Layer.effect(
                     WHEN last_run_status IS ${task.lastRunStatus} AND last_run_error IS ${task.lastRunError}
                     THEN ${runError} ELSE last_run_error END`
             }
-        WHERE task_id = ${task.id}
+        WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
           AND next_run_at IS ${task.nextRunAt}
           AND last_run_at IS ${task.lastRunAt}
+          AND open_items_enabled = ${task.openItemsEnabled === true ? 1 : 0}
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
@@ -1527,17 +1585,21 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (requested) {
       // A webhook task the policy blocks can still be edited while it is off.
-      if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
+      if (
+        requested.enabled &&
+        requested.schedule.type === "webhook" &&
+        webhookPolicyBlock !== undefined
+      ) {
         return yield* taskError(
           webhookPolicyBlock,
-          input.id === undefined ? {} : { taskId: input.id },
+          requested.id === undefined ? {} : { taskId: requested.id },
         );
       }
       const now = yield* localNow;
       const uuid =
-        input.commandId === undefined
+        requested.commandId === undefined
           ? yield* random
               .uuidV4()
               .pipe(
@@ -1547,65 +1609,47 @@ export const layer = Layer.effect(
               )
           : null;
       const id =
-        input.id ??
-        (input.commandId
-          ? scheduledTaskIdForCommand(input.commandId)
+        requested.id ??
+        (requested.commandId
+          ? scheduledTaskIdForCommand(requested.commandId)
           : ScheduledTaskId.make(`scheduled-task:${uuid}`));
       // Look up by the *resolved* id so idempotent creates (commandId replays)
       // keep their run history, and so real load failures propagate instead
       // of silently resetting an existing row.
       const existingTask = yield* findTask(id);
+      const openItemsEnabled =
+        requested.openItemsEnabled ?? existingTask?.openItemsEnabled === true;
+      // Open items tasks always run in No project: one reused thread, fresh context each run.
+      const input: ScheduledTaskUpsertInput = openItemsEnabled
+        ? {
+            ...requested,
+            projectId: (yield* managedFolders.ensureScratchProject.pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not prepare No project for Open items.", { taskId: id, cause }),
+              ),
+            )).projectId,
+            threadMode: "fresh_session",
+            workspaceStrategy: { type: "root" },
+            // Keeps only the root-workspace thread an Open items run created. A caller's thread,
+            // a worktree thread, or a pre-toggle thread may lack approval-required runtime.
+            ...(requested.unbindThread === true ||
+            existingTask?.openItemsEnabled !== true ||
+            existingTask.workspaceStrategy.type !== "root"
+              ? { threadId: null, unbindThread: true }
+              : { threadId: existingTask.threadId }),
+          }
+        : requested;
       const threadMode = resolveThreadMode(input, existingTask);
-      const openItemsSource =
-        input.openItemsSource === undefined
-          ? (existingTask?.openItemsSource ?? null)
-          : input.openItemsSource;
-      const requestedSourceHost =
-        input.openItemsSourceHost === undefined
-          ? (existingTask?.openItemsSourceHost ?? null)
-          : input.openItemsSourceHost;
-      let openItemsSourceHost: string | null = null;
-      if (openItemsSource === "jira" || openItemsSource === "outlook") {
-        const url = URL.parse(
-          requestedSourceHost ??
-            (openItemsSource === "outlook" ? "https://outlook.office.com" : ""),
-        );
-        if (
-          url === null ||
-          url.protocol !== "https:" ||
-          url.username !== "" ||
-          url.password !== "" ||
-          url.pathname !== "/" ||
-          url.search !== "" ||
-          url.hash !== "" ||
-          (openItemsSource === "outlook" &&
-            !["outlook.office.com", "outlook.office365.com"].includes(url.hostname))
-        ) {
-          return yield* taskError(
-            openItemsSource === "jira"
-              ? "Jira sources need an HTTPS base origin, such as https://jira.example.com."
-              : "Outlook sources must use outlook.office.com or outlook.office365.com over HTTPS.",
-            { taskId: id },
-          );
-        }
-        openItemsSourceHost = url.origin;
-      }
-      if (openItemsSource !== null && threadMode === "new_thread") {
-        return yield* taskError("An Open items source must continue one thread.", { taskId: id });
-      }
       if (
-        openItemsSource !== null &&
+        openItemsEnabled &&
         (input.schedule.type === "once" || input.schedule.type === "webhook")
       ) {
-        return yield* taskError(
-          "An Open items source requires an interval or fixed-time schedule.",
-          {
-            taskId: id,
-          },
-        );
+        return yield* taskError("An Open items task requires an interval or fixed-time schedule.", {
+          taskId: id,
+        });
       }
-      // Source runs may read automatically, but every write still needs user approval.
-      const runtimeMode = openItemsSource === null ? input.runtimeMode : "approval-required";
+      // Open items runs may read automatically, but every write still needs user approval.
+      const runtimeMode = openItemsEnabled ? "approval-required" : input.runtimeMode;
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.
@@ -1716,8 +1760,7 @@ export const layer = Layer.effect(
         projectId: input.projectId,
         threadId,
         threadMode,
-        ...(openItemsSource === null ? {} : { openItemsSource }),
-        ...(openItemsSourceHost === null ? {} : { openItemsSourceHost }),
+        ...(openItemsEnabled ? { openItemsEnabled } : {}),
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: runtimeMode,

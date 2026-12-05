@@ -4321,8 +4321,13 @@ describe("OrchestratorMcpService provider resolution", () => {
           id: ScheduledTaskId.make("scheduled-task:elsewhere"),
           projectId: ProjectId.make("project:elsewhere"),
         });
+        const openItems = task({
+          id: ScheduledTaskId.make("scheduled-task:open-items"),
+          projectId: ProjectId.make("project:scratch"),
+          openItemsEnabled: true,
+        });
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-          Effect.provide(service([first, second, elsewhere], null, upserted)),
+          Effect.provide(service([first, second, elsewhere, openItems], null, upserted)),
         );
         const ids = (input: OrchestratorMcpListScheduledTasksInput) =>
           mcp
@@ -4330,6 +4335,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             .pipe(Effect.map(({ tasks }) => tasks.map((summary) => summary.scheduledTaskId)));
         assert.deepEqual(yield* ids({ scheduledTaskId: second.id }), [second.id]);
         assert.deepEqual(yield* ids({ projectId, scheduledTaskId: elsewhere.id }), []);
+        // An explicit project still excludes Open items tasks, which live in No project.
+        assert.deepEqual(yield* ids({ scheduledTaskId: openItems.id }), [openItems.id]);
+        assert.deepEqual(yield* ids({ projectId, scheduledTaskId: openItems.id }), []);
       }),
     );
 
@@ -4386,6 +4394,24 @@ describe("OrchestratorMcpService provider resolution", () => {
           })
           .pipe(Effect.flip);
         assert.equal(error.code, "runtime_mode_escalation_denied");
+        assert.equal(yield* Ref.get(upserted), 0);
+      }),
+    );
+
+    it.effect("refuses to bind an Open items task to the caller's thread", () =>
+      Effect.gen(function* () {
+        const upserted = yield* Ref.make(0);
+        const openItems = task({ openItemsEnabled: true });
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+          Effect.provide(service([openItems], null, upserted)),
+        );
+        const error = yield* mcp
+          .updateScheduledTask(supervisedClient, {
+            scheduledTaskId: openItems.id,
+            bindToCurrentThread: true,
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "invalid_request");
         assert.equal(yield* Ref.get(upserted), 0);
       }),
     );

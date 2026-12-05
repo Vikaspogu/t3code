@@ -9,7 +9,7 @@ import { type EnvironmentId, type OpenItem, type ScheduledTask } from "@t3tools/
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { CircleDotIcon, RefreshCwIcon, SettingsIcon } from "lucide-react";
+import { InboxIcon, RefreshCwIcon, SettingsIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useVisibleThreadShells } from "../../state/entities";
@@ -24,11 +24,7 @@ import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import {
-  groupOpenItemsBoard,
-  OPEN_ITEM_SOURCE_NAMES,
-  openItemsBoardBadge,
-} from "./openItemsBoard.logic";
+import { groupOpenItemsBoard, openItemsBoardBadge } from "./openItemsBoard.logic";
 import { OpenItemRow, type OpenItemTitleEdit, OpenItemThreadLink } from "./OpenItemsPage";
 
 const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
@@ -59,7 +55,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
             />
           }
         >
-          <CircleDotIcon />
+          <InboxIcon />
         </PopoverTrigger>
         <PopoverPopup side="top" align="start" width="lg" padding="compact">
           <OpenItemsBoard
@@ -193,7 +189,7 @@ function OpenItemsSourceHealth({
   const query = queries[0];
   const tasks = (
     query === undefined ? NO_TASKS : (AsyncResult.getOrElse(query, () => null)?.tasks ?? NO_TASKS)
-  ).filter((task) => task.openItemsSource != null);
+  ).filter((task) => task.openItemsEnabled === true);
   const canRun = useAtomValue(serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId));
   const run = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
     label: "open items source refresh",
@@ -236,16 +232,15 @@ function OpenItemsSourceHealth({
       </h3>
       {tasks.length === 0 ? (
         <p className="text-muted-foreground text-xs">
-          {gt("No sources. Add a Slack, Jira, or Outlook source in Scheduled tasks.")}
+          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
         </p>
       ) : (
         <ul className="grid gap-1">
           {tasks.map((task) => {
-            const name = OPEN_ITEM_SOURCE_NAMES[task.openItemsSource!];
             return (
               <li key={task.id} className="grid gap-0.5 text-xs">
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="font-medium">{name}</span>
+                  <span className="truncate font-medium">{task.title}</span>
                   {!task.enabled ? (
                     <Badge size="sm" variant="outline">
                       {gt("Paused")}
@@ -270,12 +265,15 @@ function OpenItemsSourceHealth({
                       : null}
                   </span>
                 </span>
+                {task.threadId !== null ? (
+                  <span className="flex min-w-0 text-muted-foreground">
+                    <OpenItemThreadLink environmentId={environmentId} threadId={task.threadId} />
+                  </span>
+                ) : null}
                 {task.lastRunStatus === "failed" ? (
                   <span className="text-destructive">
                     {task.lastRunError ??
-                      gt("Check that the {source} CLI is installed and signed in.", {
-                        source: name,
-                      })}
+                      gt("Check that the source CLIs are installed and signed in.")}
                   </span>
                 ) : null}
               </li>

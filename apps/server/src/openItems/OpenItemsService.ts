@@ -1,7 +1,7 @@
 import {
   OpenItem,
   OpenItemSource,
-  OpenItemsSourceKind,
+  OpenItemReportProposal,
   OpenItemTransition,
   OpenItemError,
   OpenItemId,
@@ -29,8 +29,6 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 /** Closed items stay listed this long so recently done work stays visible and can be reopened. */
 export const OPEN_ITEMS_CLOSED_WINDOW_DAYS = 14;
 
-type SourceIdentity = { kind: OpenItemsSourceKind; host: string | null };
-
 export class OpenItemsService extends Context.Service<
   OpenItemsService,
   {
@@ -38,7 +36,7 @@ export class OpenItemsService extends Context.Service<
     readonly add: (input: OpenItemAddInput) => Effect.Effect<OpenItemMutationResult, OpenItemError>;
     readonly report: (
       input: OpenItemReportInput,
-      authorize: () => Effect.Effect<SourceIdentity, OpenItemError>,
+      authorize: () => Effect.Effect<void, OpenItemError>,
     ) => Effect.Effect<OpenItemReportResult, OpenItemError>;
     readonly update: (
       input: OpenItemUpdateInput,
@@ -77,30 +75,32 @@ const isSlackMessageUrl = (value: string, conversationKey: string, messageId: st
   }
 };
 
-const isSourceMessageUrl = (
-  kind: OpenItemsSourceKind,
-  sourceHost: string | null,
-  proposal: { url: string; conversationKey: string; messageId: string },
-) => {
-  if (kind === "slack")
+/** Dedupe pins a Jira issue to its origin, matching rows stored before per-proposal sources. */
+// ponytail: origin only, so two Jira installs under one origin share keys; they also need equal comment IDs to collide.
+const jiraIssueOrigin = (proposal: OpenItemReportProposal) => {
+  const url = new URL(proposal.url);
+  const match = /^(?:\/[^/]+)*\/browse\/([^/]+)\/?$/.exec(url.pathname);
+  return url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    match?.[1] === encodeURIComponent(proposal.conversationKey) &&
+    url.searchParams.get("focusedCommentId") === proposal.messageId
+    ? url.origin
+    : null;
+};
+
+const isSourceMessageUrl = (proposal: OpenItemReportProposal) => {
+  if (proposal.source === "slack")
     return isSlackMessageUrl(proposal.url, proposal.conversationKey, proposal.messageId);
   try {
+    if (proposal.source === "jira") return jiraIssueOrigin(proposal) !== null;
     const url = new URL(proposal.url);
-    if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
-    if (kind === "outlook") {
-      return (
-        (url.hostname === "outlook.office.com" || url.hostname === "outlook.office365.com") &&
-        url.pathname.startsWith("/mail/")
-      );
-    }
-    if (sourceHost === null) return false;
-    const allowed = new URL(sourceHost);
-    const match = /(?:^|\/)browse\/([^/]+)\/?$/.exec(url.pathname);
     return (
-      allowed.protocol === "https:" &&
-      url.origin === allowed.origin &&
-      match?.[1] === encodeURIComponent(proposal.conversationKey) &&
-      url.searchParams.get("focusedCommentId") === proposal.messageId
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      (url.hostname === "outlook.office.com" || url.hostname === "outlook.office365.com") &&
+      url.pathname.startsWith("/mail/")
     );
   } catch {
     return false;
@@ -299,10 +299,7 @@ const make = Effect.gen(function* () {
 
   const report = Effect.fn("OpenItemsService.report")(function* (
     input: OpenItemReportInput,
-    authorize: () => Effect.Effect<
-      { kind: OpenItemsSourceKind; host: string | null },
-      OpenItemError
-    >,
+    authorize: () => Effect.Effect<void, OpenItemError>,
   ) {
     const result = yield* sql
       .withTransaction(
@@ -311,12 +308,12 @@ const make = Effect.gen(function* () {
           let accepted = 0;
           let duplicates = 0;
           // Authorize in the write transaction so task deletion or rebinding cannot race a report.
-          const sourceIdentity = yield* authorize();
+          yield* authorize();
           const valid = input.proposals.filter((proposal) => {
-            if (isSourceMessageUrl(sourceIdentity.kind, sourceIdentity.host, proposal)) return true;
+            if (isSourceMessageUrl(proposal)) return true;
             rejected.push({
               messageId: proposal.messageId,
-              message: `Expected a ${sourceIdentity.kind} link matching the configured source and native IDs.`,
+              message: `Expected a ${proposal.source} link matching the source's native IDs.`,
             });
             return false;
           });
@@ -328,13 +325,13 @@ const make = Effect.gen(function* () {
             const inserted = yield* insertReport({
               scheduledTaskId: input.scheduledTaskId,
               conversationKey:
-                sourceIdentity.kind === "slack"
+                proposal.source === "slack"
                   ? canonicalSlackConversationKey(proposal.conversationKey)
-                  : sourceIdentity.kind === "jira" && sourceIdentity.host !== null
-                    ? `${sourceIdentity.host} ${proposal.conversationKey}`
+                  : proposal.source === "jira"
+                    ? `${jiraIssueOrigin(proposal)} ${proposal.conversationKey}`
                     : proposal.conversationKey,
               messageId:
-                sourceIdentity.kind === "slack"
+                proposal.source === "slack"
                   ? canonicalSlackMessageId(proposal.messageId)
                   : proposal.messageId,
               itemId,
@@ -344,11 +341,8 @@ const make = Effect.gen(function* () {
               duplicates += 1;
               continue;
             }
-            const source = {
-              kind: sourceIdentity.kind,
-              scheduledTaskId: input.scheduledTaskId,
-              ...proposal,
-            };
+            const { source: kind, ...identity } = proposal;
+            const source = { kind, scheduledTaskId: input.scheduledTaskId, ...identity };
             yield* sql`
               INSERT INTO open_items (
                 id, title, direction, status, due_at, snoozed_until, thread_id, source_json,

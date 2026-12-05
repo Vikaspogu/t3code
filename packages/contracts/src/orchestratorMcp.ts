@@ -20,7 +20,6 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
-import { OpenItemsSourceKind } from "./openItems.ts";
 import {
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
@@ -823,10 +822,8 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   projectId: OrchestratorMcpProjectTarget,
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
-  openItemsSource: Schema.optional(
-    Schema.NullOr(Schema.Literal("slack")).annotate({
-      description: "Set to 'slack' to report Open items from this task. Null for an ordinary task.",
-    }),
+  openItemsEnabled: Schema.optional(
+    Schema.Boolean.annotate({ description: "True to report Open items from this task." }),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   enabled: Schema.optional(Schema.Boolean.annotate({ description: "Default true." })),
@@ -867,7 +864,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
-  openItemsSource: Schema.NullOr(OpenItemsSourceKind),
+  openItemsEnabled: Schema.Boolean,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",
@@ -905,7 +902,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
-  openItemsSource: Schema.optional(Schema.NullOr(Schema.Literal("slack"))),
+  openItemsEnabled: Schema.optional(Schema.Boolean),
   schedule: Schema.optional(OrchestratorMcpSchedule),
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),

@@ -18,7 +18,6 @@ import {
 import { type ReactNode, useRef, useState } from "react";
 import type {
   EnvironmentId,
-  OpenItemsSourceKind,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ScheduledTask,
@@ -39,9 +38,7 @@ import {
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
-  DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
-  DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
-  DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
+  DEFAULT_OPEN_ITEMS_PROMPT,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
@@ -103,7 +100,6 @@ import {
   WEBHOOK_SIGNATURE_DEFAULTS,
   changeDraftProject,
   moveDraftToThread,
-  openItemsSourceHostFromDraft,
   scheduleDraftErrors,
   scheduledTaskDestinationThreads,
   toDateTimeLocalValue,
@@ -162,7 +158,6 @@ import {
   SETTINGS_PICKER_TRIGGER_CLASSNAME,
 } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { OPEN_ITEM_SOURCE_NAMES } from "../openItems/openItemsBoard.logic";
 
 const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
 const WEEKDAY_SHORT = [
@@ -196,8 +191,7 @@ const EMPTY_DRAFT: DraftState = {
   title: "",
   prompt: "",
   enabled: true,
-  openItemsSource: null,
-  openItemsSourceHost: "",
+  openItemsEnabled: false,
   scheduleMode: "fixed",
   intervalMinutes: "15",
   timeOfDay: "09:00",
@@ -397,16 +391,6 @@ const RUN_STATUS_LABELS: Record<ScheduledTask["lastRunStatus"], string> = {
   running: msg("Running", { $context: "scheduled task run status" }),
   succeeded: msg("Succeeded"),
   failed: msg("Failed", { $context: "scheduled task run status" }),
-};
-
-const OPEN_ITEMS_SOURCES = ["slack", "jira", "outlook"] as const;
-const OPEN_ITEMS_SOURCE_DEFAULTS: Record<
-  OpenItemsSourceKind,
-  { readonly title: string; readonly prompt: string }
-> = {
-  slack: { title: msg("Slack Open items"), prompt: DEFAULT_SLACK_OPEN_ITEMS_PROMPT },
-  jira: { title: msg("Jira Open items"), prompt: DEFAULT_JIRA_OPEN_ITEMS_PROMPT },
-  outlook: { title: msg("Outlook Open items"), prompt: DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT },
 };
 
 function statusVariant(status: ScheduledTask["lastRunStatus"]) {
@@ -1522,11 +1506,6 @@ function ScheduledTaskEditorForm({
   const messages = useMessages();
   const locale = useLocale();
   const gt = useGT();
-  const openItemsSourceLabel = (source: OpenItemsSourceKind) => OPEN_ITEM_SOURCE_NAMES[source];
-  const openItemsSourceDefaults = (source: OpenItemsSourceKind) => ({
-    title: messages(OPEN_ITEMS_SOURCE_DEFAULTS[source].title),
-    prompt: OPEN_ITEMS_SOURCE_DEFAULTS[source].prompt,
-  });
   const { scope, connectedEnvironments } = useSettingsScope();
   const [environmentId, setEnvironmentId] = useState(initialEnvironmentId);
   const environment = useEnvironment(environmentId);
@@ -1664,7 +1643,7 @@ function ScheduledTaskEditorForm({
     if (
       !draft.title.trim() ||
       !draft.prompt.trim() ||
-      !projects.some((project) => project.id === selectedProjectId) ||
+      (!draft.openItemsEnabled && !projects.some((project) => project.id === selectedProjectId)) ||
       selection === null
     ) {
       reportFailure(
@@ -1736,10 +1715,10 @@ function ScheduledTaskEditorForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
-      openItemsSource: draft.openItemsSource,
-      openItemsSourceHost: openItemsSourceHostFromDraft(draft),
+      openItemsEnabled: draft.openItemsEnabled,
       schedule,
-      projectId: selectedProjectId as ProjectId,
+      // ponytail: the server swaps in its no-project workspace for Open items tasks, so any id works here.
+      projectId: (selectedProjectId || "no-project") as ProjectId,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
@@ -1766,6 +1745,29 @@ function ScheduledTaskEditorForm({
     }
     onClose();
   };
+
+  const toggleOpenItems = (on: boolean) =>
+    setDraft((current) => {
+      const defaultTitle = gt("Open items");
+      const keepsDefault = (value: string, fallback: string) => !value.trim() || value === fallback;
+      return on
+        ? {
+            ...unbindDraftFromThread(current),
+            openItemsEnabled: true,
+            threadMode: "fresh_session",
+            workspaceMode: "root",
+            title: keepsDefault(current.title, defaultTitle) ? defaultTitle : current.title,
+            prompt: current.prompt.trim() ? current.prompt : DEFAULT_OPEN_ITEMS_PROMPT,
+            ...(current.scheduleMode === "interval" || current.scheduleMode === "fixed"
+              ? {}
+              : { scheduleMode: "interval" as const, intervalMinutes: "15" }),
+          }
+        : {
+            ...unbindDraftFromThread(current),
+            openItemsEnabled: false,
+            threadMode: "new_thread",
+          };
+    });
 
   return (
     <>
@@ -1868,202 +1870,154 @@ function ScheduledTaskEditorForm({
               }
             />
           </Field>
-          <Field label={gt("Open items source")} htmlFor="scheduled-task-open-items-source">
-            <Select
-              value={draft.openItemsSource ?? "none"}
-              onValueChange={(value) => {
-                const source = value === "none" ? null : (value as OpenItemsSourceKind);
-                setDraft((current) => {
-                  const previous = current.openItemsSource
-                    ? openItemsSourceDefaults(current.openItemsSource)
-                    : null;
-                  const next = source ? openItemsSourceDefaults(source) : null;
-                  // Swap in the new defaults only where the user kept the old ones.
-                  const keepsDefault = (value: string, fallback: string | undefined) =>
-                    !value.trim() || value === fallback;
-                  return {
-                    ...current,
-                    openItemsSource: source,
-                    threadMode: source ? "continue" : current.threadMode,
-                    title:
-                      next && keepsDefault(current.title, previous?.title)
-                        ? next.title
-                        : current.title,
-                    prompt:
-                      next && keepsDefault(current.prompt, previous?.prompt)
-                        ? next.prompt
-                        : current.prompt,
-                    ...(source && !current.openItemsSource
-                      ? { scheduleMode: "interval" as const, intervalMinutes: "15" }
-                      : {}),
-                  };
-                });
-              }}
-            >
-              <SelectTrigger id="scheduled-task-open-items-source" size="sm">
-                <SelectValue>
-                  {draft.openItemsSource
-                    ? openItemsSourceLabel(draft.openItemsSource)
-                    : gt("None", { $context: "Open items source" })}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="none" label={gt("None", { $context: "Open items source" })}>
-                  <T>None</T>
-                </SelectItem>
-                {OPEN_ITEMS_SOURCES.map((source) => (
-                  <SelectItem key={source} value={source} label={openItemsSourceLabel(source)}>
-                    {openItemsSourceLabel(source)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-            <p className="text-sm text-muted-foreground">
-              {draft.openItemsSource ? (
-                <T>
-                  Reads with the source CLI and adds grounded follow-ups to Open items. Source runs
-                  ask for approval before any change.
-                </T>
-              ) : (
-                <T>Turn this task into a source that reports follow-ups to Open items.</T>
-              )}
-            </p>
-          </Field>
-          {draft.openItemsSource === "jira" ? (
-            <Field label={gt("Jira URL")} htmlFor="scheduled-task-open-items-host">
-              <Input
-                id="scheduled-task-open-items-host"
-                type="url"
-                inputMode="url"
-                placeholder="https://jira.example.com"
-                value={draft.openItemsSourceHost}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, openItemsSourceHost: event.target.value }))
-                }
-              />
-            </Field>
-          ) : null}
-
-          <ScheduledTaskDestination
-            environmentId={environmentId}
-            projectId={selectedProjectId}
-            threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
-            threadMode={draft.threadMode}
-            disabled={saving || !connected}
-            onSelect={(thread) =>
-              setDraft((current) =>
-                thread === null
-                  ? {
-                      ...unbindDraftFromThread(current),
-                      threadMode: current.openItemsSource ? "continue" : "new_thread",
-                    }
-                  : moveDraftToThread(current, thread),
-              )
-            }
-            onThreadModeChange={
-              offersThreadModes
-                ? (threadMode) =>
-                    setDraft((current) => ({
-                      ...(threadMode === "new_thread" ? unbindDraftFromThread(current) : current),
-                      threadMode,
-                    }))
-                : undefined
-            }
-          />
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label={gt("Project")} htmlFor="scheduled-task-project">
-              <Select
-                value={selectedProjectId}
-                onValueChange={(projectId) =>
-                  setDraft((current) => changeDraftProject(current, projectId ?? ""))
-                }
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="scheduled-task-open-items">
+                <T>Send to Open items</T>
+              </Label>
+              <p
+                id="scheduled-task-open-items-description"
+                className="text-sm text-muted-foreground"
               >
-                <SelectTrigger size="sm" id="scheduled-task-project">
-                  <SelectValue placeholder={gt("Select a project")}>
-                    {selectedProject?.title}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {projects.map((project) => (
-                    <SelectItem key={project.id} value={project.id} label={project.title}>
-                      <span className="block truncate">{project.title}</span>
-                      {allProjects.some(
-                        (other) =>
-                          other.title === project.title &&
-                          (other.environmentId !== project.environmentId ||
-                            other.id !== project.id),
-                      ) ? (
-                        <span className="block max-w-72 truncate text-xs text-muted-foreground">
-                          {project.workspaceRoot}
-                        </span>
-                      ) : null}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </Field>
-
-            <Field label={gt("Workspace")} htmlFor="scheduled-task-workspace">
-              <Select
-                value={draft.workspaceMode}
-                onValueChange={(value) =>
-                  setDraft((current) => ({ ...current, workspaceMode: value as WorkspaceMode }))
-                }
-              >
-                <SelectTrigger size="sm" id="scheduled-task-workspace">
-                  <SelectValue>{messages(WORKSPACE_MODE_LABELS[draft.workspaceMode])}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value="worktree">
-                    <T>Create a new worktree</T>
-                  </SelectItem>
-                  <SelectItem value="root">
-                    <T>Use the project checkout</T>
-                  </SelectItem>
-                  <SelectItem value="existing_worktree">
-                    <T>Use a specific checkout</T>
-                  </SelectItem>
-                </SelectPopup>
-              </Select>
-            </Field>
+                <T>Report follow-ups from Slack, Jira, or Outlook to Open items.</T>
+              </p>
+            </div>
+            <Switch
+              id="scheduled-task-open-items"
+              aria-describedby="scheduled-task-open-items-description"
+              checked={draft.openItemsEnabled}
+              onCheckedChange={toggleOpenItems}
+            />
           </div>
 
-          {draft.workspaceMode === "worktree" ? (
-            <Field label={gt("Base branch")} htmlFor="scheduled-task-base-ref">
-              <WorktreeBaseBranchPicker
-                key={`${environmentId}:${selectedProjectId}`}
-                id="scheduled-task-base-ref"
+          {draft.openItemsEnabled ? null : (
+            <>
+              <ScheduledTaskDestination
                 environmentId={environmentId}
-                cwd={selectedProject?.workspaceRoot ?? null}
-                value={automaticBaseRefLoading ? "" : worktreeBaseRef}
-                onValueChange={(baseRef) => setDraft((current) => ({ ...current, baseRef }))}
-                startFromOrigin={draft.startFromOrigin}
-                onStartFromOriginChange={(startFromOrigin) =>
-                  setDraft((current) => ({ ...current, startFromOrigin }))
-                }
+                projectId={selectedProjectId}
+                threadId={draft.threadId ? (draft.threadId as ThreadId) : null}
+                threadMode={draft.threadMode}
                 disabled={saving || !connected}
-              />
-            </Field>
-          ) : null}
-          {draft.workspaceMode === "existing_worktree" ? (
-            <Field label={gt("Checkout path")} htmlFor="scheduled-task-checkout">
-              <Input
-                id="scheduled-task-checkout"
-                value={draft.existingWorktreePath}
-                placeholder="/path/to/checkout"
-                onChange={(event) =>
-                  setDraft((current) => ({
-                    ...current,
-                    existingWorktreePath: resolvePastedPath(
-                      current.existingWorktreePath,
-                      event.target.value,
-                    ),
-                  }))
+                onSelect={(thread) =>
+                  setDraft((current) =>
+                    thread === null
+                      ? {
+                          ...unbindDraftFromThread(current),
+                          threadMode: "new_thread",
+                        }
+                      : moveDraftToThread(current, thread),
+                  )
+                }
+                onThreadModeChange={
+                  offersThreadModes
+                    ? (threadMode) =>
+                        setDraft((current) => ({
+                          ...(threadMode === "new_thread"
+                            ? unbindDraftFromThread(current)
+                            : current),
+                          threadMode,
+                        }))
+                    : undefined
                 }
               />
-            </Field>
-          ) : null}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label={gt("Project")} htmlFor="scheduled-task-project">
+                  <Select
+                    value={selectedProjectId}
+                    onValueChange={(projectId) =>
+                      setDraft((current) => changeDraftProject(current, projectId ?? ""))
+                    }
+                  >
+                    <SelectTrigger size="sm" id="scheduled-task-project">
+                      <SelectValue placeholder={gt("Select a project")}>
+                        {selectedProject?.title}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {projects.map((project) => (
+                        <SelectItem key={project.id} value={project.id} label={project.title}>
+                          <span className="block truncate">{project.title}</span>
+                          {allProjects.some(
+                            (other) =>
+                              other.title === project.title &&
+                              (other.environmentId !== project.environmentId ||
+                                other.id !== project.id),
+                          ) ? (
+                            <span className="block max-w-72 truncate text-xs text-muted-foreground">
+                              {project.workspaceRoot}
+                            </span>
+                          ) : null}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </Field>
+
+                <Field label={gt("Workspace")} htmlFor="scheduled-task-workspace">
+                  <Select
+                    value={draft.workspaceMode}
+                    onValueChange={(value) =>
+                      setDraft((current) => ({ ...current, workspaceMode: value as WorkspaceMode }))
+                    }
+                  >
+                    <SelectTrigger size="sm" id="scheduled-task-workspace">
+                      <SelectValue>
+                        {messages(WORKSPACE_MODE_LABELS[draft.workspaceMode])}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="worktree">
+                        <T>Create a new worktree</T>
+                      </SelectItem>
+                      <SelectItem value="root">
+                        <T>Use the project checkout</T>
+                      </SelectItem>
+                      <SelectItem value="existing_worktree">
+                        <T>Use a specific checkout</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                </Field>
+              </div>
+
+              {draft.workspaceMode === "worktree" ? (
+                <Field label={gt("Base branch")} htmlFor="scheduled-task-base-ref">
+                  <WorktreeBaseBranchPicker
+                    key={`${environmentId}:${selectedProjectId}`}
+                    id="scheduled-task-base-ref"
+                    environmentId={environmentId}
+                    cwd={selectedProject?.workspaceRoot ?? null}
+                    value={automaticBaseRefLoading ? "" : worktreeBaseRef}
+                    onValueChange={(baseRef) => setDraft((current) => ({ ...current, baseRef }))}
+                    startFromOrigin={draft.startFromOrigin}
+                    onStartFromOriginChange={(startFromOrigin) =>
+                      setDraft((current) => ({ ...current, startFromOrigin }))
+                    }
+                    disabled={saving || !connected}
+                  />
+                </Field>
+              ) : null}
+              {draft.workspaceMode === "existing_worktree" ? (
+                <Field label={gt("Checkout path")} htmlFor="scheduled-task-checkout">
+                  <Input
+                    id="scheduled-task-checkout"
+                    value={draft.existingWorktreePath}
+                    placeholder="/path/to/checkout"
+                    onChange={(event) =>
+                      setDraft((current) => ({
+                        ...current,
+                        existingWorktreePath: resolvePastedPath(
+                          current.existingWorktreePath,
+                          event.target.value,
+                        ),
+                      }))
+                    }
+                  />
+                </Field>
+              ) : null}
+            </>
+          )}
 
           <Field label={gt("Prompt")} htmlFor="scheduled-task-prompt">
             <Textarea

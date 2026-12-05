@@ -587,6 +587,67 @@ it.effect("a one-time task is removed once its turn completes", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("a scheduled Open items run that cannot reach No project fails and waits", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const projectId = ProjectId.make("project:scratch");
+    const scratchCalls = yield* Ref.make(0);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(true),
+            // The save reaches No project; every run after it does not.
+            ensureScratchProject: Ref.getAndUpdate(scratchCalls, (calls) => calls + 1).pipe(
+              Effect.flatMap((calls) =>
+                calls === 0
+                  ? Effect.succeed({ projectId })
+                  : Effect.fail(
+                      new ManagedProjectFolders.ScratchUnavailableError({ baseDir: "/scratch" }),
+                    ),
+              ),
+            ),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:open-items-offline"),
+        title: "Open items",
+        prompt: "Check my follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+      });
+      const failed = yield* service.subscribeList().pipe(
+        Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+        Stream.filter((current) => current?.lastRunStatus === "failed"),
+        Stream.runHead,
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("90 seconds");
+      const recorded = Option.getOrThrow(yield* Fiber.join(failed));
+      assert.include(recorded?.lastRunError, "No project");
+      assert.isAbove(Date.parse(recorded?.nextRunAt ?? ""), Date.parse(task.nextRunAt ?? ""));
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a paused one-time task run by hand before its time is kept", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -752,6 +813,7 @@ it.effect.each([
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId }),
             isScratchProject: () => Effect.succeed(false),
           }),
           NodeCrypto.layer,
@@ -761,7 +823,7 @@ it.effect.each([
     );
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const { task } = yield* service.upsert({
+      const bound = {
         id: ScheduledTaskId.make("task:bound-source"),
         title: "Slack follow-ups",
         prompt: "Check my Slack follow-ups.",
@@ -773,8 +835,16 @@ it.effect.each([
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         runtimeMode: "approval-required",
         interactionMode: "default",
-        openItemsSource: "slack",
-      });
+        openItemsEnabled: true,
+      } as const;
+      const plain = yield* service.upsert({ ...bound, openItemsEnabled: false });
+      assert.equal(plain.task.threadId, bound.threadId);
+      // Enabling Open items in the same project still drops the pre-toggle thread.
+      const { task } = yield* service.upsert(bound);
+      assert.equal(task.threadId, null);
+      // Saves drop a caller's thread, so bind the one an earlier run would have created.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE scheduled_tasks SET thread_id = ${bound.threadId} WHERE task_id = ${task.id}`;
 
       const result = yield* service.runNow({ id: task.id });
 
@@ -815,6 +885,7 @@ it.effect("an unbound source run launches without a message, binds, then sends t
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project:scratch") }),
             isScratchProject: () => Effect.succeed(false),
           }),
           NodeCrypto.layer,
@@ -837,7 +908,7 @@ it.effect("an unbound source run launches without a message, binds, then sends t
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
         runtimeMode: "approval-required",
         interactionMode: "default",
-        openItemsSource: "slack",
+        openItemsEnabled: true,
       });
 
       const result = yield* service.runNow({ id: task.id });
@@ -845,6 +916,19 @@ it.effect("an unbound source run launches without a message, binds, then sends t
       assert.deepStrictEqual(yield* Ref.get(launches), [{ hasInitialMessage: false }]);
       assert.equal(result.task.threadId, launched);
       assert.deepStrictEqual(yield* Ref.get(sends), [launched]);
+
+      // A row from before migration 124 still points at its old project and checkout.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        UPDATE scheduled_tasks
+        SET project_id = ${projectId},
+          workspace_strategy_json = '{"type":"worktree","baseRef":"main","startFromOrigin":true}'
+        WHERE task_id = ${task.id}
+      `;
+      const legacy = yield* service.runNow({ id: task.id });
+      assert.equal(legacy.task.projectId, ProjectId.make("project:scratch"));
+      assert.deepStrictEqual(legacy.task.workspaceStrategy, { type: "root" });
+      assert.equal((yield* Ref.get(launches)).length, 2);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -883,6 +967,7 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project:scratch") }),
             isScratchProject: () => Effect.succeed(false),
           }),
           NodeCrypto.layer,
@@ -945,71 +1030,36 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       assert.equal(cleared.task.threadMode, "continue");
       const sourced = yield* service.upsert({
         ...input,
-        threadMode: "continue",
-        openItemsSource: "slack",
+        threadMode: "new_thread",
+        openItemsEnabled: true,
+        threadId: ThreadId.make("thread:caller-in-project"),
       });
-      assert.equal(sourced.task.openItemsSource, "slack");
+      assert.equal(sourced.task.openItemsEnabled, true);
+      assert.equal(sourced.task.threadMode, "fresh_session");
+      assert.equal(sourced.task.runtimeMode, "approval-required");
+      assert.notEqual(sourced.task.projectId, input.projectId);
+      assert.equal(sourced.task.threadId, null);
       const keptSource = yield* service.upsert({ ...input, threadMode: "continue" });
-      assert.equal(keptSource.task.openItemsSource, "slack");
-      assert.equal(keptSource.task.runtimeMode, "approval-required");
-      const outlook = yield* service.upsert({
-        ...input,
-        threadMode: "continue",
-        openItemsSource: "outlook",
-      });
-      assert.equal(outlook.task.openItemsSourceHost, "https://outlook.office.com");
-      const jira = yield* service.upsert({
-        ...input,
-        threadMode: "continue",
-        openItemsSource: "jira",
-        openItemsSourceHost: "https://jira.example.com",
-      });
-      assert.equal(jira.task.openItemsSourceHost, "https://jira.example.com");
-      const invalidJira = yield* service
-        .upsert({
-          ...input,
-          threadMode: "continue",
-          openItemsSource: "jira",
-          openItemsSourceHost: "https://evil.test/path",
-        })
-        .pipe(Effect.flip);
-      assert.match(invalidJira.message, /HTTPS base origin/);
-      const invalidOutlook = yield* service
-        .upsert({
-          ...input,
-          threadMode: "continue",
-          openItemsSource: "outlook",
-          openItemsSourceHost: "https://evil.test",
-        })
-        .pipe(Effect.flip);
-      assert.match(invalidOutlook.message, /outlook.office.com or outlook.office365.com/);
+      assert.equal(keptSource.task.openItemsEnabled, true);
+      assert.equal(keptSource.task.threadMode, "fresh_session");
       const ordinary = yield* service.upsert({
         ...input,
         threadMode: "continue",
-        openItemsSource: null,
+        openItemsEnabled: false,
       });
-      assert.equal(ordinary.task.openItemsSource, undefined);
-      const invalid = yield* service
-        .upsert({ ...input, threadMode: "new_thread", openItemsSource: "slack" })
-        .pipe(Effect.flip);
-      assert.equal(invalid.message, "An Open items source must continue one thread.");
+      assert.equal(ordinary.task.openItemsEnabled, undefined);
       const once = yield* service
         .upsert({
           ...input,
-          threadMode: "continue",
-          openItemsSource: "slack",
+          openItemsEnabled: true,
           schedule: { type: "once", runAt: "2026-11-01T07:01:00.000Z" },
         })
         .pipe(Effect.flip);
-      assert.equal(
-        once.message,
-        "An Open items source requires an interval or fixed-time schedule.",
-      );
+      assert.equal(once.message, "An Open items task requires an interval or fixed-time schedule.");
       const webhook = yield* service
         .upsert({
           ...input,
-          threadMode: "continue",
-          openItemsSource: "slack",
+          openItemsEnabled: true,
           schedule: { type: "webhook" },
         })
         .pipe(Effect.flip);

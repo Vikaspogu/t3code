@@ -47,7 +47,7 @@ const call = Effect.gen(function* () {
 
 const provide = (
   taskThreadId: ThreadId,
-  source: "slack" | null = "slack",
+  openItemsEnabled = true,
   runTaskId: ScheduledTaskId | null = scheduledTaskId,
   enabled = true,
 ) =>
@@ -63,7 +63,7 @@ const provide = (
                     {
                       id: scheduledTaskId,
                       threadId: taskThreadId,
-                      openItemsSource: source,
+                      openItemsEnabled,
                       enabled,
                     } as never,
                   ],
@@ -101,13 +101,13 @@ it.effect("reports only for the active run of the source task's own thread", () 
     expect(yield* provide(threadId)).toMatchObject({ accepted: 0 });
     const wrongThread = yield* provide(ThreadId.make("thread:other"));
     expect(wrongThread).toMatchObject({ code: "orchestration_error" });
-    const ordinaryTask = yield* provide(threadId, null);
+    const ordinaryTask = yield* provide(threadId, false);
     expect(ordinaryTask).toMatchObject({ code: "orchestration_error" });
-    const ordinaryTurn = yield* provide(threadId, "slack", null);
+    const ordinaryTurn = yield* provide(threadId, true, null);
     expect(ordinaryTurn).toMatchObject({ code: "orchestration_error" });
-    const otherRun = yield* provide(threadId, "slack", otherScheduledTaskId);
+    const otherRun = yield* provide(threadId, true, otherScheduledTaskId);
     expect(otherRun).toMatchObject({ code: "orchestration_error" });
-    const pausedTask = yield* provide(threadId, "slack", scheduledTaskId, false);
+    const pausedTask = yield* provide(threadId, true, scheduledTaskId, false);
     expect(pausedTask).toMatchObject({ code: "orchestration_error" });
   }),
 );

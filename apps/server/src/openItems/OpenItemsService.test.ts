@@ -15,7 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
-const authorize = () => Effect.succeed({ kind: "slack" as const, host: null });
+const authorize = () => Effect.void;
 const layer = OpenItems.layer.pipe(
   Layer.provide(Layer.merge(SqlitePersistence.layerMemory, SecureRandom.layerWebCrypto)),
 );
@@ -74,6 +74,7 @@ it.layer(layer)("OpenItemsService", (it) => {
       const proposal = {
         title: "Reply to Priya",
         direction: "needs_me" as const,
+        source: "slack" as const,
         conversationKey: "channel:D123",
         messageId: "1712345678.000100",
         url: "https://app.slack.com/client/T123/D123/p1712345678000100",
@@ -100,11 +101,11 @@ it.layer(layer)("OpenItemsService", (it) => {
         rejected: [
           {
             messageId: "bad",
-            message: "Expected a slack link matching the configured source and native IDs.",
+            message: "Expected a slack link matching the source's native IDs.",
           },
           {
             messageId: "mismatch",
-            message: "Expected a slack link matching the configured source and native IDs.",
+            message: "Expected a slack link matching the source's native IDs.",
           },
         ],
       });
@@ -182,6 +183,7 @@ it.layer(layer)("OpenItemsService", (it) => {
       const outlookProposal = {
         title: "Reply to the budget thread",
         direction: "maybe" as const,
+        source: "outlook" as const,
         conversationKey: "conv-1",
         messageId: "<budget@example.com>",
         url: "https://outlook.office.com/mail/inbox/id/<budget@example.com>",
@@ -195,7 +197,7 @@ it.layer(layer)("OpenItemsService", (it) => {
             { ...outlookProposal, messageId: "bad", url: "https://evil.test/bad" },
           ],
         },
-        () => Effect.succeed({ kind: "outlook" as const, host: "https://outlook.office.com" }),
+        authorize,
       );
       assert.deepStrictEqual(outlook, {
         accepted: 1,
@@ -203,7 +205,7 @@ it.layer(layer)("OpenItemsService", (it) => {
         rejected: [
           {
             messageId: "bad",
-            message: "Expected a outlook link matching the configured source and native IDs.",
+            message: "Expected a outlook link matching the source's native IDs.",
           },
         ],
       });
@@ -221,16 +223,39 @@ it.layer(layer)("OpenItemsService", (it) => {
             {
               title: "Answer the rollout question",
               direction: "waiting_on_other" as const,
+              source: "jira" as const,
               conversationKey: "OPS-123",
               messageId: "10042",
               url: "https://jira.example.com/browse/OPS-123?focusedCommentId=10042#comment-10042",
               excerpt: "What is the rollout status?",
             },
+            {
+              title: "Jira under a context path",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OPS-125",
+              messageId: "10043",
+              url: "https://company.example.com/jira/browse/OPS-125?focusedCommentId=10043",
+              excerpt: "Jira Data Center often serves from /jira.",
+            },
+            {
+              title: "Insecure link",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OPS-124",
+              messageId: "http",
+              url: "http://jira.example.com/browse/OPS-124",
+              excerpt: "Plain HTTP is rejected.",
+            },
           ],
         },
-        () => Effect.succeed({ kind: "jira" as const, host: "https://jira.example.com" }),
+        authorize,
       );
-      assert.strictEqual(jira.accepted, 1);
+      assert.strictEqual(jira.accepted, 2);
+      assert.deepStrictEqual(
+        jira.rejected.map((entry) => entry.messageId),
+        ["http"],
+      );
       const otherSite = yield* service.report(
         {
           scheduledTaskId: jiraTask,
@@ -238,6 +263,7 @@ it.layer(layer)("OpenItemsService", (it) => {
             {
               title: "Answer the rollout question",
               direction: "waiting_on_other" as const,
+              source: "jira" as const,
               conversationKey: "OPS-123",
               messageId: "10042",
               url: "https://jira.other.example/browse/OPS-123?focusedCommentId=10042",
@@ -245,14 +271,16 @@ it.layer(layer)("OpenItemsService", (it) => {
             },
           ],
         },
-        () => Effect.succeed({ kind: "jira" as const, host: "https://jira.other.example" }),
+        authorize,
       );
       assert.strictEqual(otherSite.accepted, 1);
       const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
-      assert.strictEqual(
-        snapshot?.items.find((candidate) => candidate.source?.kind === "jira")?.source
-          ?.conversationKey,
-        "OPS-123",
+      assert.deepStrictEqual(
+        snapshot?.items
+          .filter((candidate) => candidate.source?.kind === "jira")
+          .map((candidate) => candidate.source?.conversationKey)
+          .toSorted(),
+        ["OPS-123", "OPS-123", "OPS-125"],
       );
       for (const candidate of snapshot?.items ?? []) yield* service.delete({ id: candidate.id });
     }),
