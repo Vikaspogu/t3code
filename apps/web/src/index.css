@@ -236,22 +236,23 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-step-in: step-in 180ms ease-out;
   --animate-step-ping: step-ping 520ms ease-out;
   --animate-check-draw: check-draw 200ms ease-out;
-  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-foreground: var(--contrast-warning-foreground, var(--warning-foreground));
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
-  --color-error-foreground: var(--error-foreground);
+  --color-error-foreground: var(--contrast-error-foreground, var(--error-foreground));
   --color-tool-error-icon: var(--tool-error-icon);
   --color-error: var(--error);
   --color-error-surface: var(--error-surface);
   --color-update-foreground: var(--update-foreground);
+  --color-primary-text: var(--contrast-primary-foreground, var(--primary));
   --color-update: var(--update);
-  --color-success-foreground: var(--success-foreground);
+  --color-success-foreground: var(--contrast-success-foreground, var(--success-foreground));
   --color-success: var(--success);
   --color-diff-addition: var(--diff-addition);
   --color-diff-deletion: var(--diff-deletion);
   --color-diff-addition-foreground: var(--diff-addition-foreground);
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
-  --color-info-foreground: var(--info-foreground);
+  --color-info-foreground: var(--contrast-info-foreground, var(--info-foreground));
   --color-info: var(--info);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
@@ -693,6 +694,42 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @layer base {
+  [data-app-sidebar],
+  [data-sidebar="sidebar"] {
+    --contrast-warning-foreground: color-mix(
+      in srgb,
+      var(--warning-foreground) 45%,
+      var(--contrast-sidebar-foreground)
+    );
+    --contrast-error-foreground: color-mix(
+      in srgb,
+      var(--error-foreground) 55%,
+      var(--contrast-sidebar-foreground)
+    );
+    --contrast-primary-foreground: color-mix(
+      in srgb,
+      var(--primary) 48%,
+      var(--contrast-sidebar-foreground)
+    );
+    --contrast-success-foreground: color-mix(
+      in srgb,
+      var(--success-foreground) 40%,
+      var(--contrast-sidebar-foreground)
+    );
+    --contrast-info-foreground: color-mix(
+      in srgb,
+      var(--info-foreground) 48%,
+      var(--contrast-sidebar-foreground)
+    );
+
+    @variant dark {
+      --contrast-primary-foreground: color-mix(
+        in srgb,
+        var(--primary) 36%,
+        var(--contrast-sidebar-foreground)
+      );
+    }
+  }
   ::highlight(t3-assistant-citation) {
     background-color: color-mix(
       in oklab,

@@ -171,25 +171,32 @@ export function SidebarSectionHeader(props: {
               count: summary.attention,
               label: msg("{count, plural, one {{count} needs you} other {{count} need you}}"),
               dot: "attention",
-              color: "text-warning-foreground",
+              dotClassName: "bg-warning-foreground",
+              badgeClassName:
+                "border-warning/30 bg-warning/4 text-warning-foreground dark:bg-warning/12",
             },
             {
               count: summary.failed,
               label: msg("{count, plural, one {{count} failed} other {{count} failed}}"),
               dot: "failed",
-              color: "text-error-foreground",
+              dotClassName: "bg-error-foreground",
+              badgeClassName:
+                "border-destructive/30 bg-destructive/6 text-error-foreground dark:bg-destructive/12",
             },
             {
               count: summary.done,
               label: msg("{count, plural, one {{count} new} other {{count} new}}"),
               dot: "unread",
-              color: "text-success-foreground",
+              dotClassName: "bg-success-foreground",
+              badgeClassName:
+                "border-success/30 bg-success/6 text-success-foreground dark:bg-success/12",
             },
             {
               count: summary.working,
               label: msg("{count, plural, one {{count} working} other {{count} working}}"),
               dot: "working",
-              color: "text-info-foreground",
+              dotClassName: "bg-info-foreground",
+              badgeClassName: "border-info/30 bg-info/8 text-info-foreground dark:bg-info/12",
             },
           ] as const
         ).filter((item) => item.count > 0);
@@ -242,13 +249,16 @@ export function SidebarSectionHeader(props: {
         </span>
       </CollapsibleSectionHeader>
       {summaryItems.length > 0 ? (
-        <div className="flex flex-wrap gap-x-3 gap-y-1 px-3 pb-1 text-2xs leading-4 text-secondary-label">
+        <div className="flex flex-wrap gap-1.5 px-3 pb-1 text-2xs leading-4 text-secondary-label">
           {summaryItems.map((item) => (
-            <span key={item.dot} className="inline-flex items-center gap-1.5">
-              <span
-                aria-hidden
-                className={cn("size-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[item.dot])}
-              />
+            <span
+              key={item.dot}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 font-medium",
+                item.badgeClassName,
+              )}
+            >
+              <span aria-hidden className={cn("size-1.5 rounded-full", item.dotClassName)} />
               <span className="tabular-nums">{m(item.label, { count: item.count })}</span>
             </span>
           ))}
@@ -260,11 +270,8 @@ export function SidebarSectionHeader(props: {
       props.hiddenPinCount > 0 &&
       props.onShowMore ? (
         <div className="flex items-center justify-between gap-2 px-3 pb-1 text-2xs text-secondary-label">
-          <span>
-            {m(msg("{hidden} of {total}"), {
-              hidden: props.hiddenPinCount,
-              total: props.count,
-            })}
+          <span className="inline-flex items-center rounded-sm border border-sidebar-border/80 bg-secondary px-1 py-0.5 font-medium tabular-nums text-secondary-foreground">
+            {`+${props.hiddenPinCount}`}
           </span>
           <button
             type="button"

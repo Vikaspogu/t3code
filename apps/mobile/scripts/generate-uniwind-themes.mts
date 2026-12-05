@@ -84,6 +84,7 @@ const ADAPTIVE_COLORS: Readonly<Record<string, readonly [light: string, dark: st
   ],
   "--color-adaptive-emerald-600-400": [color("emerald", 600), color("emerald", 400)],
   "--color-adaptive-emerald-700-300": [color("emerald", 700), color("emerald", 300)],
+  "--color-adaptive-emerald-800-300": [color("emerald", 800), color("emerald", 300)],
   "--color-adaptive-fuchsia-500-a50-300-a40": [
     color("fuchsia", 500, 0.5),
     color("fuchsia", 300, 0.4),
@@ -148,6 +149,7 @@ const ADAPTIVE_COLORS: Readonly<Record<string, readonly [light: string, dark: st
   "--color-adaptive-sky-500-a25-400-a25": [color("sky", 500, 0.25), color("sky", 400, 0.25)],
   "--color-adaptive-sky-600-400": [color("sky", 600), color("sky", 400)],
   "--color-adaptive-sky-700-300": [color("sky", 700), color("sky", 300)],
+  "--color-adaptive-sky-800-300": [color("sky", 800), color("sky", 300)],
   "--color-adaptive-violet-500-a12-a16": [color("violet", 500, 0.12), color("violet", 500, 0.16)],
   "--color-adaptive-violet-600-400": [color("violet", 600), color("violet", 400)],
   "--color-adaptive-violet-700-300": [color("violet", 700), color("violet", 300)],

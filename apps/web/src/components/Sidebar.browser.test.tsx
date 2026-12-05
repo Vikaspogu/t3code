@@ -1312,12 +1312,14 @@ describe("sidebar thread card layout", () => {
     )!;
     expect(folderRow.getAttribute("data-sidebar-parent")).toContain("folder:");
 
-    await userEvent.click(screen.getByRole("button", { name: /^Pinned/ }));
+    const pinnedToggle = screen.getByTestId("sidebar-pinned-shelf-toggle");
+    expect(pinnedToggle.element().textContent).toContain("Pinned");
+    await userEvent.click(pinnedToggle);
     await expect
       .element(screen.getByText("Pinned custom card", { exact: true }))
       .not.toBeInTheDocument();
     await expect.element(screen.getByText("Urgent pinned monitor", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("agent stopped", { exact: true })).toBeVisible();
-    await expect.element(screen.getByText("1 of 2", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("+1", { exact: true })).toBeVisible();
   });
 });

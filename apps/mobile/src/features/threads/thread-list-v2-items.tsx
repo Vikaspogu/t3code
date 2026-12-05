@@ -197,9 +197,9 @@ const DONE_STATUS_LABEL: StatusLabel = {
 };
 
 export const SHELF_DOT_CLASS_NAME: Record<ThreadListV2ShelfDot, string> = {
-  attention: "bg-warning",
-  failed: "bg-danger",
-  unread: "bg-success",
+  attention: "bg-warning-foreground",
+  failed: "bg-danger-foreground",
+  unread: "bg-adaptive-emerald-600-400",
   working: "bg-adaptive-sky-600-400",
 } as const;
 
@@ -519,22 +519,48 @@ const SHELF_COPY = {
   },
 } as const;
 
-function resolvePinnedShelfSummaryLabels(
+function resolvePinnedShelfSummaryItems(
   summary: ReturnType<typeof summarizeStatuses>,
   gt: ReturnType<typeof useGT>,
 ) {
   return [
     summary.attention > 0
-      ? gt("{count, plural, other {{count} needs you}}", { count: summary.attention })
+      ? {
+          key: "attention" as const,
+          dotClassName: "bg-warning-foreground",
+          label: gt("{count, plural, other {{count} needs you}}", { count: summary.attention }),
+          badgeClassName: "border-warning-border bg-warning",
+          textClassName: "text-warning-foreground",
+        }
       : null,
     summary.failed > 0
-      ? gt("{count, plural, other {{count} failed}}", { count: summary.failed })
+      ? {
+          key: "failed" as const,
+          dotClassName: "bg-danger-foreground",
+          label: gt("{count, plural, other {{count} failed}}", { count: summary.failed }),
+          badgeClassName: "border-danger-border bg-danger",
+          textClassName: "text-danger-foreground",
+        }
       : null,
-    summary.done > 0 ? gt("{count, plural, other {{count} new}}", { count: summary.done }) : null,
+    summary.done > 0
+      ? {
+          key: "done" as const,
+          dotClassName: "bg-adaptive-emerald-800-300",
+          label: gt("{count, plural, other {{count} new}}", { count: summary.done }),
+          badgeClassName: "border-adaptive-emerald-600-400/25 bg-adaptive-emerald-600-400/6",
+          textClassName: "text-adaptive-emerald-800-300",
+        }
+      : null,
     summary.working > 0
-      ? gt("{count, plural, other {{count} working}}", { count: summary.working })
+      ? {
+          key: "working" as const,
+          dotClassName: "bg-adaptive-sky-800-300",
+          label: gt("{count, plural, other {{count} working}}", { count: summary.working }),
+          badgeClassName: "border-adaptive-sky-500-a25-400-a25 bg-adaptive-sky-500-a10-400-a10",
+          textClassName: "text-adaptive-sky-800-300",
+        }
       : null,
-  ].filter((label): label is string => label !== null);
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
 }
 
 function ThreadListV2ShelfHeader(
@@ -548,7 +574,7 @@ function ThreadListV2ShelfHeader(
   const hasPinnedSummary = props.kind === "pinned" && !props.expanded && Boolean(props.summary);
   const statuses =
     props.kind === "pinned" && !props.expanded && props.summary
-      ? resolvePinnedShelfSummaryLabels(props.summary, gt)
+      ? resolvePinnedShelfSummaryItems(props.summary, gt).map((item) => item.label)
       : [];
   const hiddenCount = props.kind === "pinned" && !props.expanded ? (props.hiddenCount ?? 0) : 0;
   const hiddenLabel =
@@ -591,7 +617,7 @@ export const ThreadListV2PinnedShelfHeader = memo(function ThreadListV2PinnedShe
 ) {
   const gt = useGT();
   const statuses =
-    !props.expanded && props.summary ? resolvePinnedShelfSummaryLabels(props.summary, gt) : [];
+    !props.expanded && props.summary ? resolvePinnedShelfSummaryItems(props.summary, gt) : [];
   const hiddenCount = !props.expanded ? (props.hiddenCount ?? 0) : 0;
   return (
     <View>
@@ -603,17 +629,37 @@ export const ThreadListV2PinnedShelfHeader = memo(function ThreadListV2PinnedShe
           accessibilityElementsHidden
           importantForAccessibility="no-hide-descendants"
           className={props.pane === "sidebar" ? "mb-1.5 px-3" : "mb-1.5 px-5"}
-          contentContainerClassName="flex-row gap-3"
+          contentContainerClassName="flex-row items-center gap-1.5"
         >
-          {statuses.length > 0 ? (
-            <Text className="text-xs text-foreground-secondary" style={{ fontSize: 11 }}>
-              {statuses.join(" · ")}
-            </Text>
-          ) : null}
+          {statuses.map((status) => (
+            <View
+              key={status.key}
+              className={cn(
+                "flex-row items-center gap-1 rounded-sm border px-1.5 py-0.5",
+                status.badgeClassName,
+              )}
+            >
+              <View
+                aria-hidden
+                className={cn("size-1.5 shrink-0 rounded-full", status.dotClassName)}
+              />
+              <Text
+                className={cn("font-t3-medium text-xs tabular-nums", status.textClassName)}
+                style={{ fontSize: 11 }}
+              >
+                {status.label}
+              </Text>
+            </View>
+          ))}
           {hiddenCount > 0 ? (
-            <Text className="text-xs text-foreground-secondary" style={{ fontSize: 11 }}>
-              +{hiddenCount}
-            </Text>
+            <View className="rounded-sm border border-secondary-border bg-secondary px-1.5 py-0.5">
+              <Text
+                className="font-t3-medium text-xs tabular-nums text-foreground-secondary"
+                style={{ fontSize: 11 }}
+              >
+                +{hiddenCount}
+              </Text>
+            </View>
           ) : null}
         </ScrollView>
       ) : null}

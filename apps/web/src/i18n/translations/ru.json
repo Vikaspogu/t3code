@@ -12575,7 +12575,6 @@
   "ade891d044b9530c": "До завтра",
   "97c0b0c6e873dc89": "{count, plural, one {{count} новый} other {{count} новых}}",
   "cefbcab009d74314": "{count, plural, one {{count} работает} other {{count} работают}}",
-  "45d2344f9f3e03d1": "{hidden} из {total} скрыто",
   "c7be5ef5492c1955": "{count, plural, one {Показать ещё {count} закреплённый тред} few {Показать ещё {count} закреплённых треда} many {Показать ещё {count} закреплённых тредов} other {Показать ещё {count} закреплённого треда}}",
   "3134603052b8f460": ", ждёт вас",
   "18fc8976ddb6783d": ", ошибка",

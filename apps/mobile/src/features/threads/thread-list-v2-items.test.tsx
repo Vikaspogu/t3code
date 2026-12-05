@@ -295,10 +295,34 @@ it("renders the enabled pinned header with accessible counts and horizontal summ
     expect(label?.style.fontFamily).toBeFalsy();
     expect(label?.className).toContain("text-drawer-foreground-muted");
     expect(button.className).toContain("px-3");
-    const summary = screen.container.querySelector("[data-horizontal='true'] span") as HTMLElement;
+    const summaryContainer = screen.container.querySelector(
+      "[data-horizontal='true']",
+    ) as HTMLElement;
+    const summary = summaryContainer.querySelector("span") as HTMLElement;
     expect(summary.style.fontSize).toBe("11px");
-    expect(screen.container.querySelector("[data-horizontal='true']")?.textContent).toContain(
-      "1 needs you · 1 failed · 1 new · 1 working+3",
+    expect(summaryContainer.textContent).toBe("1 needs you1 failed1 new1 working+3");
+    expect(summaryContainer.innerHTML).toContain("border-warning-border bg-warning");
+    expect(summaryContainer.innerHTML).toContain("border-danger-border bg-danger");
+    expect(summaryContainer.innerHTML).toContain(
+      "border-adaptive-emerald-600-400/25 bg-adaptive-emerald-600-400/6",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "border-adaptive-sky-500-a25-400-a25 bg-adaptive-sky-500-a10-400-a10",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "size-1.5 shrink-0 rounded-full bg-warning-foreground",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "size-1.5 shrink-0 rounded-full bg-danger-foreground",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "size-1.5 shrink-0 rounded-full bg-adaptive-emerald-800-300",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "size-1.5 shrink-0 rounded-full bg-adaptive-sky-800-300",
+    );
+    expect(summaryContainer.innerHTML).toContain(
+      "rounded-sm border border-secondary-border bg-secondary px-1.5 py-0.5",
     );
     act(() => button.click());
     expect(onToggle).toHaveBeenCalledOnce();
@@ -463,6 +487,23 @@ it("renders the 4-button conversation activity filter bar and toggles lenses", (
       "Completed, 3",
       "Running, 0",
     ]);
+    expect(buttons[0]?.parentElement?.className).toContain("border-drawer-border");
+    expect(buttons[0]?.parentElement?.className).toContain("bg-drawer");
+    expect(buttons[0]?.className).toContain("border-transparent");
+    expect(buttons[1]?.className).toContain("border-warning-foreground/40");
+    expect(buttons[1]?.className).toContain("bg-warning");
+    expect(buttons[1]?.className).toContain("shadow-xs");
+    expect(buttons[2]?.className).toContain("border-transparent");
+    expect(buttons[2]?.className).toContain("bg-transparent");
+    expect(buttons[3]?.className).toContain("border-transparent");
+    expect(buttons[0]?.innerHTML).toContain("bg-secondary");
+    expect(buttons[1]?.innerHTML).toContain("border-warning-foreground/40 bg-warning");
+    expect(buttons[1]?.innerHTML).toContain("font-t3-bold");
+    expect(buttons[2]?.innerHTML).toContain("bg-adaptive-emerald-600-400/4");
+    expect(buttons[2]?.innerHTML).toContain("text-adaptive-emerald-800-300");
+    expect(buttons[2]?.innerHTML).toContain("text-drawer-foreground-muted");
+    expect(buttons[3]?.innerHTML).toContain("bg-secondary");
+    expect(buttons[3]?.innerHTML).toContain("text-drawer-foreground-muted");
     expect(buttons[3]?.textContent).toContain("0");
     act(() => buttons[2]!.click());
     expect(setLens).toHaveBeenCalledWith("completed");
@@ -472,12 +513,33 @@ it("renders the 4-button conversation activity filter bar and toggles lenses", (
 
     screen.render(
       <ThreadConversationFilters
+        controller={{ ...controller, filter: { ...controller.filter, lens: "all" } }}
+        counts={{ all: 8, "needs-you": 2, completed: 3, running: 0, unknown: 0 }}
+        pane="screen"
+        width={375}
+      />,
+    );
+    const phoneButtons = Array.from(screen.container.querySelectorAll("button"));
+    expect(phoneButtons[0]?.className).toContain("border-primary-text/40");
+    expect(phoneButtons[0]?.className).toContain("bg-primary-text/4");
+    expect(phoneButtons[0]?.innerHTML).toContain("border-primary-text/35");
+    expect(phoneButtons[1]?.className).toContain("border-transparent");
+    expect(phoneButtons[1]?.className).toContain("bg-transparent");
+    expect(phoneButtons[1]?.innerHTML).toContain("border-warning-border bg-warning");
+    expect(phoneButtons[0]?.style.flexBasis).toBe("48%");
+
+    screen.render(
+      <ThreadConversationFilters
         controller={controller}
         counts={{ all: 8, "needs-you": 2, completed: 3, running: 0, unknown: 0 }}
         pane="screen"
       />,
     );
     const wideButtons = Array.from(screen.container.querySelectorAll("button"));
+    expect(wideButtons[0]?.parentElement?.className).toContain("border-border-subtle");
+    expect(wideButtons[0]?.parentElement?.className).toContain("bg-subtle/40");
+    expect(wideButtons[1]?.className).toContain("border-warning-foreground/40");
+    expect(wideButtons[1]?.className).toContain("bg-warning");
     expect(wideButtons[1]?.style.flexBasis).toBe("0px");
   } finally {
     screen.unmount();
@@ -554,7 +616,7 @@ it("renders the collapsible Hermes home header with counts and toggles collapse"
         loadedCount: 4,
         attentionCount: 1,
         unknownCount: 0,
-        dot: null,
+        dot: "attention",
         disabled: false,
       }}
       pane="sidebar"
@@ -568,6 +630,7 @@ it("renders the collapsible Hermes home header with counts and toggles collapse"
     expect(buttons[0]?.getAttribute("aria-label")).toBe("Hermes, Unavailable, 4, 1 needs input");
     expect(buttons[0]?.textContent).toContain("Hermes");
     expect(buttons[0]?.textContent).toContain("1 needs input");
+    expect(screen.container.querySelectorAll(".bg-warning-foreground")).toHaveLength(1);
     expect(buttons[0]?.textContent).toContain("4");
     expect(buttons[1]?.getAttribute("aria-label")).toBe("New conversation in Hermes");
     act(() => buttons[0]!.click());
@@ -596,7 +659,7 @@ it("renders the collapsible Hermes home header with counts and toggles collapse"
     expect(collapsedToggle.getAttribute("aria-label")).toBe(
       "Hermes, Unavailable, 4, 2 unchecked, unread",
     );
-    expect(screen.container.querySelector(".bg-success")).not.toBeNull();
+    expect(screen.container.querySelector(".bg-adaptive-emerald-600-400")).not.toBeNull();
   } finally {
     screen.unmount();
   }
@@ -756,7 +819,6 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       id: ThreadId.make("hermes-handed-off"),
       title: "Handed off to Hermes",
       modelSelection: {
-        provider: "hermes",
         model: "hermes-4",
         instanceId: ProviderInstanceId.make("hermes-default"),
       },
@@ -772,25 +834,15 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
         providers={[
           {
             instanceId: ProviderInstanceId.make("codex"),
-            driverKind: ProviderDriverKind.make("codex"),
+            driver: ProviderDriverKind.make("codex"),
             displayName: "Codex",
             enabled: true,
-            status: "ready",
-            message: null,
-            showBadge: false,
-            checkedAt: "2026-06-02T00:00:00.000Z",
-            models: [],
           },
           {
             instanceId: ProviderInstanceId.make("hermes-default"),
-            driverKind: ProviderDriverKind.make("hermes"),
+            driver: ProviderDriverKind.make("hermes"),
             displayName: "Hermes",
             enabled: true,
-            status: "ready",
-            message: null,
-            showBadge: false,
-            checkedAt: "2026-06-02T00:00:00.000Z",
-            models: [],
           },
         ]}
       />,

@@ -12575,7 +12575,6 @@
   "ade891d044b9530c": "Até amanhã",
   "97c0b0c6e873dc89": "{count, plural, one {{count} novo} other {{count} novos}}",
   "cefbcab009d74314": "{count, plural, one {{count} em execução} other {{count} em execução}}",
-  "45d2344f9f3e03d1": "{hidden} de {total} ocultos",
   "c7be5ef5492c1955": "{count, plural, one {Mostrar mais {count} thread fixada} other {Mostrar mais {count} threads fixadas}}",
   "3134603052b8f460": ", precisa de você",
   "18fc8976ddb6783d": ", falhou",

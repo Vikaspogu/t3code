@@ -135,6 +135,29 @@ describe("mobile themes", () => {
           `${appearance}: ${foreground} on ${surface}`,
         ).toBeGreaterThanOrEqual(4.5);
       }
+      for (const baseSurface of [
+        variables["--color-drawer"],
+        flattenThemeColor(
+          themeColorWithAlpha(
+            flattenThemeColor(variables["--color-subtle"], variables["--color-screen"]),
+            0.4,
+          ),
+          variables["--color-screen"],
+        ),
+      ]) {
+        const selectedAllButtonFill = flattenThemeColor(
+          themeColorWithAlpha(variables["--color-primary-text"], 0.04),
+          baseSurface,
+        );
+        const selectedAllBadgeFill = flattenThemeColor(
+          themeColorWithAlpha(variables["--color-primary-text"], 0.02),
+          selectedAllButtonFill,
+        );
+        expect(
+          contrastRatio(variables["--color-primary-text"], selectedAllBadgeFill),
+          `${appearance}: selected All badge on ${baseSurface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
       expect(
         contrastRatio(
           variables["--color-thread-selected-foreground"],

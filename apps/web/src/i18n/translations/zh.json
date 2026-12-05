@@ -12599,7 +12599,6 @@
   "ade891d044b9530c": "直到明天",
   "97c0b0c6e873dc89": "{count, plural, one {{count} 个新完成} other {{count} 个新完成}}",
   "cefbcab009d74314": "{count, plural, one {{count} 个运行中} other {{count} 个运行中}}",
-  "45d2344f9f3e03d1": "共 {total} 个，隐藏 {hidden} 个",
   "c7be5ef5492c1955": "{count, plural, other {再显示 {count} 个置顶线程}}",
   "3134603052b8f460": "，需要你处理",
   "18fc8976ddb6783d": "，失败",

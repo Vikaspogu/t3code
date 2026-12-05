@@ -287,7 +287,6 @@ import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { Button } from "./ui/button";
-import { Badge } from "./ui/badge";
 import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
 import { isInsideConfirmation } from "../shortcuts/dispatcher";
 import {
@@ -3837,13 +3836,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onClearSearch={clearThreadSearch}
             />
             {pinnedStatusEnabled && !isSearchingThreads ? (
-              <div className="space-y-1.5 px-2 pb-2">
-                <div className="flex items-center gap-1.5 px-1 text-3xs font-medium tracking-wide text-sidebar-muted-foreground uppercase">
+              <div className="space-y-1.5 pb-2">
+                <div className="flex items-center gap-1.5 px-1 text-3xs font-medium tracking-wide text-secondary-foreground uppercase">
                   <span>{gt("Conversations")}</span>
                   <span aria-hidden className="opacity-45">
                     /
                   </span>
-                  <span>
+                  <span
+                    className={
+                      activeConversationLens === "all"
+                        ? "text-primary-text"
+                        : activeConversationLens === "needs-you"
+                          ? "text-warning-foreground"
+                          : activeConversationLens === "completed"
+                            ? "text-success-foreground"
+                            : "text-info-foreground"
+                    }
+                  >
                     {conversationLenses.find(([lens]) => lens === activeConversationLens)?.[1]}
                   </span>
                 </div>
@@ -3851,7 +3860,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   <div
                     role="radiogroup"
                     aria-label={gt("Filter loaded conversations")}
-                    className="grid h-9 grid-cols-4 gap-0.5 rounded-lg border border-sidebar-border/70 bg-gradient-to-b from-muted/80 to-muted/35 p-0.5"
+                    className="flex min-h-9 flex-wrap items-center gap-0.5 rounded-lg border border-sidebar-border/70 bg-gradient-to-b from-muted/45 to-muted/20 p-0.5 dark:from-muted/80 dark:to-muted/35"
                     onKeyDown={(event) => {
                       const currentIndex = conversationLenses.findIndex(
                         ([lens]) => lens === activeConversationLens,
@@ -3882,9 +3891,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }}
                   >
                     {conversationLenses.map(([lens, label, count, Icon]) => {
-                      const attention = lens === "needs-you" && count > 0;
-                      const hasCompleted = lens === "completed" && count > 0;
-                      const hasRunning = lens === "running" && count > 0;
+                      const selected = activeConversationLens === lens;
+                      const attention = lens === "needs-you" && (count > 0 || selected);
+                      const hasCompleted = lens === "completed" && (count > 0 || selected);
+                      const hasRunning = lens === "running" && (count > 0 || selected);
                       return (
                         <Tooltip key={lens}>
                           <TooltipTrigger
@@ -3892,35 +3902,52 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               <button
                                 type="button"
                                 role="radio"
-                                aria-checked={activeConversationLens === lens}
+                                aria-checked={selected}
                                 aria-label={`${label} ${count > 99 ? "99+" : count}`}
-                                tabIndex={activeConversationLens === lens ? 0 : -1}
+                                tabIndex={selected ? 0 : -1}
                                 className={cn(
-                                  "flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-transparent px-1 text-sidebar-muted-foreground outline-none hover:bg-accent/35 hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-checked:border-sidebar-border aria-checked:bg-accent/45 aria-checked:text-sidebar-foreground aria-checked:shadow-xs",
-                                  attention && "text-warning-foreground",
-                                  hasCompleted && "text-success-foreground",
-                                  hasRunning && "text-info-foreground",
+                                  "flex h-7 min-w-fit flex-1 cursor-pointer items-center justify-center gap-0.5 rounded-md border border-transparent px-0.5 text-sidebar-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-checked:shadow-xs",
+                                  selected
+                                    ? lens === "all"
+                                      ? "border-primary/35 bg-primary/2 text-primary-text hover:bg-primary/4 dark:bg-primary/8 dark:hover:bg-primary/12"
+                                      : lens === "needs-you"
+                                        ? "border-warning/35 bg-warning/2 text-warning-foreground hover:bg-warning/4 dark:bg-warning/15 dark:hover:bg-warning/20"
+                                        : lens === "completed"
+                                          ? "border-success/35 bg-success/6 text-success-foreground hover:bg-success/8 dark:bg-success/15 dark:hover:bg-success/20"
+                                          : "border-info/35 bg-info/8 text-info-foreground hover:bg-info/12 dark:bg-info/15 dark:hover:bg-info/20"
+                                    : "hover:bg-accent/35 hover:text-sidebar-foreground",
                                 )}
                                 onClick={() => setConversationLens(lens)}
                               />
                             }
                           >
-                            <Icon aria-hidden className="size-3.5 shrink-0" />
-                            <Badge
+                            <Icon
                               aria-hidden
-                              size="sm"
-                              variant={
-                                attention
-                                  ? "warning"
-                                  : lens === "completed"
-                                    ? "success"
-                                    : lens === "running"
-                                      ? "info"
-                                      : "secondary"
-                              }
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                lens === "all" && selected && "text-primary-text",
+                                attention && "text-warning-foreground",
+                                hasCompleted && "text-success-foreground",
+                                hasRunning && "text-info-foreground",
+                              )}
+                            />
+                            <span
+                              aria-hidden
+                              className={cn(
+                                "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-sm border px-0.5 text-3xs leading-none font-medium tracking-tight whitespace-nowrap tabular-nums",
+                                lens === "all" && selected
+                                  ? "border-primary/30 bg-primary/1 text-primary-text dark:bg-primary/6"
+                                  : attention
+                                    ? "border-warning/30 bg-warning/1 text-warning-foreground dark:bg-warning/12"
+                                    : hasCompleted
+                                      ? "border-success/30 bg-success/3 text-success-foreground dark:bg-success/12"
+                                      : hasRunning
+                                        ? "border-info/30 bg-info/4 text-info-foreground dark:bg-info/12"
+                                        : "border-transparent bg-secondary text-secondary-foreground",
+                              )}
                             >
                               {count > 99 ? "99+" : count}
-                            </Badge>
+                            </span>
                           </TooltipTrigger>
                           <TooltipPopup side="bottom">{label}</TooltipPopup>
                         </Tooltip>

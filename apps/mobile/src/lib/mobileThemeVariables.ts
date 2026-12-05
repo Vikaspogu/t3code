@@ -85,7 +85,14 @@ function platformThemeVariables(
         )
       : variables["--color-grouped-card"];
   const readableOnCard = (role: (typeof CARD_TEXT_ROLES)[number]) =>
-    [role, themeColorWithContrast(variables[role], groupedCard)] as const;
+    [
+      role,
+      themeColorWithContrast(
+        variables[role],
+        groupedCard,
+        role === "--color-primary-text" ? 5 : 4.5,
+      ),
+    ] as const;
   return {
     ...variables,
     ...Object.fromEntries(CARD_TEXT_ROLES.map(readableOnCard)),

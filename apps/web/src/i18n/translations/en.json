@@ -12584,7 +12584,6 @@
   "ade891d044b9530c": "Until tomorrow",
   "97c0b0c6e873dc89": "{count, plural, one {{count} new} other {{count} new}}",
   "cefbcab009d74314": "{count, plural, one {{count} working} other {{count} working}}",
-  "45d2344f9f3e03d1": "{hidden} of {total}",
   "c7be5ef5492c1955": "{count, plural, one {Show {count} more pin} other {Show {count} more pins}}",
   "3134603052b8f460": ", needs you",
   "18fc8976ddb6783d": ", failed",

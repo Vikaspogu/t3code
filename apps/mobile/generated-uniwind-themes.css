@@ -110,6 +110,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -150,6 +151,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -198,7 +200,7 @@
       --color-prominent-action: #f5f5f5;
       --color-prominent-action-foreground: #0a0a0a;
       --color-primary-foreground: #ffffff;
-      --color-primary-text: #4b7cf3;
+      --color-primary-text: #5886f4;
       --color-primary-shadow: #000000;
       --color-secondary: #111111;
       --color-secondary-foreground: #f5f5f5;
@@ -273,6 +275,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -313,6 +316,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -361,7 +365,7 @@
       --color-prominent-action: #501854;
       --color-prominent-action-foreground: #fdf7fd;
       --color-primary-foreground: #ffffff;
-      --color-primary-text: #aa1e5d;
+      --color-primary-text: #9e1c56;
       --color-primary-shadow: #000000;
       --color-secondary: #f1c4e6;
       --color-secondary-foreground: #77347c;
@@ -436,6 +440,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -476,6 +481,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -524,7 +530,7 @@
       --color-prominent-action: #fbd0e8;
       --color-prominent-action-foreground: #a3004c;
       --color-primary-foreground: #fbd0e8;
-      --color-primary-text: #d07ea4;
+      --color-primary-text: #d589ac;
       --color-primary-shadow: #000000;
       --color-secondary: #362d3d;
       --color-secondary-foreground: #d4c7e1;
@@ -599,6 +605,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -639,6 +646,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -687,7 +695,7 @@
       --color-prominent-action: #8f6410;
       --color-prominent-action-foreground: #fffaff;
       --color-primary-foreground: #fffaff;
-      --color-primary-text: #8d6210;
+      --color-primary-text: #835b0f;
       --color-primary-shadow: #000000;
       --color-secondary: #e2ede7;
       --color-secondary-foreground: #241523;
@@ -762,6 +770,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -802,6 +811,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -925,6 +935,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -965,6 +976,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -1013,7 +1025,7 @@
       --color-prominent-action: #0a6f75;
       --color-prominent-action-foreground: #fffaff;
       --color-primary-foreground: #fffaff;
-      --color-primary-text: #0a6f75;
+      --color-primary-text: #0a6e74;
       --color-primary-shadow: #000000;
       --color-secondary: #e4ecf2;
       --color-secondary-foreground: #241523;
@@ -1088,6 +1100,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -1128,6 +1141,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -1251,6 +1265,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -1291,6 +1306,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -1414,6 +1430,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -1454,6 +1471,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -1502,7 +1520,7 @@
       --color-prominent-action: #f78a7a;
       --color-prominent-action-foreground: #241523;
       --color-primary-foreground: #241523;
-      --color-primary-text: #f78a7a;
+      --color-primary-text: #f89587;
       --color-primary-shadow: #000000;
       --color-secondary: #513728;
       --color-secondary-foreground: #fffaff;
@@ -1577,6 +1595,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -1617,6 +1636,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -1740,6 +1760,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -1780,6 +1801,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -1903,6 +1925,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -1943,6 +1966,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -1991,7 +2015,7 @@
       --color-prominent-action: #2563eb;
       --color-prominent-action-foreground: #ffffff;
       --color-primary-foreground: #ffffff;
-      --color-primary-text: #2563eb;
+      --color-primary-text: #235ee0;
       --color-primary-shadow: #000000;
       --color-secondary: #f1f5f9;
       --color-secondary-foreground: #0f172a;
@@ -2066,6 +2090,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -2106,6 +2131,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -2154,7 +2180,7 @@
       --color-prominent-action: #60a5fa;
       --color-prominent-action-foreground: #0f172a;
       --color-primary-foreground: #0f172a;
-      --color-primary-text: #60a5fa;
+      --color-primary-text: #62a6fa;
       --color-primary-shadow: #000000;
       --color-secondary: #1e293b;
       --color-secondary-foreground: #f1f5f9;
@@ -2229,6 +2255,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -2269,6 +2296,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -2392,6 +2420,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -2432,6 +2461,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -2555,6 +2585,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -2595,6 +2626,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
@@ -2643,7 +2675,7 @@
       --color-prominent-action: #007a6f;
       --color-prominent-action-foreground: #ffffff;
       --color-primary-foreground: #ffffff;
-      --color-primary-text: #007a6f;
+      --color-primary-text: #007268;
       --color-primary-shadow: #000000;
       --color-secondary: #eeeeed;
       --color-secondary-foreground: #1c1917;
@@ -2718,6 +2750,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 12%);
       --color-adaptive-emerald-600-400: oklch(59.6% 0.145 163.225);
       --color-adaptive-emerald-700-300: oklch(50.8% 0.118 165.612);
+      --color-adaptive-emerald-800-300: oklch(43.2% 0.095 166.913);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(66.7% 0.295 322.15 / 50%);
       --color-adaptive-fuchsia-600-300: oklch(59.1% 0.293 322.896);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 12%);
@@ -2758,6 +2791,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(68.5% 0.169 237.323 / 25%);
       --color-adaptive-sky-600-400: oklch(58.8% 0.158 241.966);
       --color-adaptive-sky-700-300: oklch(50% 0.134 242.749);
+      --color-adaptive-sky-800-300: oklch(44.3% 0.11 240.79);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 12%);
       --color-adaptive-violet-600-400: oklch(54.1% 0.281 293.009);
       --color-adaptive-violet-700-300: oklch(49.1% 0.27 292.581);
@@ -2881,6 +2915,7 @@
       --color-adaptive-emerald-500-a12-a16: oklch(69.6% 0.17 162.48 / 16%);
       --color-adaptive-emerald-600-400: oklch(76.5% 0.177 163.223);
       --color-adaptive-emerald-700-300: oklch(84.5% 0.143 164.978);
+      --color-adaptive-emerald-800-300: oklch(84.5% 0.143 164.978);
       --color-adaptive-fuchsia-500-a50-300-a40: oklch(83.3% 0.145 321.434 / 40%);
       --color-adaptive-fuchsia-600-300: oklch(83.3% 0.145 321.434);
       --color-adaptive-indigo-500-a12-a16: oklch(58.5% 0.233 277.117 / 16%);
@@ -2921,6 +2956,7 @@
       --color-adaptive-sky-500-a25-400-a25: oklch(74.6% 0.16 232.661 / 25%);
       --color-adaptive-sky-600-400: oklch(74.6% 0.16 232.661);
       --color-adaptive-sky-700-300: oklch(82.8% 0.111 230.318);
+      --color-adaptive-sky-800-300: oklch(82.8% 0.111 230.318);
       --color-adaptive-violet-500-a12-a16: oklch(60.6% 0.25 292.717 / 16%);
       --color-adaptive-violet-600-400: oklch(70.2% 0.183 293.541);
       --color-adaptive-violet-700-300: oklch(81.1% 0.111 293.571);
