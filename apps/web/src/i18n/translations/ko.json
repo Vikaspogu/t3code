@@ -12521,7 +12521,6 @@
   "ade891d044b9530c": "내일까지",
   "97c0b0c6e873dc89": "{count, plural, one {{count}개 신규} other {{count}개 신규}}",
   "cefbcab009d74314": "{count, plural, one {{count}개 작업 중} other {{count}개 작업 중}}",
-  "45d2344f9f3e03d1": "{total}개 중 {hidden}개 숨김",
   "c7be5ef5492c1955": "{count, plural, other {고정된 스레드 {count}개 더 보기}}",
   "3134603052b8f460": ", 응답 필요",
   "18fc8976ddb6783d": ", 실패",

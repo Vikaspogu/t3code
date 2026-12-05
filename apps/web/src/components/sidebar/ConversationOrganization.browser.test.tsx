@@ -1,3 +1,4 @@
+import "@fontsource-variable/inter";
 import "~/index.css";
 import type { ComponentProps } from "react";
 import { Schema } from "effect";
@@ -24,6 +25,7 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { T3_CHAT_THEME, getThemeColorsForAppearance } from "@t3tools/shared/themePalettes";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
@@ -918,19 +920,191 @@ it("caps large filter counts and supports keyboard lens navigation", async () =>
   await using screen = await mount();
   const all = screen.getByRole("radio", { name: "All 99+" });
   const needsInput = screen.getByRole("radio", { name: "Needs input 1" });
+  const completed = screen.getByRole("radio", { name: "Completed 0" });
+  const running = screen.getByRole("radio", { name: "Running 0" });
   expect(all.element().textContent).toContain("99+");
-  expect(needsInput.element().className).toContain("text-warning-foreground");
+  const sidebarElement = all.element().closest<HTMLElement>('[data-slot="sidebar-wrapper"]');
+  expect(sidebarElement).not.toBeNull();
+  const allElement = all.element();
+  const allIcon = allElement.querySelector("svg");
+  const allBadge = allElement.querySelector("span");
+  expect(allIcon).not.toBeNull();
+  expect(allBadge).not.toBeNull();
+  const previousRootFontSize = document.documentElement.style.fontSize;
+  sidebarElement!.style.width = "208px";
+  sidebarElement!.style.borderRight = "1px solid transparent";
+  try {
+    await document.fonts.load('500 12px "Inter Variable"', "99+");
+    for (const fontFamily of ['"Inter Variable"', "system-ui", "Arial"]) {
+      sidebarElement!.style.fontFamily = fontFamily;
+      for (const fontSize of ["16px", "17px", "18px", "20px"]) {
+        document.documentElement.style.fontSize = fontSize;
+        const buttonRect = allElement.getBoundingClientRect();
+        const buttonStyle = getComputedStyle(allElement);
+        const innerLeft = buttonRect.left + Number.parseFloat(buttonStyle.borderLeftWidth);
+        const innerRight = buttonRect.right - Number.parseFloat(buttonStyle.borderRightWidth);
+        const iconRect = allIcon!.getBoundingClientRect();
+        const badgeRect = allBadge!.getBoundingClientRect();
+        expect(iconRect.left).toBeGreaterThanOrEqual(innerLeft - 0.5);
+        expect(badgeRect.right).toBeLessThanOrEqual(innerRight + 0.5);
+        const badgeStyle = getComputedStyle(allBadge!);
+        const badgeInnerLeft = badgeRect.left + Number.parseFloat(badgeStyle.borderLeftWidth);
+        const badgeInnerRight = badgeRect.right - Number.parseFloat(badgeStyle.borderRightWidth);
+        const badgeTextRange = document.createRange();
+        badgeTextRange.selectNodeContents(allBadge!);
+        const badgeTextRect = badgeTextRange.getBoundingClientRect();
+        expect(badgeTextRect.left).toBeGreaterThanOrEqual(badgeInnerLeft - 0.5);
+        expect(badgeTextRect.right).toBeLessThanOrEqual(badgeInnerRight + 0.5);
+      }
+    }
+  } finally {
+    document.documentElement.style.fontSize = previousRootFontSize;
+    sidebarElement!.style.removeProperty("font-family");
+    sidebarElement!.style.removeProperty("width");
+    sidebarElement!.style.removeProperty("border-right");
+  }
+  expect(all.element().className).toContain("border-primary/35");
+  expect(all.element().className).toContain("bg-primary/2");
+  expect(all.element().className).toContain("text-primary-text");
+  const root = document.documentElement;
+  const previousThemeId = root.dataset.themeId;
+  const wasDark = root.classList.contains("dark");
+  const themeVariableNames = new Set<string>();
+  root.dataset.themeId = "t3-chat";
+  sidebarElement!.dataset.appSidebar = "";
+  sidebarElement!.classList.add("bg-sidebar");
+  try {
+    const applyAppearance = (appearance: "light" | "dark") => {
+      root.classList.toggle("dark", appearance === "dark");
+      for (const [name, value] of Object.entries(
+        getThemeColorsForAppearance(T3_CHAT_THEME, appearance) ?? {},
+      )) {
+        const cssVar = `--app-theme-${name.replace(/[A-Z]/g, (char) => `-${char.toLowerCase()}`)}`;
+        themeVariableNames.add(cssVar);
+        root.style.setProperty(cssVar, value);
+      }
+    };
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext("2d")!;
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = cssColor;
+      context.fillRect(0, 0, 1, 1);
+      const [r = 0, g = 0, b = 0, a = 0] = context.getImageData(0, 0, 1, 1).data;
+      return [r, g, b, a / 255];
+    };
+    const compositeRgba = (
+      bg: [number, number, number, number],
+      fg: [number, number, number, number],
+    ): [number, number, number, number] => [
+      bg[0] * (1 - fg[3]) + fg[0] * fg[3],
+      bg[1] * (1 - fg[3]) + fg[1] * fg[3],
+      bg[2] * (1 - fg[3]) + fg[2] * fg[3],
+      1,
+    ];
+    const luminance = ([r, g, b]: [number, number, number, number]): number => {
+      const channel = (value: number): number => {
+        const normalized = value / 255;
+        return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    };
+    const measureBadgeContrast = (buttonEl: Element): number => {
+      const radiogroup = buttonEl.closest<HTMLElement>('[role="radiogroup"]')!;
+      const badgeEl = buttonEl.querySelector<HTMLElement>("span")!;
+      const sidebarBg = parseRgba(getComputedStyle(sidebarElement!).backgroundColor);
+      const gradientMatches =
+        getComputedStyle(radiogroup).backgroundImage.match(
+          /(?:rgba?|oklch|oklab|color)\([^)]*\)/g,
+        ) ?? [];
+      expect(gradientMatches.length).toBeGreaterThanOrEqual(2);
+      const barBgs = gradientMatches.map((stop) => compositeRgba(sidebarBg, parseRgba(stop)));
+      const buttonFill = parseRgba(getComputedStyle(buttonEl).backgroundColor);
+      const badgeFill = parseRgba(getComputedStyle(badgeEl).backgroundColor);
+      const badgeText = parseRgba(getComputedStyle(badgeEl).color);
+      return Math.min(
+        ...barBgs.map((barBg) => {
+          const buttonBg = compositeRgba(barBg, buttonFill);
+          const badgeBg = compositeRgba(buttonBg, badgeFill);
+          const badgeFg = compositeRgba(badgeBg, badgeText);
+          const l1 = luminance(badgeBg);
+          const l2 = luminance(badgeFg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        }),
+      );
+    };
+    const tokenProbe = document.createElement("span");
+    sidebarElement!.appendChild(tokenProbe);
+    try {
+      for (const appearance of ["light", "dark"] as const) {
+        applyAppearance(appearance);
+        const sidebarBg = parseRgba(getComputedStyle(sidebarElement!).backgroundColor);
+        for (const tokenClass of [
+          "text-primary-text",
+          "text-warning-foreground",
+          "text-error-foreground",
+          "text-success-foreground",
+          "text-info-foreground",
+        ]) {
+          tokenProbe.className = tokenClass;
+          const tokenFg = compositeRgba(sidebarBg, parseRgba(getComputedStyle(tokenProbe).color));
+          const l1 = luminance(sidebarBg);
+          const l2 = luminance(tokenFg);
+          expect((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(measureBadgeContrast(allElement)).toBeGreaterThanOrEqual(4.5);
+        expect(measureBadgeContrast(needsInput.element())).toBeGreaterThanOrEqual(4.5);
+        await userEvent.hover(all);
+        expect(measureBadgeContrast(allElement)).toBeGreaterThanOrEqual(4.5);
+        await userEvent.unhover(all);
+      }
+    } finally {
+      tokenProbe.remove();
+    }
+  } finally {
+    root.classList.toggle("dark", wasDark);
+    delete sidebarElement!.dataset.appSidebar;
+    sidebarElement!.classList.remove("bg-sidebar");
+    if (previousThemeId === undefined) {
+      delete root.dataset.themeId;
+    } else {
+      root.dataset.themeId = previousThemeId;
+    }
+    for (const cssVar of themeVariableNames) {
+      root.style.removeProperty(cssVar);
+    }
+  }
+  expect(needsInput.element().className).toContain("border-transparent");
+  expect(needsInput.element().querySelector("span")?.className).toContain(
+    "text-warning-foreground",
+  );
+  expect(needsInput.element().querySelector("svg")?.getAttribute("class")).toContain(
+    "text-warning-foreground",
+  );
+  expect(completed.element().querySelector("svg")?.getAttribute("class")).not.toContain(
+    "text-success-foreground",
+  );
+  expect(running.element().querySelector("svg")?.getAttribute("class")).not.toContain(
+    "text-info-foreground",
+  );
   await userEvent.hover(needsInput);
   await expect.element(screen.getByText("Needs input", { exact: true })).toBeVisible();
 
   await userEvent.click(all);
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(needsInput).toHaveAttribute("aria-checked", "true");
+  expect(needsInput.element().className).toContain("border-warning/35");
   await expect.element(needsInput).toHaveFocus();
   await userEvent.keyboard("{End}");
   await expect
     .element(screen.getByRole("radio", { name: "Running 0" }))
     .toHaveAttribute("aria-checked", "true");
+  expect(running.element().className).toContain("border-info/35");
+  expect(running.element().querySelector("svg")?.getAttribute("class")).toContain(
+    "text-info-foreground",
+  );
   await userEvent.keyboard("{Home}");
   await expect.element(all).toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{ArrowLeft}");
@@ -1352,7 +1526,7 @@ it("summarizes every collapsed pin, discloses hidden pins, and keeps a visited f
   expect(screen.getByText("1 failed", { exact: true }).elements()).toHaveLength(1);
   expect(screen.getByText("1 new", { exact: true }).elements()).toHaveLength(1);
   expect(screen.getByText("1 working", { exact: true }).elements()).toHaveLength(1);
-  expect(screen.getByText("3 of 4", { exact: true }).elements()).toHaveLength(1);
+  expect(screen.getByText("+3", { exact: true }).elements()).toHaveLength(1);
   expect(screen.getByText("Failed monitor", { exact: true }).elements()).toHaveLength(1);
   expect(screen.getByText("Finished digest", { exact: true }).elements()).toHaveLength(0);
 
@@ -1386,7 +1560,7 @@ it("summarizes every collapsed pin, discloses hidden pins, and keeps a visited f
   expect(screen.getByText("Failed monitor", { exact: true }).elements()).toHaveLength(1);
   await expect.element(screen.getByText("Failed", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("agent stopped", { exact: true })).toBeVisible();
-  await expect.element(screen.getByText("3 of 4", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("+3", { exact: true })).toBeVisible();
   const failedRow = screen
     .getByTestId("sidebar-row-card")
     .elements()

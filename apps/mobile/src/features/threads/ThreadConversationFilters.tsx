@@ -127,7 +127,7 @@ export function ThreadConversationFilters(props: {
   const { lens } = controller.filter;
   const sidebarPane = props.pane === "sidebar";
   const containerWidth = measuredWidth ?? props.width ?? (sidebarPane ? 280 : windowWidth);
-  const availableWidth = containerWidth - (sidebarPane ? 24 : 40);
+  const availableWidth = containerWidth - (sidebarPane ? 34 : 50);
   const twoRows = availableWidth < 328;
   const lenses = [
     {
@@ -135,32 +135,53 @@ export function ThreadConversationFilters(props: {
       label: gt("All", { $context: "conversation activity filter" }),
       count: counts.all,
       icon: "bubble.left.and.bubble.right" as const,
-      badgeClassName: "bg-surface-elevated",
+      activeButtonClassName: "border-primary-text/40 bg-primary-text/4 shadow-xs",
+      activeIconClassName: "accent-primary-text",
+      activeLabelClassName: "text-primary-text",
+      badgeClassName: "border-transparent bg-secondary",
+      activeBadgeClassName: "border-primary-text/35 bg-primary-text/2",
       badgeTextClassName: "text-foreground-secondary",
+      activeBadgeTextClassName: "text-primary-text",
     },
     {
       id: "needs-you" as const,
       label: gt("Needs input"),
       count: counts["needs-you"],
       icon: "bell.badge" as const,
-      badgeClassName: "bg-warning/15",
+      activeButtonClassName: "border-warning-foreground/40 bg-warning shadow-xs",
+      activeIconClassName: "accent-warning-foreground",
+      activeLabelClassName: "text-warning-foreground",
+      badgeClassName: "border-warning-border bg-warning",
+      activeBadgeClassName: "border-warning-foreground/40 bg-warning",
       badgeTextClassName: "text-warning-foreground",
+      activeBadgeTextClassName: "text-warning-foreground",
     },
     {
       id: "completed" as const,
       label: gt("Completed"),
       count: counts.completed,
       icon: "checkmark.circle" as const,
-      badgeClassName: "bg-primary/15",
-      badgeTextClassName: "text-primary",
+      activeButtonClassName:
+        "border-adaptive-emerald-600-400/45 bg-adaptive-emerald-600-400/6 shadow-xs",
+      activeIconClassName: "accent-adaptive-emerald-800-300",
+      activeLabelClassName: "text-adaptive-emerald-800-300",
+      badgeClassName: "border-adaptive-emerald-600-400/25 bg-adaptive-emerald-600-400/4",
+      activeBadgeClassName: "border-adaptive-emerald-600-400/45 bg-adaptive-emerald-600-400/4",
+      badgeTextClassName: "text-adaptive-emerald-800-300",
+      activeBadgeTextClassName: "text-adaptive-emerald-800-300",
     },
     {
       id: "running" as const,
       label: gt("Running"),
       count: counts.running,
       icon: "circle.dashed" as const,
-      badgeClassName: "bg-primary/15",
-      badgeTextClassName: "text-primary",
+      activeButtonClassName: "border-adaptive-sky-600-400/45 bg-adaptive-sky-500-a12-a16 shadow-xs",
+      activeIconClassName: "accent-adaptive-sky-800-300",
+      activeLabelClassName: "text-adaptive-sky-800-300",
+      badgeClassName: "border-adaptive-sky-500-a25-400-a25 bg-adaptive-sky-600-400/4",
+      activeBadgeClassName: "border-adaptive-sky-600-400/45 bg-adaptive-sky-600-400/4",
+      badgeTextClassName: "text-adaptive-sky-800-300",
+      activeBadgeTextClassName: "text-adaptive-sky-800-300",
     },
   ];
   return (
@@ -173,9 +194,15 @@ export function ThreadConversationFilters(props: {
         }
       }}
     >
-      <View className="flex-row flex-wrap items-stretch gap-1">
+      <View
+        className={cn(
+          "flex-row flex-wrap items-stretch gap-1 rounded-lg border p-1",
+          sidebarPane ? "border-drawer-border bg-drawer" : "border-border-subtle bg-subtle/40",
+        )}
+      >
         {lenses.map((item) => {
           const selected = lens === item.id;
+          const highlighted = item.id === "all" ? selected : selected || item.count > 0;
           return (
             <Pressable
               key={item.id}
@@ -183,12 +210,8 @@ export function ThreadConversationFilters(props: {
               accessibilityRole="button"
               accessibilityState={{ selected }}
               className={cn(
-                "min-w-0 flex-1 rounded-md px-2 py-1.5",
-                selected
-                  ? sidebarPane
-                    ? "bg-drawer-active"
-                    : "bg-surface-elevated"
-                  : "bg-transparent",
+                "min-w-0 flex-1 rounded-md border px-2 py-1.5",
+                selected ? item.activeButtonClassName : "border-transparent bg-transparent",
               )}
               onPress={() => controller.setLens(selected && item.id !== "all" ? "all" : item.id)}
               style={({ pressed }) => ({
@@ -202,19 +225,33 @@ export function ThreadConversationFilters(props: {
                   name={item.icon}
                   size={13}
                   tintColorClassName={
-                    selected
-                      ? sidebarPane
-                        ? "accent-drawer-foreground"
-                        : "accent-foreground"
+                    highlighted
+                      ? item.activeIconClassName
                       : sidebarPane
                         ? "accent-drawer-foreground-muted"
                         : "accent-foreground-muted"
                   }
                   type="monochrome"
                 />
-                <View className={cn("rounded-full px-1.5 py-0.5", item.badgeClassName)}>
+                <View
+                  className={cn(
+                    "rounded-full border px-1.5 py-0.5",
+                    selected
+                      ? item.activeBadgeClassName
+                      : highlighted
+                        ? item.badgeClassName
+                        : "border-transparent bg-secondary",
+                  )}
+                >
                   <Text
-                    className={cn("text-xs font-t3-medium", item.badgeTextClassName)}
+                    className={cn(
+                      "text-xs font-t3-medium",
+                      selected
+                        ? item.activeBadgeTextClassName
+                        : highlighted
+                          ? item.badgeTextClassName
+                          : "text-foreground-secondary",
+                    )}
                     style={{ fontSize: 10 }}
                   >
                     {item.count > 99 ? "99+" : item.count}
@@ -223,11 +260,10 @@ export function ThreadConversationFilters(props: {
               </View>
               <Text
                 className={cn(
-                  "mt-1 text-xs font-t3-medium",
+                  "mt-1 text-xs",
+                  selected ? "font-t3-bold" : "font-t3-medium",
                   selected
-                    ? sidebarPane
-                      ? "text-drawer-foreground"
-                      : "text-foreground"
+                    ? item.activeLabelClassName
                     : sidebarPane
                       ? "text-drawer-foreground-muted"
                       : "text-foreground-secondary",
@@ -356,12 +392,13 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
   ]
     .filter((entry): entry is string => entry !== null && entry.length > 0)
     .join(", ");
-  const disclosureAccessibilityLabel = item.dot
-    ? m(item.dot === "unread" ? HERMES_UNREAD_DOT_LABEL : SHELF_DOT_LABEL[item.dot], {
+  const visibleDot =
+    item.dot && !(item.dot === "attention" && attentionBadgeLabel) ? item.dot : null;
+  const disclosureAccessibilityLabel = visibleDot
+    ? m(visibleDot === "unread" ? HERMES_UNREAD_DOT_LABEL : SHELF_DOT_LABEL[visibleDot], {
         countLabel,
       })
     : countLabel;
-
   return (
     <View className={cn("mb-1.5 mt-3 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}>
       <Pressable
@@ -392,14 +429,18 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
         >
           {label}
         </Text>
-        {item.dot ? (
+        {visibleDot ? (
           <View
             aria-hidden
-            className={`size-1.5 shrink-0 rounded-full ${SHELF_DOT_CLASS_NAME[item.dot]}`}
+            className={`size-1.5 shrink-0 rounded-full ${SHELF_DOT_CLASS_NAME[visibleDot]}`}
           />
         ) : null}
         {attentionBadgeLabel ? (
-          <View className="rounded bg-warning/15 px-1.5 py-0.5">
+          <View className="flex-row items-center gap-1 rounded border border-warning-border bg-warning px-1.5 py-0.5">
+            <View
+              aria-hidden
+              className={cn("size-1.5 shrink-0 rounded-full", SHELF_DOT_CLASS_NAME.attention)}
+            />
             <Text
               className="text-xs font-t3-medium text-warning-foreground"
               style={{ fontSize: 10 }}

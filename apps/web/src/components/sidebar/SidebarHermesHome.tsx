@@ -81,7 +81,8 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
           aria-live="polite"
         >
           {props.attentionCount > 0 ? (
-            <span className="text-warning-foreground">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning/4 px-1.5 py-0.5 font-medium text-warning-foreground dark:bg-warning/12">
+              <span aria-hidden className="size-1.5 rounded-full bg-warning-foreground" />
               {gt("{count, plural, one {{count} needs you} other {{count} need you}}", {
                 count: props.attentionCount,
               })}
