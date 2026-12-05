@@ -4,6 +4,7 @@ import {
   agentsWaiting,
   nextThreadWake,
   openItemDueState,
+  openItemLinkHost,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   isAtomCommandInterrupted,
@@ -11,7 +12,12 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type EnvironmentId,
+  type OpenItem,
+  type OpenItemTransition,
+} from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
@@ -117,6 +123,7 @@ function OpenItemRow({
   const done = item.status === "done";
   const source = openItemSourceKind(item);
   const sourceUrl = openItemSourceUrl(item);
+  const linkHost = openItemLinkHost(item);
   const snooze = () => {
     const preset = resolveSnoozePreset({ kind: "at", day: "tomorrow", time: "09:00" }, new Date());
     if (preset !== null) onUpdate({ snoozedUntil: preset.snoozedUntil });
@@ -126,6 +133,11 @@ function OpenItemRow({
     <View>
       <View className="flex-row flex-wrap items-center gap-2 px-4 pt-3">
         <SourceBadge source={source} />
+        {linkHost !== null ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            {linkHost}
+          </Text>
+        ) : null}
         {needsReview ? (
           <Text textRole="caption" className="text-warning-foreground">
             {gt("Needs review")}
@@ -225,9 +237,16 @@ function OpenItemRow({
   );
 }
 
-function SourceHealthRow({ source }: { readonly source: OpenItemsSourceTask }) {
+function SourceHealthRow({
+  source,
+  onOpenThread,
+}: {
+  readonly source: OpenItemsSourceTask;
+  readonly onOpenThread: ReturnType<typeof useOpenLinkedThread>;
+}) {
   const gt = useGT();
-  const { task, kind } = source;
+  const { task } = source;
+  const threadId = task.threadId === null ? null : ThreadId.make(task.threadId);
   const status = !task.enabled
     ? gt("Off")
     : task.blockedByPolicy !== undefined
@@ -242,12 +261,9 @@ function SourceHealthRow({ source }: { readonly source: OpenItemsSourceTask }) {
   const unhealthy = task.enabled && (task.lastRunStatus === "failed" || task.blockedByPolicy);
   return (
     <View className="gap-1 px-4 py-3">
-      <View className="flex-row flex-wrap items-center gap-2">
-        <SourceBadge source={kind} />
-        <Text className="flex-1 text-foreground" numberOfLines={1}>
-          {task.title}
-        </Text>
-      </View>
+      <Text className="text-foreground" numberOfLines={1}>
+        {task.title}
+      </Text>
       <Text
         textRole="footnote"
         className={unhealthy ? "text-danger-foreground" : "text-foreground-muted"}
@@ -273,8 +289,18 @@ function SourceHealthRow({ source }: { readonly source: OpenItemsSourceTask }) {
       ) : null}
       {unhealthy ? (
         <Text textRole="footnote" className="text-foreground-muted">
-          {gt("Needs {cli} installed and signed in where T3 Code runs.", { cli: `${kind}-cli` })}
+          {gt("Check that the source CLIs are installed and signed in.")}
         </Text>
+      ) : null}
+      {threadId !== null ? (
+        <View className="flex-row">
+          <Button
+            size="compact"
+            tone="text"
+            label={gt("Open thread")}
+            onPress={() => onOpenThread({ environmentId: source.environmentId, threadId })}
+          />
+        </View>
       ) : null}
     </View>
   );
@@ -284,6 +310,7 @@ function SourcesSection() {
   const gt = useGT();
   const navigation = useNavigation();
   const sources = useAtomValue(openItemsSourceTasksAtom);
+  const openThread = useOpenLinkedThread();
   const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
     label: "scheduled task run",
     reportFailure: false,
@@ -305,7 +332,7 @@ function SourcesSection() {
     <ListSection title={gt("Sources")}>
       {sources.length === 0 ? (
         <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-          {gt("No Slack, Jira, or Outlook source tasks. Add one in Scheduled tasks.")}
+          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
         </Text>
       ) : (
         sources.map((source, index) => (
@@ -313,7 +340,7 @@ function SourcesSection() {
             key={`${source.environmentId}:${source.task.id}`}
             className={index > 0 ? "border-t border-border" : undefined}
           >
-            <SourceHealthRow source={source} />
+            <SourceHealthRow source={source} onOpenThread={openThread} />
           </View>
         ))
       )}

@@ -149,7 +149,7 @@ const legacyTask: ScheduledTask = {
   title: "Review issues",
   prompt: "Review open issues",
   enabled: true,
-  openItemsSource: null,
+  openItemsEnabled: false,
   schedule: { type: "interval", everyMs: 60_000 },
   projectId: ProjectId.make("project"),
   threadId: null,
@@ -168,9 +168,9 @@ const legacyTask: ScheduledTask = {
   runCount: 0,
 };
 
-describe("Open items source tasks", () => {
-  it("keeps Slack reports on a recurring schedule", () => {
-    const draft = { ...taskToDraft(legacyTask), openItemsSource: "slack" as const };
+describe("Open items tasks", () => {
+  it("keeps Open items reports on a recurring schedule", () => {
+    const draft = { ...taskToDraft(legacyTask), openItemsEnabled: true };
     expect(scheduleDraftErrors(draft)).toEqual([]);
     expect(scheduleDraftErrors({ ...draft, scheduleMode: "webhook" })[0]?.title).toBe(
       "Invalid Open items schedule",

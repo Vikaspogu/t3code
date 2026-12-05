@@ -303,7 +303,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
-    openItemsSource: task.openItemsSource ?? null,
+    openItemsEnabled: task.openItemsEnabled === true,
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2503,9 +2503,17 @@ const make = Effect.gen(function* () {
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
+      if (input.openItemsEnabled === true && input.bindToCurrentThread === true) {
+        return yield* failure(
+          "invalid_request",
+          "An Open items task runs in its own No project thread, so it cannot use bindToCurrentThread.",
+        );
+      }
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (input.openItemsEnabled !== true &&
+          parent !== undefined &&
+          parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2537,7 +2545,7 @@ const make = Effect.gen(function* () {
         prompt: input.prompt,
         enabled: input.enabled ?? true,
         schedule: input.schedule,
-        openItemsSource: input.openItemsSource ?? null,
+        openItemsEnabled: input.openItemsEnabled ?? false,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
@@ -2579,6 +2587,7 @@ const make = Effect.gen(function* () {
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
+        // Open items tasks live in No project, so the default list and ID lookups include them.
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -2591,7 +2600,9 @@ const make = Effect.gen(function* () {
           tasks: tasks
             .filter(
               (task) =>
-                (projectId === undefined || task.projectId === projectId) &&
+                (projectId === undefined ||
+                  task.projectId === projectId ||
+                  (input.projectId === undefined && task.openItemsEnabled === true)) &&
                 (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
             )
             .map((task) => scheduledTaskSummary(task, false)),
@@ -2603,6 +2614,15 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, ["runs"]);
         const existing = yield* loadScheduledTask(input.scheduledTaskId, limits);
         yield* assertLiveCallerForOtherProject(scope, parent, existing.projectId);
+        if (
+          input.bindToCurrentThread === true &&
+          (input.openItemsEnabled ?? existing.openItemsEnabled) === true
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "An Open items task runs in its own No project thread, so it cannot use bindToCurrentThread.",
+          );
+        }
         if (
           input.bindToCurrentThread === true &&
           (parent === undefined || parent.thread.projectId !== existing.projectId)
@@ -2644,9 +2664,9 @@ const make = Effect.gen(function* () {
           prompt: input.prompt ?? existing.prompt,
           enabled: input.enabled ?? existing.enabled,
           schedule: input.schedule ?? existing.schedule,
-          ...(input.openItemsSource === undefined
+          ...(input.openItemsEnabled === undefined
             ? {}
-            : { openItemsSource: input.openItemsSource }),
+            : { openItemsEnabled: input.openItemsEnabled }),
           projectId: existing.projectId,
           threadId,
           threadMode:

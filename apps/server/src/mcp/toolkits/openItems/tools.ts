@@ -13,7 +13,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 export const OpenItemsToolkit = Toolkit.make(
   Tool.make("t3_open_items_report", {
     description:
-      "For a scheduled Open items source task only: report actionable Slack, Jira, or Outlook messages after inspecting them with that source's installed CLI or MCP server. Include only concrete messages those tools returned. Repeat reports are deduplicated by task, conversation, and message id; the user's triage is preserved.",
+      "For a scheduled Open items task only: report actionable Slack, Jira, or Outlook messages after inspecting them with installed CLIs or MCP servers. Include only concrete messages those tools returned. Repeat reports are deduplicated by task, conversation, and message id; the user's triage is preserved.",
     parameters: OpenItemReportInput,
     success: OpenItemReportResult,
     failure: OrchestratorMcpFailure,

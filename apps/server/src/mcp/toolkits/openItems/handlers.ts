@@ -19,7 +19,7 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
       if (threadId === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: "Only an active scheduled Open items source run can report Open items.",
+          message: "Only an active scheduled Open items run can report Open items.",
         });
       }
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
@@ -33,12 +33,11 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
         if (
           task === undefined ||
           !task.enabled ||
-          task.openItemsSource === null ||
-          task.openItemsSource === undefined ||
+          task.openItemsEnabled !== true ||
           task.threadId !== threadId
         ) {
           return yield* new OpenItemError({
-            message: "Only this thread's scheduled Open items source task can report Open items.",
+            message: "Only this thread's scheduled Open items task can report Open items.",
           });
         }
         const projection = yield* threads
@@ -47,7 +46,7 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
         const run = projection.runs.find(ThreadManagementService.isActiveRun);
         if (run === undefined) {
           return yield* new OpenItemError({
-            message: "Only an active scheduled Open items source run can report Open items.",
+            message: "Only an active scheduled Open items run can report Open items.",
           });
         }
         const messages = yield* threads
@@ -58,7 +57,6 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
             message: "Only the active run for this scheduled task can report Open items.",
           });
         }
-        return { kind: task.openItemsSource, host: task.openItemsSourceHost ?? null };
       });
       const openItems = yield* OpenItems.OpenItemsService;
       return yield* openItems.report(input, () => authorize).pipe(Effect.mapError(serviceFailure));

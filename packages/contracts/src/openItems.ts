@@ -133,6 +133,7 @@ export type OpenItemDeleteResult = typeof OpenItemDeleteResult.Type;
 export const OpenItemReportProposal = Schema.Struct({
   title: OpenItemTitle,
   direction: OpenItemDirection,
+  source: OpenItemsSourceKind,
   conversationKey: sourceText(200),
   messageId: sourceText(320),
   url: sourceText(2048),
@@ -140,7 +141,7 @@ export const OpenItemReportProposal = Schema.Struct({
 });
 export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
 
-/** Source and task identity come from the authenticated scheduled task, not from message text. */
+/** Task identity comes from the authenticated scheduled task; each link is checked against its source. */
 export const OpenItemReportInput = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
   proposals: Schema.Array(OpenItemReportProposal).check(Schema.isMaxLength(50)),

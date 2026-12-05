@@ -60,6 +60,16 @@ export function openItemDueAtFromLocalDate(date: string): string | null {
   return /^\d{4}-/.test(iso) ? iso : null;
 }
 
+/** The Jira host a source item links to, shown so users see where the link goes. */
+export function openItemLinkHost(item: OpenItem): string | null {
+  if (item.source?.kind !== "jira") return null;
+  try {
+    return new URL(item.source.url).host;
+  } catch {
+    return null;
+  }
+}
+
 // Overdue first, then nearest due date, then oldest.
 export function compareOpen(a: OpenItem, b: OpenItem): number {
   const aDue = a.dueAt === null ? Infinity : at(a.dueAt);

@@ -153,10 +153,10 @@ it("keeps the last seven local days of history, newest first", () => {
 
 it("lists only scheduled tasks that report Open items", () => {
   const environmentId = EnvironmentId.make("laptop");
-  const slack = { id: "slack", openItemsSource: "slack" } as unknown as ScheduledTask;
-  const plain = { id: "plain", openItemsSource: null } as unknown as ScheduledTask;
+  const slack = { id: "slack", openItemsEnabled: true } as unknown as ScheduledTask;
+  const plain = { id: "plain" } as unknown as ScheduledTask;
 
   expect(
     openItemsSourceTasks([[environmentId, AsyncResult.success({ tasks: [slack, plain] })]]),
-  ).toEqual([{ environmentId, kind: "slack", task: slack }]);
+  ).toEqual([{ environmentId, task: slack }]);
 });

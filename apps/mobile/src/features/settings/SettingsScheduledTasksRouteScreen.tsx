@@ -10,16 +10,13 @@ import {
 import { readEnvironmentScope } from "../../state/session";
 import type {
   EnvironmentId,
-  OpenItemsSourceKind,
   ProjectId,
   ScheduledTask,
   ScheduledTaskThreadMode,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
 import {
-  DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
-  DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
-  DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
+  DEFAULT_OPEN_ITEMS_PROMPT,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   resolveEnvironmentMachineKind,
@@ -85,7 +82,6 @@ import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-en
 import {
   changeDraftProject,
   editDraft,
-  jiraSourceOrigin,
   parseIntervalMinutes,
   scheduledTaskDefaultModel,
   scheduleFromDraft,
@@ -206,12 +202,6 @@ function repeatLabel(
       .join(", ") || resolve(msg("Choose days"))
   );
 }
-
-const SOURCE_PROMPTS: Record<OpenItemsSourceKind, string> = {
-  slack: DEFAULT_SLACK_OPEN_ITEMS_PROMPT,
-  jira: DEFAULT_JIRA_OPEN_ITEMS_PROMPT,
-  outlook: DEFAULT_OUTLOOK_OPEN_ITEMS_PROMPT,
-};
 
 function FormField(props: {
   readonly label: string;
@@ -699,10 +689,9 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         ...draftForEnvironment(target.environmentId),
                         title: current.draft.title,
                         prompt: current.draft.prompt,
-                        openItemsSource: current.draft.openItemsSource,
-                        openItemsSourceHost: current.draft.openItemsSourceHost,
-                        ...(current.draft.openItemsSource != null
-                          ? { threadMode: "continue" as const }
+                        openItemsEnabled: current.draft.openItemsEnabled,
+                        ...(current.draft.openItemsEnabled
+                          ? { threadMode: "fresh_session" as const, workspace: "root" as const }
                           : {}),
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
@@ -757,17 +746,6 @@ function TaskForm({
   const locale = useLocale();
   const { readEditor } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
-  const sourceLabels = {
-    none: gt("None", { $context: "no Open items source" }),
-    slack: "Slack",
-    jira: "Jira",
-    outlook: "Outlook",
-  };
-  const sourceTitles: Record<OpenItemsSourceKind, string> = {
-    slack: gt("Slack Open items"),
-    jira: gt("Jira Open items"),
-    outlook: gt("Outlook Open items"),
-  };
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
@@ -894,10 +872,12 @@ function TaskForm({
     if (
       !draft.title.trim() ||
       !draft.prompt.trim() ||
-      !draft.projectId ||
+      (!draft.openItemsEnabled && !draft.projectId) ||
       !draft.modelSelection ||
       !schedule ||
-      (draft.workspace === "existing_worktree" && !draft.checkoutPath.trim())
+      (!draft.openItemsEnabled &&
+        draft.workspace === "existing_worktree" &&
+        !draft.checkoutPath.trim())
     ) {
       Dialog.alert(
         gt("Incomplete task"),
@@ -905,12 +885,12 @@ function TaskForm({
       );
       return;
     }
-    if (!projects.some((project) => project.id === draft.projectId)) {
+    if (!draft.openItemsEnabled && !projects.some((project) => project.id === draft.projectId)) {
       Dialog.alert(gt("Project unavailable"), gt("Choose a project in this environment."));
       return;
     }
     if (
-      draft.openItemsSource != null &&
+      draft.openItemsEnabled &&
       draft.schedule.mode !== "fixed_time" &&
       draft.schedule.mode !== "interval"
     ) {
@@ -920,27 +900,23 @@ function TaskForm({
       );
       return;
     }
-    const sourceHost = jiraSourceOrigin(draft);
-    if (draft.openItemsSource === "jira" && sourceHost === null) {
-      Dialog.alert(
-        gt("Invalid Jira URL"),
-        gt("Enter the HTTPS base address of your Jira site, such as https://jira.example.com."),
-      );
-      return;
-    }
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
-      projectId: draft.projectId,
+      // ponytail: the server swaps in its no-project workspace for Open items tasks, so any id works here.
+      projectId: draft.projectId ?? ("no-project" as ProjectId),
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
-      openItemsSource: draft.openItemsSource,
-      openItemsSourceHost: sourceHost,
+      openItemsEnabled: draft.openItemsEnabled,
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
-      ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
+      ...(draft.openItemsEnabled
+        ? { threadMode: "fresh_session" as const }
+        : offersThreadModes
+          ? { threadMode: draft.threadMode }
+          : {}),
       workspaceStrategy:
         draft.workspace === "root"
           ? { type: "root" }
@@ -968,6 +944,31 @@ function TaskForm({
     }
     onSaved();
   };
+
+  const toggleOpenItems = (on: boolean) =>
+    setDraft((current) => {
+      const defaultTitle = gt("Open items");
+      return on
+        ? {
+            ...current,
+            openItemsEnabled: true,
+            threadMode: "fresh_session",
+            threadId: null,
+            workspace: "root",
+            title: current.title.trim() ? current.title : defaultTitle,
+            prompt: current.prompt.trim() ? current.prompt : DEFAULT_OPEN_ITEMS_PROMPT,
+            schedule:
+              current.schedule.mode === "fixed_time" || current.schedule.mode === "interval"
+                ? current.schedule
+                : { ...current.schedule, mode: "interval", intervalMinutes: "15" },
+          }
+        : {
+            ...current,
+            openItemsEnabled: false,
+            threadMode: "new_thread",
+            threadId: null,
+          };
+    });
 
   return (
     <View className="gap-5">
@@ -1031,96 +1032,61 @@ function TaskForm({
         <SettingsSection
           title={gt("Open items")}
           footer={gt(
-            "Read the source with its read-only CLI, then add grounded follow-ups to Open items. The CLI must be installed and signed in on this environment.",
+            "Report follow-ups from Slack, Jira, or Outlook to Open items. The source CLI must be installed and signed in on this environment.",
           )}
         >
-          <SelectRow
-            label={gt("Source")}
-            value={sourceLabels[draft.openItemsSource ?? "none"]}
-            actions={(["none", "slack", "jira", "outlook"] as const).map((id) => ({
-              id,
-              title: sourceLabels[id],
-              state: (draft.openItemsSource ?? "none") === id ? "on" : undefined,
-            }))}
-            onSelect={(id) => {
-              const source = id === "none" ? null : (id as OpenItemsSourceKind);
-              setDraft((current) => {
-                const previous = current.openItemsSource;
-                const isDefault = (value: string, defaults: Record<OpenItemsSourceKind, string>) =>
-                  !value.trim() || (previous != null && value === defaults[previous]);
-                return {
-                  ...current,
-                  openItemsSource: source,
-                  threadMode: source ? "continue" : current.threadMode,
-                  title:
-                    source && isDefault(current.title, sourceTitles)
-                      ? sourceTitles[source]
-                      : current.title,
-                  prompt:
-                    source && isDefault(current.prompt, SOURCE_PROMPTS)
-                      ? SOURCE_PROMPTS[source]
-                      : current.prompt,
-                  schedule:
-                    source && !previous
-                      ? { ...current.schedule, mode: "interval", intervalMinutes: "15" }
-                      : current.schedule,
-                };
-              });
-            }}
-          />
-          {draft.openItemsSource === "jira" ? (
-            <FormField
-              label={gt("Jira URL")}
-              borderTop
-              disabled={saving}
-              keyboardType="url"
-              value={draft.openItemsSourceHost}
-              placeholder="https://jira.example.com"
-              onChange={(openItemsSourceHost) =>
-                setDraft((current) => ({ ...current, openItemsSourceHost }))
-              }
+          <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
+            <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+              {gt("Send to Open items")}
+            </Text>
+            <ThemedSwitch
+              accessibilityLabel={gt("Send to Open items")}
+              value={draft.openItemsEnabled}
+              onValueChange={toggleOpenItems}
             />
-          ) : null}
+          </View>
         </SettingsSection>
 
         <SettingsSection title={gt("Context", { $context: "section heading: project and model" })}>
-          <SelectRow
-            label={gt("Project")}
-            value={
-              projects.find((project) => project.id === draft.projectId)?.title ??
-              (projects.length ? gt("Choose project") : gt("No projects available"))
-            }
-            actions={projects.map((project) => ({
-              id: project.id,
-              title: project.title,
-              state: project.id === draft.projectId ? "on" : undefined,
-            }))}
-            onSelect={(id) => {
-              const project = projects.find((item) => item.id === id);
-              if (!project) return;
-              setEnvironmentDraft((current) => {
-                const keepsExplicitModel =
-                  current.modelSelectionIsExplicit &&
-                  (current.modelSelection === null ||
-                    !config?.settings ||
-                    resolveProjectProviderInstanceEnabled(
-                      config.settings,
-                      project.id,
-                      current.modelSelection.instanceId,
-                    ));
-                return {
-                  ...changeDraftProject(current, project.id),
-                  modelSelection: keepsExplicitModel
-                    ? current.modelSelection
-                    : scheduledTaskDefaultModel(config, project),
-                  modelSelectionIsExplicit: keepsExplicitModel,
-                };
-              });
-            }}
-          />
+          {draft.openItemsEnabled ? null : (
+            <SelectRow
+              label={gt("Project")}
+              value={
+                projects.find((project) => project.id === draft.projectId)?.title ??
+                (projects.length ? gt("Choose project") : gt("No projects available"))
+              }
+              actions={projects.map((project) => ({
+                id: project.id,
+                title: project.title,
+                state: project.id === draft.projectId ? "on" : undefined,
+              }))}
+              onSelect={(id) => {
+                const project = projects.find((item) => item.id === id);
+                if (!project) return;
+                setEnvironmentDraft((current) => {
+                  const keepsExplicitModel =
+                    current.modelSelectionIsExplicit &&
+                    (current.modelSelection === null ||
+                      !config?.settings ||
+                      resolveProjectProviderInstanceEnabled(
+                        config.settings,
+                        project.id,
+                        current.modelSelection.instanceId,
+                      ));
+                  return {
+                    ...changeDraftProject(current, project.id),
+                    modelSelection: keepsExplicitModel
+                      ? current.modelSelection
+                      : scheduledTaskDefaultModel(config, project),
+                    modelSelectionIsExplicit: keepsExplicitModel,
+                  };
+                });
+              }}
+            />
+          )}
           <PickerRow
             label={gt("Model")}
-            borderTop
+            borderTop={!draft.openItemsEnabled}
             value={
               modelOptions.find(
                 (option) =>
@@ -1192,69 +1158,72 @@ function TaskForm({
           ) : null}
         </SettingsSection>
 
-        <SettingsSection title={gt("Workspace")}>
-          <SelectRow
-            label={gt("Run in")}
-            value={
-              draft.workspace === "worktree"
-                ? gt("New worktree")
-                : draft.workspace === "root"
-                  ? gt("Project checkout")
-                  : gt("Specific checkout")
-            }
-            actions={[
-              {
-                id: "worktree",
-                title: gt("New worktree"),
-                state: draft.workspace === "worktree" ? "on" : undefined,
-              },
-              {
-                id: "root",
-                title: gt("Project checkout"),
-                state: draft.workspace === "root" ? "on" : undefined,
-              },
-              {
-                id: "existing_worktree",
-                title: gt("Specific checkout"),
-                state: draft.workspace === "existing_worktree" ? "on" : undefined,
-              },
-            ]}
-            onSelect={(id) => {
-              if (id === "worktree" || id === "root" || id === "existing_worktree")
-                setDraft((current) => ({ ...current, workspace: id }));
-            }}
-          />
-          {draft.workspace === "worktree" ? (
-            <PickerRow
-              label={gt("Base branch")}
-              value={resolveNewTaskBranchLabel(
-                {
-                  branchName: automaticBaseRefLoading ? null : worktreeBaseRef,
-                  startFromOrigin: draft.startFromOrigin,
-                  workspaceMode: "worktree",
-                },
-                m,
-              )}
-              borderTop
-              disabled={!draft.projectId || saving || dictationPending || environmentUnavailable}
-              onPress={() => navigation.navigate("SettingsScheduledTaskBranch")}
-            />
-          ) : null}
-          {draft.workspace === "existing_worktree" ? (
-            <FormField
-              label={gt("Checkout path")}
-              disabled={saving}
-              value={draft.checkoutPath}
-              borderTop
-              onChange={(checkoutPath) =>
-                setEnvironmentDraft((current) => ({
-                  ...current,
-                  checkoutPath: resolvePastedPath(current.checkoutPath, checkoutPath),
-                }))
+        {/* The server runs Open items tasks in its No project root, so a checkout does not apply. */}
+        {draft.openItemsEnabled ? null : (
+          <SettingsSection title={gt("Workspace")}>
+            <SelectRow
+              label={gt("Run in")}
+              value={
+                draft.workspace === "worktree"
+                  ? gt("New worktree")
+                  : draft.workspace === "root"
+                    ? gt("Project checkout")
+                    : gt("Specific checkout")
               }
+              actions={[
+                {
+                  id: "worktree",
+                  title: gt("New worktree"),
+                  state: draft.workspace === "worktree" ? "on" : undefined,
+                },
+                {
+                  id: "root",
+                  title: gt("Project checkout"),
+                  state: draft.workspace === "root" ? "on" : undefined,
+                },
+                {
+                  id: "existing_worktree",
+                  title: gt("Specific checkout"),
+                  state: draft.workspace === "existing_worktree" ? "on" : undefined,
+                },
+              ]}
+              onSelect={(id) => {
+                if (id === "worktree" || id === "root" || id === "existing_worktree")
+                  setDraft((current) => ({ ...current, workspace: id }));
+              }}
             />
-          ) : null}
-        </SettingsSection>
+            {draft.workspace === "worktree" ? (
+              <PickerRow
+                label={gt("Base branch")}
+                value={resolveNewTaskBranchLabel(
+                  {
+                    branchName: automaticBaseRefLoading ? null : worktreeBaseRef,
+                    startFromOrigin: draft.startFromOrigin,
+                    workspaceMode: "worktree",
+                  },
+                  m,
+                )}
+                borderTop
+                disabled={!draft.projectId || saving || dictationPending || environmentUnavailable}
+                onPress={() => navigation.navigate("SettingsScheduledTaskBranch")}
+              />
+            ) : null}
+            {draft.workspace === "existing_worktree" ? (
+              <FormField
+                label={gt("Checkout path")}
+                disabled={saving}
+                value={draft.checkoutPath}
+                borderTop
+                onChange={(checkoutPath) =>
+                  setEnvironmentDraft((current) => ({
+                    ...current,
+                    checkoutPath: resolvePastedPath(current.checkoutPath, checkoutPath),
+                  }))
+                }
+              />
+            ) : null}
+          </SettingsSection>
+        )}
 
         <SettingsSection title={gt("Schedule", { $context: "noun, section heading" })}>
           <View className="px-4 py-3">
