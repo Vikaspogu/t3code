@@ -35,7 +35,7 @@ import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -294,6 +294,7 @@ function OpenItemsHistory({
   readonly now: Date;
 }) {
   const gt = useGT();
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const history = openItemsWeekHistory(transitions, now);
   // Done today already offers Reopen; older closes are only reachable here.
   const reopenable = new Set(
@@ -305,32 +306,75 @@ function OpenItemsHistory({
     reopened: gt("Reopened"),
     dismissed: gt("Dismissed"),
   } satisfies Record<OpenItemTransition["kind"], string>;
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
   return (
     <section aria-label={gt("This week")} className="grid gap-2">
       <h2 className="font-medium text-muted-foreground text-xs">{gt("This week")}</h2>
-      <ul className="grid gap-1">
-        {history.map((transition) => (
-          <li key={transition.id} className="flex min-w-0 items-center gap-2 text-sm">
-            <Badge size="sm" variant="outline" className="shrink-0">
-              {kindLabels[transition.kind]}
-            </Badge>
-            <span className="min-w-0 flex-1 truncate">{transition.title}</span>
-            <span className="shrink-0 text-muted-foreground text-xs">
-              {formatRelativeTimeLabel(transition.createdAt, now.getTime())}
-            </span>
-            {actions.canWrite &&
-            transition.kind === "closed" &&
-            reopenable.delete(transition.itemId) ? (
-              <Button
-                size="compact"
-                variant="outline"
-                onClick={() => void actions.update({ id: transition.itemId, status: "open" })}
-              >
-                {gt("Reopen")}
-              </Button>
-            ) : null}
-          </li>
-        ))}
+      <ul className="grid gap-1.5">
+        {history.map((transition) => {
+          const closedByAgent = transition.kind === "closed" && transition.closedBy === "agent";
+          const evidence = transition.evidence?.trim() ?? "";
+          const hasEvidence = evidence.length > 0;
+          const expanded = expandedIds.has(transition.id);
+          return (
+            <li key={transition.id} className="grid gap-1 text-sm">
+              <div className="flex min-w-0 items-center gap-2">
+                <Badge
+                  size="sm"
+                  variant={closedByAgent ? "secondary" : "outline"}
+                  className="shrink-0"
+                >
+                  {closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]}
+                </Badge>
+                <span className="min-w-0 flex-1 truncate">{transition.title}</span>
+                <span className="shrink-0 text-muted-foreground text-xs">
+                  {formatRelativeTimeLabel(transition.createdAt, now.getTime())}
+                </span>
+                {actions.canWrite &&
+                transition.kind === "closed" &&
+                reopenable.delete(transition.itemId) ? (
+                  <Button
+                    size="compact"
+                    variant="outline"
+                    onClick={() => void actions.update({ id: transition.itemId, status: "open" })}
+                  >
+                    {gt("Reopen")}
+                  </Button>
+                ) : null}
+              </div>
+              {hasEvidence ? (
+                <div className="flex min-w-0 items-start gap-2 pl-2 text-muted-foreground text-xs">
+                  <span
+                    className={
+                      expanded
+                        ? "min-w-0 flex-1 whitespace-pre-wrap break-words"
+                        : "min-w-0 flex-1 truncate"
+                    }
+                  >
+                    {gt("Evidence: {quote}", { quote: evidence })}
+                  </span>
+                  <InlineButton
+                    tone="muted"
+                    aria-expanded={expanded}
+                    onClick={() => toggleExpanded(transition.id)}
+                  >
+                    {expanded ? gt("Collapse") : gt("Expand")}
+                  </InlineButton>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

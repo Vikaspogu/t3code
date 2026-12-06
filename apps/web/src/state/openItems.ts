@@ -12,11 +12,13 @@ import type {
   OpenItemId,
   OpenItemUpdateInput,
   OpenItem,
+  OpenItemSourceHealth,
   OpenItemTransition,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { nextSourceHealthWake } from "../components/openItems/openItemsBoard.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { usePrimarySettings } from "../hooks/useSettings";
@@ -27,6 +29,7 @@ import { useAtomCommand } from "./use-atom-command";
 
 const NO_OPEN_ITEMS: ReadonlyArray<OpenItem> = [];
 const NO_OPEN_ITEM_TRANSITIONS: ReadonlyArray<OpenItemTransition> = [];
+const NO_OPEN_ITEM_SOURCE_HEALTH: ReadonlyArray<OpenItemSourceHealth> = [];
 
 const openItemFailureMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -50,6 +53,7 @@ export function useOpenItems() {
     enabled,
     items: query.data?.items ?? NO_OPEN_ITEMS,
     transitions: query.data?.transitions ?? NO_OPEN_ITEM_TRANSITIONS,
+    sourceHealth: query.data?.sourceHealth ?? NO_OPEN_ITEM_SOURCE_HEALTH,
     error: query.error,
     // Disconnected means unknown, not empty: keep "Nothing open" hidden until a snapshot arrives.
     isPending: query.isPending || query.data === null,
@@ -63,6 +67,26 @@ export function useCanAddOpenItem(): boolean {
   const canWrite = useAtomValue(serverEnvironment.addOpenItem.permissionAtom(environmentId));
   return enabled && canWrite && environmentId !== null;
 }
+const sourceHealthKey = (
+  sourceHealth: ReadonlyArray<
+    Pick<
+      OpenItemSourceHealth,
+      | "scheduledTaskId"
+      | "source"
+      | "lastSuccessAt"
+      | "consecutiveFailures"
+      | "nextAllowedAt"
+      | "lastError"
+    >
+  >,
+) =>
+  sourceHealth
+    .map(
+      (entry) =>
+        `${entry.scheduledTaskId}:${entry.source}:${entry.lastSuccessAt ?? ""}:${entry.consecutiveFailures}:${entry.nextAllowedAt ?? ""}:${entry.lastError ?? ""}`,
+    )
+    .join("|");
+
 /** A clock that advances only when a group, badge, or due state can change, or on focus. */
 export function useOpenItemsClock(
   items: ReadonlyArray<OpenItem>,
@@ -73,6 +97,40 @@ export function useOpenItemsClock(
   const boundaryMs = nextOpenItemsBoundary(items, now).getTime();
   const wakeMs = nextThreadWake(threads, now);
   const boundaryPassed = useDeadlinePassed(boundaryMs < wakeMs ? boundaryMs : wakeMs);
+  if (boundaryPassed) setClockMs(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a sleeping laptop delays timers; focus re-reads the wall clock
+  useEffect(() => {
+    const onFocus = () => setClockMs(Date.now());
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  return new Date(clockMs);
+}
+
+/** Wall-clock reader for the open popover's source-health relative ages and retry countdowns. */
+export function useOpenItemsSourceHealthClock(
+  sourceHealth: ReadonlyArray<
+    Pick<
+      OpenItemSourceHealth,
+      | "scheduledTaskId"
+      | "source"
+      | "lastSuccessAt"
+      | "consecutiveFailures"
+      | "nextAllowedAt"
+      | "lastError"
+    >
+  >,
+): Date {
+  const healthKey = sourceHealthKey(sourceHealth);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const [lastKey, setLastKey] = useState(healthKey);
+  if (lastKey !== healthKey) {
+    setLastKey(healthKey);
+    setClockMs(() => Date.now());
+  }
+  const minuteMs = clockMs + 60_000;
+  const sourceWakeMs = nextSourceHealthWake(sourceHealth, clockMs);
+  const boundaryPassed = useDeadlinePassed(minuteMs < sourceWakeMs ? minuteMs : sourceWakeMs);
   if (boundaryPassed) setClockMs(() => Date.now());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a sleeping laptop delays timers; focus re-reads the wall clock
   useEffect(() => {

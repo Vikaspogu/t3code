@@ -50,6 +50,7 @@ vi.mock(import("../../state/openItems"), async () => {
       enabled: true,
       items: useSyncExternalStore(subscribe, () => state.items),
       transitions: state.transitions,
+      sourceHealth: [],
       error: null,
       isPending: false,
     }),
@@ -390,6 +391,15 @@ describe("OpenItemsPage", () => {
     ];
     state.transitions = [
       {
+        id: "t-2",
+        itemId: OpenItemId.make("agent-done"),
+        title: "Reply to Priya about rollout",
+        kind: "closed",
+        createdAt: new Date(2026, 11, 2, 11, 0).toISOString(),
+        closedBy: "agent",
+        evidence: "Priya: reviewed, thanks — shipping today.",
+      },
+      {
         id: "t-1",
         itemId: OpenItemId.make("old"),
         title: "Merged the docs fix",
@@ -420,6 +430,20 @@ describe("OpenItemsPage", () => {
       await expect.poll(() => state.items.map((item) => item.id)).toEqual(["local"]);
 
       const history = screen.getByRole("region", { name: "This week" });
+      await expect.element(history.getByText("Reply to Priya about rollout")).toBeInTheDocument();
+      await expect.element(history.getByText("Closed by agent")).toBeInTheDocument();
+      await expect
+        .element(history.getByText("Evidence: Priya: reviewed, thanks — shipping today."))
+        .toBeInTheDocument();
+      const expandButton = history.getByRole("button", { name: "Expand" });
+      await expect.element(expandButton).toHaveAttribute("aria-expanded", "false");
+      await userEvent.click(expandButton);
+      const collapseButton = history.getByRole("button", { name: "Collapse" });
+      await expect.element(collapseButton).toHaveAttribute("aria-expanded", "true");
+      await userEvent.click(collapseButton);
+      await expect
+        .element(history.getByRole("button", { name: "Expand" }))
+        .toHaveAttribute("aria-expanded", "false");
       await expect.element(history.getByText("Merged the docs fix")).toBeInTheDocument();
       expect(history.getByText("Too old to show").elements()).toHaveLength(0);
     } finally {
