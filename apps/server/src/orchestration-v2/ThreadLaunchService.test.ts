@@ -41,6 +41,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
@@ -58,6 +59,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -422,6 +424,7 @@ it.effect.each(
   ({ target, createdBy }) => {
     const harness = makeHarness();
     const layerScheduledTasks = ScheduledTasks.layer.pipe(
+      Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
       Layer.provide(
         Layer.mergeAll(
           harness.layer,
@@ -489,6 +492,7 @@ it.effect(
   () => {
     const harness = makeHarness();
     const layerScheduledTasks = ScheduledTasks.layer.pipe(
+      Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
       Layer.provide(
         Layer.mergeAll(
           harness.layer,
@@ -579,6 +583,7 @@ it.effect("leaves delegated tasks and workflow agent steps out of the top-level 
 it.effect("runs a thread-bound automation on the provider the thread uses now", () => {
   const harness = makeHarness({ adapters: [adapter, claudeAdapter] });
   const layerScheduledTasks = ScheduledTasks.layer.pipe(
+    Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
     Layer.provide(
       Layer.mergeAll(
         harness.layer,
@@ -1195,6 +1200,7 @@ function scratchHarness({ scratch = true }: { readonly scratch?: boolean } = {})
           } as never),
   });
   const layerScheduledTasks = ScheduledTasks.layer.pipe(
+    Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
     Layer.provide(
       Layer.mergeAll(
         harness.layer,

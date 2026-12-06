@@ -489,6 +489,8 @@ import {
   OpenItemAddInput,
   OpenItemDeleteInput,
   OpenItemDeleteResult,
+  OpenItemRetrySourceInput,
+  OpenItemSourceHealth,
   OpenItemError,
   OpenItemListInput,
   OpenItemListResult,
@@ -714,6 +716,7 @@ export const WS_METHODS = {
   openItemsAdd: "openItems.add",
   openItemsUpdate: "openItems.update",
   openItemsDelete: "openItems.delete",
+  openItemsRetrySource: "openItems.retrySource",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2638,6 +2641,12 @@ const WsOpenItemsDeleteRpc = Rpc.make(WS_METHODS.openItemsDelete, {
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 
+const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {
+  payload: OpenItemRetrySourceInput,
+  success: OpenItemSourceHealth,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2772,6 +2781,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenItemsAddRpc,
   WsOpenItemsUpdateRpc,
   WsOpenItemsDeleteRpc,
+  WsOpenItemsRetrySourceRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

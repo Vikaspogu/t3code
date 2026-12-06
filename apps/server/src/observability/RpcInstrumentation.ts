@@ -140,6 +140,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openItemsAdd]: "openItems",
   [WS_METHODS.openItemsUpdate]: "openItems",
   [WS_METHODS.openItemsDelete]: "openItems",
+  [WS_METHODS.openItemsRetrySource]: "openItems",
   [WS_METHODS.secretsAnswerRequest]: "secrets",
   [WS_METHODS.agentFeedbackAnswerRequest]: "agentFeedback",
   [WS_METHODS.guestShareCreate]: "guest-share",

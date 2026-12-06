@@ -6,6 +6,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
@@ -50,6 +51,8 @@ const provide = (
   openItemsEnabled = true,
   runTaskId: ScheduledTaskId | null = scheduledTaskId,
   enabled = true,
+  taskCreatedAt = "2026-01-01T00:00:00.000Z",
+  restartContinuation = false,
 ) =>
   call.pipe(
     Effect.provide(
@@ -65,6 +68,7 @@ const provide = (
                       threadId: taskThreadId,
                       openItemsEnabled,
                       enabled,
+                      createdAt: taskCreatedAt,
                     } as never,
                   ],
                 }),
@@ -73,21 +77,37 @@ const provide = (
               getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
               getThreadProjection: () =>
                 Effect.succeed({
-                  runs: [{ status: "running", userMessageId }],
+                  runs: restartContinuation
+                    ? [
+                        { id: "run:scheduled", status: "interrupted", userMessageId },
+                        {
+                          id: "run:continuation",
+                          status: "running",
+                          userMessageId: MessageId.make("message:continuation"),
+                          restartContinuationOfRunId: "run:scheduled",
+                        },
+                      ]
+                    : [{ status: "running", userMessageId }],
                 } as never),
               getMessagesById: () =>
                 Effect.succeed(
                   new Map([
                     [
                       userMessageId,
-                      { id: userMessageId, scheduledTaskId: runTaskId ?? undefined } as never,
+                      {
+                        id: userMessageId,
+                        scheduledTaskId: runTaskId ?? undefined,
+                        createdAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
+                      } as never,
                     ],
                   ]),
                 ),
             }),
             Layer.mock(OpenItems.OpenItemsService)({
               report: (_input, authorize) =>
-                authorize().pipe(Effect.as({ accepted: 0, duplicates: 0, rejected: [] })),
+                authorize().pipe(
+                  Effect.as({ accepted: 0, duplicates: 0, rejected: [], sources: [], checks: [] }),
+                ),
             }),
           ),
         ),
@@ -109,5 +129,22 @@ it.effect("reports only for the active run of the source task's own thread", () 
     expect(otherRun).toMatchObject({ code: "orchestration_error" });
     const pausedTask = yield* provide(threadId, true, scheduledTaskId, false);
     expect(pausedTask).toMatchObject({ code: "orchestration_error" });
+    const recreatedTask = yield* provide(
+      threadId,
+      true,
+      scheduledTaskId,
+      true,
+      "2026-01-03T00:00:00.000Z",
+    );
+    expect(recreatedTask).toMatchObject({ code: "orchestration_error" });
+    const resumedRun = yield* provide(
+      threadId,
+      true,
+      scheduledTaskId,
+      true,
+      "2026-01-01T00:00:00.000Z",
+      true,
+    );
+    expect(resumedRun).toMatchObject({ accepted: 0 });
   }),
 );

@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,6 +25,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
 
@@ -33,6 +35,7 @@ it.effect("rejects a stale form save after deletion while preserving creation so
       NodeCrypto.layer,
       Scheduler.layer,
       ManagedPolicy.layerTest(),
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -93,6 +96,7 @@ it.effect("preserves a due run when a save only pads the scheduled hour", () =>
       NodeCrypto.layer,
       Scheduler.layer,
       ManagedPolicy.layerTest(),
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -148,6 +152,7 @@ it.effect("keeps the task list order when a toggle or edit rewrites updated_at",
       NodeCrypto.layer,
       Scheduler.layer,
       ManagedPolicy.layerTest(),
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: "/projects",
@@ -213,6 +218,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       ManagedPolicy.layerTest(),
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       // Capture the poll pass so the test drives each due interval directly.
       Layer.mock(Scheduler.Scheduler)({
         register: (name, work) =>
@@ -398,6 +404,7 @@ it.effect(
         NodeCrypto.layer,
         Scheduler.layer,
         ManagedPolicy.layerTest(),
+        OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
             Deferred.succeed(launched, input.title).pipe(
@@ -463,6 +470,7 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
       NodeCrypto.layer,
       Scheduler.layer,
       ManagedPolicy.layerTest(),
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         launch: () =>
           Ref.update(launches, (count) => count + 1).pipe(
@@ -540,6 +548,7 @@ it.effect(
         NodeCrypto.layer,
         Scheduler.layer,
         ManagedPolicy.layerTest(),
+        OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({
           launch: (input) =>
             (input.title === "Slow"

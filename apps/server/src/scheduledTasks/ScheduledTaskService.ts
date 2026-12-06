@@ -27,6 +27,8 @@ import {
   managedPolicyDeniedMessage,
   scheduledTaskThreadMode,
   scheduledTaskPrompt,
+  scheduledTaskOpenItemsSources,
+  OpenItemsSourceKind,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -53,6 +55,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -90,7 +93,18 @@ export const scheduledTaskIdForCommand = (commandId: CommandId) =>
   ScheduledTaskId.make(`scheduled-task:${commandId}`);
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
+const isRunReadBackError = Schema.is(
+  ThreadManagementService.ThreadManagementDurableRunProjectionError,
+);
+const isThreadLoadError = Schema.is(ThreadManagementService.ThreadManagementProjectionLoadError);
+const isThreadNotFoundError = Schema.is(
+  ThreadManagementService.ThreadManagementThreadNotFoundError,
+);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
+const taskEquivalence = Schema.toEquivalence(ScheduledTask);
+// The webhook URL comes from relay settings, not the task row, so it is not a task edit.
+const sameTask = (a: ScheduledTask, b: ScheduledTask) =>
+  taskEquivalence({ ...a, webhook: undefined }, { ...b, webhook: undefined });
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
 const WEBHOOK_FILTERED_DELIVERY_RETENTION = 20;
@@ -205,6 +219,9 @@ const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeOpenItemsSourcesJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(OpenItemsSourceKind)),
+);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -235,6 +252,7 @@ interface ScheduledTaskRow {
   readonly thread_id: string | null;
   readonly thread_mode: string;
   readonly open_items_enabled: number;
+  readonly open_items_sources_json: string | null;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -393,6 +411,14 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
     : errorMessage(failure);
 }
 
+function webhookFireKey(taskId: string, deliveryId: string): string {
+  return `${taskId}:webhook:${deliveryId}`;
+}
+
+function runMessageId(fireKey: string): MessageId {
+  return MessageId.make(`scheduled-task-message:${fireKey}`);
+}
+
 function webhookPath(taskId: string, token: string): string {
   return `${WEBHOOK_ROUTE_PREFIX}/${encodeURIComponent(taskId)}/${token}`;
 }
@@ -427,6 +453,9 @@ const decodeRow = Effect.fnUntraced(
       threadId: row.thread_id,
       threadMode: row.thread_mode,
       ...(row.open_items_enabled === 1 ? { openItemsEnabled: true } : {}),
+      ...(row.open_items_sources_json === null
+        ? {}
+        : { openItemsSources: yield* decodeOpenItemsSourcesJson(row.open_items_sources_json) }),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -499,6 +528,7 @@ export const layer = Layer.effect(
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serviceScope = yield* Effect.scope;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
+    const openItems = yield* OpenItems.OpenItemsService;
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
@@ -553,6 +583,18 @@ export const layer = Layer.effect(
       Effect.andThen(PubSub.publish(changesPubSub, undefined)),
       Effect.asVoid,
     );
+    // A delete that cascades to source health must publish even when an interrupt lands after its commit.
+    const publishUnlessFailed =
+      <A>(changed: (value: A) => boolean) =>
+      <E, R>(self: Effect.Effect<A, E, R>) =>
+        self.pipe(
+          Effect.onExit((exit) =>
+            (Exit.isSuccess(exit) && !changed(exit.value)) ||
+            (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause))
+              ? Effect.void
+              : Effect.andThen(notifyChanged, openItems.notifyChanged),
+          ),
+        );
 
     const selectAllRows = () =>
       sql<ScheduledTaskRow>`
@@ -566,6 +608,7 @@ export const layer = Layer.effect(
         thread_id,
         thread_mode,
         open_items_enabled,
+        open_items_sources_json,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -609,6 +652,7 @@ export const layer = Layer.effect(
         thread_id,
         thread_mode,
         open_items_enabled,
+        open_items_sources_json,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -687,7 +731,18 @@ export const layer = Layer.effect(
           workspace_strategy_json = '{"type":"root"}',
           thread_id = NULL
         WHERE task_id = ${task.id} AND created_at = ${task.createdAt} AND open_items_enabled = 1
+        RETURNING task_id
       `.pipe(
+        // Reports from the unbound thread are rejected, so free its runs' source claims too.
+        Effect.tap((rows) =>
+          rows.length === 0
+            ? Effect.void
+            : sql`
+                UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
+                WHERE task_id = ${task.id} AND dispatch_run_id IS NOT NULL
+              `,
+        ),
+        sql.withTransaction,
         Effect.mapError((cause) =>
           taskError("Could not move Open items to No project.", { taskId: task.id, cause }),
         ),
@@ -719,7 +774,11 @@ export const layer = Layer.effect(
         readonly secretChanged: boolean;
       },
     ) =>
-      sql<{ task_id: string }>`
+      sql<{ thread_id: string | null }>`
+        SELECT thread_id FROM scheduled_tasks WHERE task_id = ${task.id}
+      `.pipe(
+        Effect.flatMap((before) =>
+          sql<{ task_id: string; thread_id: string | null }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -730,6 +789,7 @@ export const layer = Layer.effect(
           thread_id,
           thread_mode,
           open_items_enabled,
+          open_items_sources_json,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -756,6 +816,7 @@ export const layer = Layer.effect(
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
           ${task.openItemsEnabled === true ? 1 : 0},
+          ${task.openItemsSources === undefined ? null : JSON.stringify(task.openItemsSources)},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -791,6 +852,11 @@ export const layer = Layer.effect(
           END,
           thread_mode = excluded.thread_mode,
           open_items_enabled = excluded.open_items_enabled,
+          -- An omitted selection keeps the stored one, even one saved during this edit.
+          open_items_sources_json = COALESCE(
+            excluded.open_items_sources_json,
+            scheduled_tasks.open_items_sources_json
+          ),
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -818,8 +884,31 @@ export const layer = Layer.effect(
             WHEN ${webhook.secretChanged ? 1 : 0} = 1 THEN excluded.webhook_secret
             ELSE scheduled_tasks.webhook_secret
           END
-        RETURNING task_id
+        RETURNING task_id, thread_id
       `.pipe(
+            // Reports are rejected once the task is paused, Open items is off, the
+            // thread changes, or a source is removed, so free those claims with that save.
+            Effect.tap((rows) =>
+              rows.length === 0
+                ? Effect.void
+                : sql`
+                    UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
+                    WHERE task_id = ${task.id} AND dispatch_run_id IS NOT NULL
+                      AND (${
+                        task.enabled &&
+                        task.openItemsEnabled === true &&
+                        before[0]?.thread_id === rows[0]?.thread_id
+                          ? 0
+                          : 1
+                      } = 1
+                        OR source NOT IN (SELECT value FROM json_each(${JSON.stringify(
+                          scheduledTaskOpenItemsSources(task),
+                        )})))
+                  `,
+            ),
+          ),
+        ),
+        sql.withTransaction,
         Effect.mapError((cause) =>
           taskError("Could not save schedule task.", { taskId: task.id, cause }),
         ),
@@ -835,6 +924,7 @@ export const layer = Layer.effect(
         .withTransaction(
           sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
             Effect.andThen(sql`DELETE FROM open_item_reports WHERE scheduled_task_id = ${id}`),
+            Effect.andThen(sql`DELETE FROM open_item_source_health WHERE task_id = ${id}`),
             Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
           ),
         )
@@ -844,7 +934,13 @@ export const layer = Layer.effect(
           ),
         );
 
-    const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
+    // Matches the row read before preparing, so a pause, edit or replacement since then stops the run.
+    // ponytail: updated_at has millisecond precision; enabled and next_run_at catch same-millisecond pauses.
+    const markRunning = (
+      current: Pick<ScheduledTask, "id" | "createdAt" | "updatedAt" | "enabled" | "nextRunAt">,
+      startedAtIso: string,
+      webhookDeliveryId?: string,
+    ) =>
       sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
@@ -852,14 +948,20 @@ export const layer = Layer.effect(
             last_run_webhook_delivery_id = ${webhookDeliveryId ?? null},
             last_run_status = 'running',
             last_run_error = NULL
-        WHERE task_id = ${id}
+        WHERE task_id = ${current.id} AND created_at = ${current.createdAt}
+          AND updated_at = ${current.updatedAt} AND enabled = ${current.enabled ? 1 : 0}
+          AND next_run_at IS ${current.nextRunAt}
         RETURNING task_id
       `.pipe(
         Effect.mapError((cause) =>
-          taskError("Could not mark schedule task as running.", { taskId: id, cause }),
+          taskError("Could not mark schedule task as running.", { taskId: current.id, cause }),
         ),
         Effect.flatMap((rows) =>
-          rows.length > 0 ? Effect.void : taskError("Schedule task not found.", { taskId: id }),
+          rows.length > 0
+            ? Effect.void
+            : taskError("Schedule task changed before it could start. Try again.", {
+                taskId: current.id,
+              }),
         ),
       );
 
@@ -959,18 +1061,22 @@ export const layer = Layer.effect(
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
-        yield* sql`
+        const rows = yield* sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND open_items_enabled = ${task.openItemsEnabled === true ? 1 : 0}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+          RETURNING task_id
         `;
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);
+        return rows.length > 0;
       },
       Effect.catchCause((cause) =>
-        Effect.logWarning("Could not bind a scheduled task to its first thread.", cause),
+        Effect.logWarning("Could not bind a scheduled task to its first thread.", cause).pipe(
+          Effect.as(false),
+        ),
       ),
     );
 
@@ -989,7 +1095,15 @@ export const layer = Layer.effect(
       const thread = { projectId: shell.projectId, threadId };
       const { runs } = yield* threadManagement.getProjectThreadRecords(thread, ["runs"]);
       const dispatched = runs.find((run) => run.userMessageId === messageId);
-      if (dispatched === undefined) return;
+      if (dispatched === undefined) {
+        // A restart between claiming and sending leaves no message, so nothing checked its sources.
+        const { messages } = yield* threadManagement.getProjectThreadRecords(thread, ["messages"], {
+          messageIds: [messageId],
+        });
+        if (!messages.some((message) => message.id === messageId))
+          yield* openItems.releaseRun({ taskId, runId: messageId }).pipe(Effect.ignore);
+        return;
+      }
       const { run } = yield* threadManagement.waitForThread({
         ...thread,
         runId: dispatched.id,
@@ -997,17 +1111,20 @@ export const layer = Layer.effect(
       });
       if (run === null || !ThreadManagementService.isTerminalRunStatus(run.status)) return;
       if (run.status === "completed") {
-        const removed = yield* sql`
+        yield* sql<{ task_id: ScheduledTaskId }>`
           DELETE FROM scheduled_tasks
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
             AND last_run_status = 'succeeded' AND next_run_at IS NULL
             AND json_extract(schedule_json, '$.type') = 'once'
             AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
           RETURNING task_id
-        `;
-        if (removed.length > 0) yield* notifyChanged;
+        `.pipe(publishUnlessFailed((removed) => removed.length > 0));
         return;
       }
+      // A stopped or failed run never checked its sources, so free its claims before the
+      // next scan counts them as source failures. A steered message cannot report either,
+      // because reports authorize against the active run's own message.
+      yield* openItems.releaseRun({ taskId, runId: messageId }).pipe(Effect.ignore);
       // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
       // thread holds tens of thousands of items.
       const { turnItems, messages } = yield* threadManagement.getProjectThreadRecords(
@@ -1023,7 +1140,7 @@ export const layer = Layer.effect(
       // A queued message promoted to a steer cancels its run and joins the active one.
       if (
         run.status === "cancelled" &&
-        messages.find((message) => message.id === messageId)?.runId !== run.id
+        messages.find((message) => message.id === messageId)?.runId !== dispatched.id
       )
         return;
       const error =
@@ -1051,6 +1168,22 @@ export const layer = Layer.effect(
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
       const startedAtIso = iso(startedAt);
+      // The nonce keeps a clock set back across a restart from reusing a finished run's id.
+      const nonce = Buffer.from(yield* random.randomBytes(6)).toString("hex");
+      const fireKey =
+        webhook === undefined
+          ? `${task.id}:${DateTime.toEpochMillis(startedAt)}:${nonce}:${trigger}`
+          : webhookFireKey(task.id, webhook.deliveryId);
+      const messageId = runMessageId(fireKey);
+      // True from prepareRun until this run releases the sources or a sent turn takes them over.
+      let holdsSources = false;
+      let markedRunning = false;
+      // How a failure frees held sources; once a send may have landed, only if its turn did not.
+      let releaseHeld: Effect.Effect<void> = openItems
+        .releaseRun({ taskId: task.id, runId: messageId })
+        .pipe(Effect.ignore);
+      // Watches a queued turn that owns the sources; a failure still starts it so a stop frees them.
+      let watchQueued: Effect.Effect<void> = Effect.void;
       const run = Effect.gen(function* () {
         // Re-read stale poll snapshots so deleted, paused or postponed tasks cannot fire.
         const found = yield* findTask(task.id);
@@ -1091,6 +1224,13 @@ export const layer = Layer.effect(
             return yield* taskError("Schedule task not found.", { taskId: task.id });
           }
           return { task, threadId: null, dispatchFailed: false };
+        }
+        // A same-id replacement is a different task; its own poll fires it.
+        if (webhook === undefined && active.createdAt !== task.createdAt) {
+          if (trigger !== "scheduled") {
+            return yield* taskError("Schedule task not found.", { taskId: task.id });
+          }
+          return { task: active, threadId: null, dispatchFailed: false };
         }
         if (
           webhook !== undefined &&
@@ -1142,31 +1282,100 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
-                // Recovery must distinguish this delivery from other windows waiting on the same task.
+        // The report tool rejects paused tasks, so a run now would hold its sources until timeout.
+        if (active.openItemsEnabled === true && !active.enabled) {
+          return yield* taskError("Resume this Open items task before running it.", {
+            taskId: active.id,
+          });
+        }
+
+        // One transaction from prepareRun to markRunning, so a pause, edit or same-id recreation
+        // lands wholly before it (and stops the run with nothing prepared) or after the run started.
+        const started = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              // Prepare before marking running so a skipped fire never touches the run record.
+              const preparedResult =
+                active.openItemsEnabled === true
+                  ? yield* Effect.result(
+                      openItems.prepareRun({
+                        taskId: active.id,
+                        createdAt: active.createdAt,
+                        sources: [...scheduledTaskOpenItemsSources(active)],
+                        runId: messageId,
+                        startedAt: startedAtIso,
+                      }),
+                    )
+                  : undefined;
+              // Reread last so any edit, even one in the same millisecond, rolls back the preparation.
+              const fresh = yield* findTask(active.id);
+              if (fresh === null || !sameTask(fresh, active)) {
+                return yield* taskError("Schedule task changed before it could start. Try again.", {
+                  taskId: active.id,
+                });
+              }
+              // Every source is held or backing off, so a recurring fire sends nothing and is not a run.
+              if (
+                preparedResult !== undefined &&
+                Result.isSuccess(preparedResult) &&
+                preparedResult.success === null &&
+                trigger === "scheduled" &&
+                active.schedule.type !== "once"
+              ) {
+                yield* sql`
+                  UPDATE scheduled_tasks SET next_run_at = ${nextRunAt(active, startedAt)}
+                  WHERE task_id = ${active.id}
+                `;
+                return "skipped" as const;
+              }
+              yield* markRunning(active, startedAtIso, webhook?.deliveryId);
+              markedRunning = true;
+              // Recovery must distinguish this delivery from other windows waiting on the same task.
+              if (webhook !== undefined) {
                 yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
-              }),
-            )
-            .pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not start webhook run.", { taskId: task.id, cause }),
-              ),
-            );
+              }
+              // Set before the commit: a release for a rolled-back run matches no rows.
+              holdsSources = preparedResult !== undefined && Result.isSuccess(preparedResult);
+              return { preparedResult };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isScheduledTaskError(cause)
+                ? cause
+                : taskError("Could not start the scheduled run.", { taskId: active.id, cause }),
+            ),
+            // Publish after the transaction ends, even if an interrupt lands after its commit.
+            Effect.ensuring(
+              active.openItemsEnabled === true
+                ? Effect.andThen(notifyChanged, openItems.notifyChanged)
+                : notifyChanged,
+            ),
+          );
+        if (started === "skipped") {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const { preparedResult } = started;
 
-        yield* notifyChanged;
-
-        const fireKey =
-          webhook === undefined
-            ? `${active.id}:${DateTime.toEpochMillis(startedAt)}:${trigger}`
-            : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
-        const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? scheduledTaskPrompt(active);
+        const prepared =
+          preparedResult === undefined
+            ? undefined
+            : Result.isSuccess(preparedResult)
+              ? preparedResult.success
+              : // Without a prepared run the agent gets no source list, so nothing is sent.
+                yield* taskError("Could not prepare the Open items run.", {
+                  taskId: active.id,
+                  cause: preparedResult.failure,
+                });
+        // A webhook's rendered prompt replaces the task prompt but keeps the Open items rules.
+        const basePrompt = scheduledTaskPrompt({
+          ...active,
+          prompt: webhook?.prompt ?? active.prompt,
+        });
+        const prompt = prepared?.contextBlock
+          ? `${basePrompt}\n${prepared.contextBlock}`
+          : basePrompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1209,73 +1418,177 @@ export const layer = Layer.effect(
               }),
             );
 
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          active.threadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      ...(active.openItemsEnabled === true
-                        ? {}
-                        : {
-                            initialMessage: {
-                              messageId,
-                              scheduledTaskId: active.id,
-                              text: prompt,
-                              attachments: [],
-                            },
-                          }),
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.flatMap((threadId) =>
-                    active.openItemsEnabled === true
-                      ? bindThread(active, threadId).pipe(
-                          Effect.andThen(sendBound(threadId, active.projectId, 2)),
-                          Effect.as(threadId),
-                        )
-                      : threadMode === "new_thread"
-                        ? Effect.succeed(threadId)
-                        : bindThread(active, threadId).pipe(Effect.as(threadId)),
-                  ),
-                ),
-              )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                // A source run may only write with approval, even in a thread the user bound.
-                (active.openItemsEnabled !== true
-                  ? Effect.void
-                  : threadManagement
-                      .getThreadShell(ThreadId.make(active.threadId))
-                      .pipe(
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.runtimeMode === "approval-required"
-                            ? Effect.void
-                            : taskError(
-                                "An Open items task can only run in a thread that requires approval.",
-                                { taskId: active.id },
-                              ),
-                        ),
-                      )
-                ).pipe(
-                  Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
-                  Effect.as(ThreadId.make(active.threadId)),
+        // A cancelled launch or send frees its sources now instead of waiting out the dispatch timeout.
+        const releasePrepared = prepared
+          ? openItems.releaseRun({ taskId: active.id, runId: messageId }).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Could not release Open items source run", {
+                  taskId: active.id,
+                  error: error.message,
+                }),
+              ),
+            )
+          : Effect.void;
+        // The thread a source run sends to, once known, so an interrupt can tell whether the turn landed.
+        let sendTarget: { readonly projectId: ProjectId; readonly threadId: ThreadId } | null =
+          null;
+        const setSendTarget =
+          (target: { readonly projectId: ProjectId; readonly threadId: ThreadId }) => () => {
+            sendTarget = target;
+          };
+        // If the read fails, assume the turn landed and let the dispatch timeout free the sources.
+        // Look up by thread alone so a thread moved to another project still answers.
+        const messageQueued = (target: { readonly threadId: ThreadId }) =>
+          threadManagement
+            .getThreadRecords(target.threadId, ["messages"], { messageIds: [messageId] })
+            .pipe(
+              Effect.map(({ messages }) => messages.some((message) => message.id === messageId)),
+              Effect.orElseSucceed(() => true),
+            );
+        // A queued turn owns its sources, so watch it to free them if the user stops it.
+        const watchOutcome = (threadId: ThreadId) =>
+          recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not record scheduled run outcome", {
+                taskId: active.id,
+                cause,
+              }),
+            ),
+            Effect.forkIn(serviceScope),
+          );
+        // An interrupted send keeps the sources when its turn already landed and now owns them.
+        const releaseUnlessQueued = Effect.suspend(() => {
+          const target = sendTarget;
+          holdsSources = false;
+          if (!prepared) return Effect.void;
+          return target === null
+            ? releasePrepared
+            : messageQueued(target).pipe(
+                Effect.flatMap((queued) =>
+                  queued ? Effect.asVoid(watchOutcome(target.threadId)) : releasePrepared,
                 ),
               );
+        });
+        releaseHeld = releaseUnlessQueued;
+        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const result =
+          // Every source is held or backing off and this run has no later chance, so it fails visibly.
+          prepared === null
+            ? Exit.fail(
+                taskError("Every Open items source is busy or backing off. Try again later.", {
+                  taskId: active.id,
+                }),
+              )
+            : active.threadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        ...(active.openItemsEnabled === true
+                          ? {}
+                          : {
+                              initialMessage: {
+                                messageId,
+                                scheduledTaskId: active.id,
+                                text: prompt,
+                                attachments: [],
+                              },
+                            }),
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.flatMap((threadId) =>
+                      active.openItemsEnabled === true
+                        ? bindThread(active, threadId).pipe(
+                            // Unbound, the run's report could not authorize, so do not send.
+                            Effect.flatMap((bound) =>
+                              bound
+                                ? Effect.sync(() => {
+                                    sendTarget = { projectId: active.projectId, threadId };
+                                  })
+                                : Effect.fail(
+                                    taskError("Could not bind the Open items run to its thread.", {
+                                      taskId: active.id,
+                                    }),
+                                  ),
+                            ),
+                            Effect.andThen(sendBound(threadId, active.projectId, 2)),
+                            Effect.as(threadId),
+                          )
+                        : threadMode === "new_thread"
+                          ? Effect.succeed(threadId)
+                          : bindThread(active, threadId).pipe(Effect.as(threadId)),
+                    ),
+                    Effect.onInterrupt(() => releaseUnlessQueued),
+                  ),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  // A source run may only write with approval, even in a thread the user bound.
+                  (active.openItemsEnabled !== true
+                    ? Effect.void
+                    : threadManagement
+                        .getThreadShell(ThreadId.make(active.threadId))
+                        .pipe(
+                          Effect.flatMap((shell) =>
+                            shell === null || shell.runtimeMode === "approval-required"
+                              ? Effect.void
+                              : taskError(
+                                  "An Open items task can only run in a thread that requires approval.",
+                                  { taskId: active.id },
+                                ),
+                          ),
+                        )
+                  ).pipe(
+                    Effect.andThen(
+                      Effect.sync(
+                        setSendTarget({
+                          projectId: active.projectId,
+                          threadId: ThreadId.make(active.threadId),
+                        }),
+                      ),
+                    ),
+                    Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
+                    Effect.as(ThreadId.make(active.threadId)),
+                    Effect.onInterrupt(() => releaseUnlessQueued),
+                  ),
+                );
 
         const runSucceeded = result._tag === "Success";
+        const failure = runSucceeded
+          ? undefined
+          : Cause.squash(result.cause as Cause.Cause<unknown>);
+        // A send can fail reading back a turn it already queued. A load failure can also come
+        // before dispatch, so look for the message; if that read fails too, hold the sources.
+        // Uninterruptible so an interrupt mid-lookup cannot release sources a queued turn owns.
+        const queuedThreadId = yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const queuedThreadId =
+              isRunReadBackError(failure) ||
+              ((isThreadLoadError(failure) || isThreadNotFoundError(failure)) &&
+                (yield* messageQueued(failure)))
+                ? failure.threadId
+                : null;
+            // An interrupted send already decided in releaseUnlessQueued and cleared holdsSources.
+            if (!runSucceeded && queuedThreadId === null && holdsSources) yield* releasePrepared;
+            const outcomeThreadId = runSucceeded ? result.value : queuedThreadId;
+            if (holdsSources && outcomeThreadId !== null)
+              watchQueued = Effect.asVoid(watchOutcome(outcomeThreadId));
+            holdsSources = false;
+            return queuedThreadId;
+          }),
+        );
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
         const completedAt = yield* localNow;
         const lastRunStatus = runSucceeded ? ("succeeded" as const) : ("failed" as const);
@@ -1345,22 +1658,28 @@ export const layer = Layer.effect(
             ),
           );
         if (written) yield* notifyChanged;
-        if (written && threadId !== null) {
-          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not record scheduled run outcome", {
-                taskId: active.id,
-                cause,
-              }),
-            ),
-            Effect.forkIn(serviceScope),
-          );
-        }
+        const outcomeThreadId = threadId ?? queuedThreadId;
+        // Swap the fallback for the watcher in one step so an interrupt cannot drop both.
+        yield* Effect.uninterruptible(
+          Effect.suspend(() => {
+            watchQueued = Effect.void;
+            return written && outcomeThreadId !== null
+              ? Effect.asVoid(watchOutcome(outcomeThreadId))
+              : Effect.void;
+          }),
+        );
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
       }).pipe(
         Effect.onError((cause) =>
-          releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId),
+          // A run interrupted before it started has no row to fail, so skip the writer-lock wait.
+          (markedRunning
+            ? releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId)
+            : Effect.void
+          ).pipe(
+            // An interrupt after prepareRun commits must not leave its sources held.
+            Effect.ensuring(Effect.suspend(() => (holdsSources ? releaseHeld : watchQueued))),
+          ),
         ),
       );
 
@@ -1536,6 +1855,47 @@ export const layer = Layer.effect(
       ),
     );
 
+    // Runs queued before a restart lost their watchers; rewatch them so a user stop still frees claims.
+    yield* Effect.gen(function* () {
+      const rows = yield* sql<{
+        task_id: ScheduledTaskId;
+        run_id: MessageId;
+        thread_id: ThreadId;
+        started_at: string;
+      }>`
+        SELECT DISTINCT h.task_id, h.dispatch_run_id AS run_id, t.thread_id,
+          h.dispatch_started_at AS started_at
+        FROM open_item_source_health h JOIN scheduled_tasks t ON t.task_id = h.task_id
+        WHERE h.dispatch_run_id IS NOT NULL AND h.finalized_run_id IS NOT h.dispatch_run_id
+          AND t.thread_id IS NOT NULL AND h.dispatch_started_at IS NOT NULL
+      `;
+      const resent = yield* sql<{ task_id: ScheduledTaskId; delivery_id: string }>`
+        SELECT task_id, delivery_id FROM scheduled_task_webhook_pending WHERE state = 'running'
+      `;
+      // Webhook recovery resends these runs; releasing first would strip their context.
+      const resentRunIds = new Set(
+        resent.map((row) => runMessageId(webhookFireKey(row.task_id, row.delivery_id))),
+      );
+      return rows.filter((row) => !resentRunIds.has(row.run_id));
+    }).pipe(
+      Effect.flatMap((rows) =>
+        Effect.forEach(rows, (row) =>
+          recordRunOutcome(row.task_id, row.started_at, row.thread_id, row.run_id).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not record scheduled run outcome", {
+                taskId: row.task_id,
+                cause,
+              }),
+            ),
+            Effect.forkIn(serviceScope),
+          ),
+        ),
+      ),
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not rewatch queued Open items runs", { cause }),
+      ),
+    );
+
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 
     const list: ScheduledTaskService["Service"]["list"] = () =>
@@ -1619,6 +1979,12 @@ export const layer = Layer.effect(
       const existingTask = yield* findTask(id);
       const openItemsEnabled =
         requested.openItemsEnabled ?? existingTask?.openItemsEnabled === true;
+      if (
+        (requested.openItemsSources ?? existingTask?.openItemsSources)?.length === 0 &&
+        openItemsEnabled
+      ) {
+        return yield* taskError("Pick at least one Open items source.", { taskId: id });
+      }
       // Open items tasks always run in No project: one reused thread, fresh context each run.
       const input: ScheduledTaskUpsertInput = openItemsEnabled
         ? {
@@ -1761,6 +2127,9 @@ export const layer = Layer.effect(
         threadId,
         threadMode,
         ...(openItemsEnabled ? { openItemsEnabled } : {}),
+        ...(input.openItemsSources === undefined
+          ? {}
+          : { openItemsSources: input.openItemsSources }),
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: runtimeMode,
@@ -1816,18 +2185,32 @@ export const layer = Layer.effect(
       const next = nextRunAt({ enabled: input.enabled, schedule: existing.schedule }, now);
       // RETURNING so a task deleted between the load and this UPDATE is a
       // visible not-found error, not a false success.
-      const updated = yield* sql<{ task_id: string }>`
-          UPDATE scheduled_tasks
-          SET enabled = ${input.enabled ? 1 : 0},
-              next_run_at = ${next},
-              updated_at = ${iso(now)}
-          WHERE task_id = ${input.id}
-          RETURNING task_id
-        `.pipe(
-        Effect.mapError((cause) =>
-          taskError("Could not update schedule task.", { taskId: input.id, cause }),
-        ),
-      );
+      // Pausing blocks the in-flight run's report, so free its source claims with the pause.
+      const updated = yield* sql
+        .withTransaction(
+          sql<{ task_id: string }>`
+            UPDATE scheduled_tasks
+            SET enabled = ${input.enabled ? 1 : 0},
+                next_run_at = ${next},
+                updated_at = ${iso(now)}
+            WHERE task_id = ${input.id}
+            RETURNING task_id
+          `.pipe(
+            Effect.tap((rows) =>
+              input.enabled || rows.length === 0
+                ? Effect.void
+                : sql`
+                    UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
+                    WHERE task_id = ${input.id} AND dispatch_run_id IS NOT NULL
+                  `,
+            ),
+          ),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not update schedule task.", { taskId: input.id, cause }),
+          ),
+        );
       if (updated.length === 0) {
         return yield* taskError("Schedule task not found.", { taskId: input.id });
       }
@@ -1871,8 +2254,15 @@ export const layer = Layer.effect(
 
     const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
       deleteRow(input.id).pipe(
-        Effect.andThen(forgetWebhookTask(input.id)),
-        Effect.andThen(notifyChanged),
+        // An interrupt can land after the commit, so only a real failure skips publishing.
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
+            ? Effect.void
+            : forgetWebhookTask(input.id).pipe(
+                Effect.andThen(notifyChanged),
+                Effect.andThen(openItems.notifyChanged),
+              ),
+        ),
         Effect.as({ id: input.id }),
       );
 
@@ -1892,6 +2282,10 @@ export const layer = Layer.effect(
               DELETE FROM open_item_reports
               WHERE scheduled_task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
             `;
+            yield* sql`
+              DELETE FROM open_item_source_health
+              WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
+            `;
             return yield* sql<{ task_id: ScheduledTaskId }>`
             DELETE FROM scheduled_tasks WHERE thread_id = ${threadId} RETURNING task_id
           `;
@@ -1901,11 +2295,11 @@ export const layer = Layer.effect(
           Effect.mapError((cause) =>
             taskError("Could not delete thread's schedule tasks.", { cause }),
           ),
+          publishUnlessFailed((removed) => removed.length > 0),
         );
       yield* Effect.forEach(removed, ({ task_id }) => forgetWebhookTask(task_id), {
         discard: true,
       });
-      if (removed.length > 0) yield* notifyChanged;
     });
 
     const moveThreadTasks: ScheduledTaskService["Service"]["moveThreadTasks"] = Effect.fn(

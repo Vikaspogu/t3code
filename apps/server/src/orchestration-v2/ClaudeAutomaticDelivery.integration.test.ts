@@ -29,6 +29,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -337,6 +338,7 @@ it.effect.each(deliveries)(
           }).pipe(
             Effect.provide(
               ScheduledTaskService.layer.pipe(
+                Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
                 Layer.provide(ThreadManagementService.layer),
                 Layer.provide(ServerSettings.layerTest()),
                 Layer.provide(
