@@ -2479,6 +2479,7 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "open_item.id": input.id }).pipe(
             Effect.andThen(openItems.delete(input)),
           ),
+        [WS_METHODS.openItemsRetrySource]: (input) => openItems.retrySource(input),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

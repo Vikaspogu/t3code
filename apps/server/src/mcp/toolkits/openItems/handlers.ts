@@ -1,4 +1,5 @@
 import { OpenItemError, OrchestratorMcpFailure } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import * as OpenItems from "../../../openItems/OpenItemsService.ts";
@@ -43,20 +44,39 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
         const projection = yield* threads
           .getThreadProjection(threadId)
           .pipe(Effect.mapError((error) => new OpenItemError({ message: error.message })));
-        const run = projection.runs.find(ThreadManagementService.isActiveRun);
+        let run = projection.runs.find(ThreadManagementService.isActiveRun);
         if (run === undefined) {
           return yield* new OpenItemError({
             message: "Only an active scheduled Open items run can report Open items.",
           });
         }
+        // A restart continuation resumes the scheduled run, which still owns the dispatch.
+        for (
+          let hops = 0;
+          run.restartContinuationOfRunId !== undefined && hops < projection.runs.length;
+          hops++
+        ) {
+          const resumed = projection.runs.find(
+            (candidate) => candidate.id === run?.restartContinuationOfRunId,
+          );
+          if (resumed === undefined) break;
+          run = resumed;
+        }
         const messages = yield* threads
           .getMessagesById(threadId, [run.userMessageId])
           .pipe(Effect.mapError((error) => new OpenItemError({ message: error.message })));
-        if (messages.get(run.userMessageId)?.scheduledTaskId !== task.id) {
+        const message = messages.get(run.userMessageId);
+        // A task recreated under the same ID must not accept a run that predates it.
+        if (
+          message?.scheduledTaskId !== task.id ||
+          DateTime.toEpochMillis(message.createdAt) < Date.parse(task.createdAt)
+        ) {
           return yield* new OpenItemError({
             message: "Only the active run for this scheduled task can report Open items.",
           });
         }
+        // The service matches this run against the dispatch it prepared for the same message.
+        return run.userMessageId;
       });
       const openItems = yield* OpenItems.OpenItemsService;
       return yield* openItems.report(input, () => authorize).pipe(Effect.mapError(serviceFailure));

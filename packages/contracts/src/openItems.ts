@@ -10,6 +10,7 @@ import {
 } from "./baseSchemas.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
+export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
 
 const OpenItemTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(OPEN_ITEM_TITLE_MAX_LENGTH));
 // IsoDateTime is any string, and engines disagree on non-ISO formats, so a stored date that
@@ -91,14 +92,36 @@ export const OpenItemTransition = Schema.Struct({
   title: OpenItemTitle,
   kind: Schema.Literals(["closed", "reopened", "dismissed"]),
   createdAt: IsoDateTime,
+  /** Set when a source task's re-check closed the item instead of the user. */
+  closedBy: Schema.optionalKey(Schema.Literals(["agent"])),
+  evidence: Schema.optionalKey(Schema.String),
 });
 export type OpenItemTransition = typeof OpenItemTransition.Type;
+
+export const OpenItemSourceRunStatus = Schema.Literals([
+  "ok",
+  "rate_limited",
+  "auth_failed",
+  "failed",
+]);
+export type OpenItemSourceRunStatus = typeof OpenItemSourceRunStatus.Type;
+
+export const OpenItemSourceHealth = Schema.Struct({
+  scheduledTaskId: ScheduledTaskId,
+  source: OpenItemsSourceKind,
+  lastSuccessAt: Schema.NullOr(IsoDateTime),
+  consecutiveFailures: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  nextAllowedAt: Schema.NullOr(IsoDateTime),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type OpenItemSourceHealth = typeof OpenItemSourceHealth.Type;
 
 export const OpenItemListResult = Schema.Struct({
   /** Every open item, plus items closed within the server's recent window. */
   items: ForwardCompatibleArray(OpenItem),
   /** Close, reopen, and dismiss events in the same recent window. */
   transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
+  sourceHealth: Schema.optionalKey(ForwardCompatibleArray(OpenItemSourceHealth)),
 });
 export type OpenItemListResult = typeof OpenItemListResult.Type;
 
@@ -141,10 +164,34 @@ export const OpenItemReportProposal = Schema.Struct({
 });
 export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
 
+export const OpenItemReportSourceStatus = Schema.Struct({
+  source: OpenItemsSourceKind,
+  status: OpenItemSourceRunStatus,
+  /** The server caps the backoff at 24 hours. */
+  retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  error: Schema.optionalKey(sourceText(500)),
+});
+export type OpenItemReportSourceStatus = typeof OpenItemReportSourceStatus.Type;
+
+export const OpenItemReportCheck = Schema.Struct({
+  itemId: OpenItemId,
+  result: Schema.Literals(["resolved", "still_open"]),
+  /** A quote or link from the source that shows the item is resolved. */
+  evidence: Schema.optionalKey(sourceText(500)),
+});
+export type OpenItemReportCheck = typeof OpenItemReportCheck.Type;
+
 /** Task identity comes from the authenticated scheduled task; each link is checked against its source. */
 export const OpenItemReportInput = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
-  proposals: Schema.Array(OpenItemReportProposal).check(Schema.isMaxLength(50)),
+  proposals: Schema.Array(OpenItemReportProposal).check(
+    Schema.isMaxLength(OPEN_ITEM_REPORT_MAX_PROPOSALS),
+  ),
+  /** One status per source this run read; sending it finishes the run's check. */
+  sources: Schema.optionalKey(
+    Schema.Array(OpenItemReportSourceStatus).check(Schema.isMaxLength(3)),
+  ),
+  checks: Schema.optionalKey(Schema.Array(OpenItemReportCheck).check(Schema.isMaxLength(60))),
 });
 export type OpenItemReportInput = typeof OpenItemReportInput.Type;
 
@@ -152,8 +199,17 @@ export const OpenItemReportResult = Schema.Struct({
   accepted: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   duplicates: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   rejected: Schema.Array(Schema.Struct({ messageId: Schema.String, message: Schema.String })),
+  closed: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  sources: Schema.Array(OpenItemSourceHealth),
+  checks: Schema.Array(OpenItemReportCheck),
 });
 export type OpenItemReportResult = typeof OpenItemReportResult.Type;
+
+export const OpenItemRetrySourceInput = Schema.Struct({
+  scheduledTaskId: ScheduledTaskId,
+  source: OpenItemsSourceKind,
+});
+export type OpenItemRetrySourceInput = typeof OpenItemRetrySourceInput.Type;
 
 export class OpenItemError extends Schema.TaggedError<OpenItemError>()("OpenItemError", {
   message: Schema.String,

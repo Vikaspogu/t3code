@@ -26,6 +26,7 @@ import * as Tracer from "effect/Tracer";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -184,6 +185,7 @@ const withService = <A, E>(
     const launches = yield* Queue.unbounded<LaunchInput>();
     const secretsByRef = new Map<string, string>();
     const layerDependencies = Layer.mergeAll(
+      OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       NodePlatformCrypto.layerDigest,
       NodePlatformCrypto.layerMac,
       options.frameGate === undefined && options.onFrame === undefined

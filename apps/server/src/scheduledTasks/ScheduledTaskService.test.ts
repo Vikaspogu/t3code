@@ -5,6 +5,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
+  OpenItemError,
+  OpenItemsSourceKind,
   ProjectId,
   ProviderInstanceId,
   ScheduledTaskError,
@@ -17,6 +19,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -36,6 +39,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as OpenItems from "../openItems/OpenItemsService.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -202,6 +206,7 @@ it.effect(
               ScheduledTaskService.layer,
               Layer.mergeAll(
                 ManagedPolicy.layerTest(),
+                OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
                 Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                   launch: () =>
                     Ref.updateAndGet(dispatched, (n) => n + 1).pipe(
@@ -296,6 +301,7 @@ it.effect(
               ScheduledTaskService.layer,
               Layer.mergeAll(
                 ManagedPolicy.layerTest(),
+                OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
                 Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                   launch: () =>
                     Ref.updateAndGet(dispatched, (n) => n + 1).pipe(
@@ -361,6 +367,7 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: () =>
@@ -436,6 +443,7 @@ it.effect.each([
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
@@ -527,6 +535,7 @@ it.effect("a one-time task is removed once its turn completes", () =>
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
@@ -587,6 +596,259 @@ it.effect("a one-time task is removed once its turn completes", () =>
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect(
+  "a scheduled Open items run with every source backed off reschedules without counting a run",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      const projectId = ProjectId.make("project:scratch");
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            Layer.mock(OpenItems.OpenItemsService)({
+              notifyChanged: Effect.void,
+              prepareRun: () => Effect.succeed(null),
+            }),
+            // Empty mocks die if the skipped fire reaches a launch or send.
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(true),
+              ensureScratchProject: Effect.succeed({ projectId }),
+            }),
+            NodeCrypto.layer,
+            Scheduler.layer,
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:open-items-backed-off"),
+          title: "Open items",
+          prompt: "Check my follow-ups.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: null,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          openItemsEnabled: true,
+        });
+        const skipped = yield* service.subscribeList().pipe(
+          Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+          Stream.filter(
+            (current) =>
+              current?.lastRunStatus === task.lastRunStatus &&
+              Date.parse(current.nextRunAt ?? "") > Date.parse(task.nextRunAt ?? ""),
+          ),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("90 seconds");
+        const recorded = Option.getOrThrow(yield* Fiber.join(skipped));
+        // The skipped fire is not a run, so the task keeps its previous run record.
+        assert.isNull(recorded?.threadId);
+        assert.strictEqual(recorded?.runCount, task.runCount);
+        assert.strictEqual(recorded?.lastRunAt, task.lastRunAt);
+
+        // Run now has no later fire, so the skip is a visible failure.
+        const manual = yield* service.runNow({ id: task.id });
+        assert.strictEqual(manual.task.lastRunStatus, "failed");
+        assert.include(manual.task.lastRunError ?? "", "busy or backing off");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an Open items run whose sources cannot be prepared fails without sending", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(OpenItems.OpenItemsService)({
+            notifyChanged: Effect.void,
+            prepareRun: () => Effect.fail(new OpenItemError({ message: "health store down" })),
+            releaseRun: () => Effect.void,
+          }),
+          // Empty mocks die if the run reaches a launch or send.
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(true),
+            ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project:scratch") }),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:open-items-unprepared"),
+        title: "Open items",
+        prompt: "Check my follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("project:scratch"),
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+      });
+      const error = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+      assert.include(error.message, "Could not prepare the Open items run.");
+      const { tasks } = yield* service.list();
+      const recorded = tasks.find((candidate) => candidate.id === task.id);
+      assert.strictEqual(recorded?.lastRunStatus, "failed");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["edited", "edited in the same millisecond"] as const)(
+  "an Open items run %s while it prepares rolls back and does not send",
+  (change) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const prepared = yield* Ref.make(0);
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            Layer.mock(OpenItems.OpenItemsService)({
+              notifyChanged: Effect.void,
+              // The edit lands inside the start transaction; no releaseRun mock proves nothing is released.
+              prepareRun: () =>
+                Ref.update(prepared, (count) => count + 1).pipe(
+                  Effect.andThen(
+                    change === "edited"
+                      ? sql`UPDATE scheduled_tasks SET prompt = 'Edited', updated_at = '2026-11-01T07:00:00.500Z' WHERE task_id = 'task:open-items-edited'`
+                      : sql`UPDATE scheduled_tasks SET prompt = 'Edited' WHERE task_id = 'task:open-items-edited'`,
+                  ),
+                  Effect.orDie,
+                  Effect.as({ contextBlock: "Open items context" }),
+                ),
+            }),
+            // Empty mocks die if the run reaches a launch or send.
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              ensureScratchProject: Effect.succeed({
+                projectId: ProjectId.make("project:scratch"),
+              }),
+            }),
+            NodeCrypto.layer,
+            Scheduler.layer,
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:open-items-edited"),
+          title: "Open items",
+          prompt: "Check my follow-ups.",
+          enabled: false,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: ProjectId.make("project:scratch"),
+          threadId: null,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          openItemsEnabled: true,
+        });
+        const paused = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+        assert.include(paused.message, "Resume this Open items task");
+        assert.strictEqual(yield* Ref.get(prepared), 0);
+        yield* service.setEnabled({ id: task.id, enabled: true });
+        const error = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+        assert.include(error.message, "changed before it could start");
+        assert.strictEqual(yield* Ref.get(prepared), 1);
+        const { tasks } = yield* service.list();
+        assert.strictEqual(
+          tasks.find((candidate) => candidate.id === task.id)?.prompt,
+          "Check my follow-ups.",
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a source run whose thread binding loses a race fails without sending", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:source");
+    const sends = yield* Ref.make(0);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            // Another writer binds the task while this run launches its thread.
+            launch: () =>
+              sql`UPDATE scheduled_tasks SET thread_id = 'thread:other' WHERE thread_id IS NULL`.pipe(
+                Effect.orDie,
+                Effect.as({ threadId: ThreadId.make("thread:launched"), resumed: false } as never),
+              ),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: () =>
+              Ref.update(sends, (count) => count + 1).pipe(Effect.as({} as never)),
+            getThreadShell: () => Effect.succeed(threadShell(projectId)),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project:scratch") }),
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:unbound-race"),
+        title: "Slack follow-ups",
+        prompt: "Check my Slack follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId: null,
+        threadMode: "continue",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+      });
+      yield* service.runNow({ id: task.id }).pipe(Effect.ignore);
+      assert.strictEqual(yield* Ref.get(sends), 0);
+      const [row] = yield* sql<{ readonly last_run_error: string | null }>`
+        SELECT last_run_error FROM scheduled_tasks WHERE task_id = ${task.id}
+      `;
+      assert.include(row?.last_run_error ?? "", "Could not bind");
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a scheduled Open items run that cannot reach No project fails and waits", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -596,6 +858,7 @@ it.effect("a scheduled Open items run that cannot reach No project fails and wai
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({}),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -660,6 +923,7 @@ it.effect("a paused one-time task run by hand before its time is kept", () =>
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
@@ -726,6 +990,7 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) =>
@@ -798,6 +1063,7 @@ it.effect.each([
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: () =>
@@ -860,10 +1126,12 @@ it.effect("an unbound source run launches without a message, binds, then sends t
     const launched = ThreadId.make("thread:source-launched");
     const launches = yield* Ref.make<Array<{ hasInitialMessage: boolean }>>([]);
     const sends = yield* Ref.make<Array<ThreadId>>([]);
+    const sentMessages = yield* Ref.make<Array<string>>([]);
     const layer = ScheduledTaskService.layer.pipe(
-      Layer.provide(
+      Layer.provideMerge(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: (input) =>
               Ref.update(launches, (all) => [
@@ -873,7 +1141,10 @@ it.effect("an unbound source run launches without a message, binds, then sends t
           }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) =>
-              Ref.update(sends, (all) => [...all, input.threadId]).pipe(Effect.as({} as never)),
+              Ref.update(sends, (all) => [...all, input.threadId]).pipe(
+                Effect.andThen(Ref.update(sentMessages, (all) => [...all, input.messageId])),
+                Effect.as({} as never),
+              ),
             getThreadShell: () =>
               Effect.succeed({
                 projectId,
@@ -925,10 +1196,424 @@ it.effect("an unbound source run launches without a message, binds, then sends t
           workspace_strategy_json = '{"type":"worktree","baseRef":"main","startFromOrigin":true}'
         WHERE task_id = ${task.id}
       `;
+      // The agent reports under the message id the run sent; that must finalize the dispatch.
+      const [sentMessageId] = yield* Ref.get(sentMessages);
+      const openItems = yield* OpenItems.OpenItemsService;
+      yield* openItems.report(
+        {
+          scheduledTaskId: task.id,
+          proposals: [],
+          sources: OpenItemsSourceKind.literals.map((source) => ({
+            source,
+            status: "ok" as const,
+          })),
+        },
+        () => Effect.succeed(sentMessageId ?? "missing"),
+      );
+      // A later run gets its own message id; a replay of the reported one would send nothing.
+      yield* TestClock.adjust("1 second");
       const legacy = yield* service.runNow({ id: task.id });
       assert.equal(legacy.task.projectId, ProjectId.make("project:scratch"));
       assert.deepStrictEqual(legacy.task.workspaceStrategy, { type: "root" });
       assert.equal((yield* Ref.get(launches)).length, 2);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+const threadLoadError = (input: { threadId: ThreadId }) =>
+  new ThreadManagementService.ThreadManagementProjectionLoadError({
+    projectId: ProjectId.make("project:source"),
+    threadId: input.threadId,
+    cause: "load failed",
+  });
+const threadNotFoundError = (input: { threadId: ThreadId }) =>
+  new ThreadManagementService.ThreadManagementThreadNotFoundError({
+    projectId: ProjectId.make("project:source"),
+    threadId: input.threadId,
+  });
+it.effect.each([
+  [
+    "its run is missing",
+    (input: { threadId: ThreadId; messageId: string }) =>
+      new ThreadManagementService.ThreadManagementDurableRunProjectionError(input as never),
+    false,
+    true,
+  ],
+  ["the thread fails to load after queueing", threadLoadError, true, true],
+  ["the thread fails to load before queueing", threadLoadError, false, false],
+  ["the thread moves after queueing", threadNotFoundError, true, true],
+  ["the thread is missing before queueing", threadNotFoundError, false, false],
+  ["send is interrupted after queueing", "interrupt", true, true],
+  ["send is interrupted before queueing", "interrupt", false, false],
+] as const)(
+  "a source run whose %s keeps its sources only if the message landed",
+  ([, readBackError, messageLanded, keepsSources]) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:source");
+      const threadId = ThreadId.make("thread:source-bound");
+      const sentMessages = yield* Ref.make<Array<string>>([]);
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: () => Effect.succeed({ threadId, resumed: false } as never),
+            }),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              sendToThread: (input) =>
+                Ref.update(sentMessages, (all) => [...all, input.messageId]).pipe(
+                  Effect.andThen(
+                    readBackError === "interrupt"
+                      ? Effect.interrupt
+                      : Effect.fail(
+                          readBackError({ threadId: input.threadId, messageId: input.messageId }),
+                        ),
+                  ),
+                ),
+              // The thread may have moved projects, so only a lookup by thread ID answers.
+              getProjectThreadRecords: (input) => Effect.fail(threadNotFoundError(input)),
+              getThreadRecords: (_threadId, _fields, filter) =>
+                Effect.succeed({
+                  messages: messageLanded ? (filter?.messageIds ?? []).map((id) => ({ id })) : [],
+                } as never),
+              getThreadShell: () =>
+                Effect.succeed({
+                  projectId,
+                  archivedAt: null,
+                  deletedAt: null,
+                  runtimeMode: "approval-required",
+                } as never),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              ensureScratchProject: Effect.succeed({ projectId }),
+              isScratchProject: () => Effect.succeed(true),
+            }),
+            NodeCrypto.layer,
+            Scheduler.layer,
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:queued-source"),
+          title: "Slack follow-ups",
+          prompt: "Check my Slack follow-ups.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId,
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          openItemsEnabled: true,
+        });
+
+        yield* Effect.exit(service.runNow({ id: task.id }));
+
+        const [sentMessageId] = yield* Ref.get(sentMessages);
+        const openItems = yield* OpenItems.OpenItemsService;
+        const reported = yield* openItems.report(
+          {
+            scheduledTaskId: task.id,
+            proposals: [],
+            sources: OpenItemsSourceKind.literals.map((source) => ({
+              source,
+              status: "ok" as const,
+            })),
+          },
+          () => Effect.succeed(sentMessageId ?? "missing"),
+        );
+        // A released source is ignored quietly, so only held sources come back.
+        assert.equal(reported.sources.length > 0, keepsSources);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("deleting a source task drops its source health and re-sends Open items", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:source");
+    const threadId = ThreadId.make("thread:source-deleted");
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () => Effect.succeed({ threadId, resumed: false } as never),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: () => Effect.succeed({} as never),
+            getThreadShell: () =>
+              Effect.succeed({
+                projectId,
+                archivedAt: null,
+                deletedAt: null,
+                runtimeMode: "approval-required",
+              } as never),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId }),
+            isScratchProject: () => Effect.succeed(true),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const openItems = yield* OpenItems.OpenItemsService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:deleted-source"),
+        title: "Slack follow-ups",
+        prompt: "Check my Slack follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        threadMode: "continue",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+      });
+      yield* service.runNow({ id: task.id });
+
+      const subscribed = yield* Deferred.make<void>();
+      const snapshots = yield* openItems.subscribe().pipe(
+        Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(subscribed);
+      yield* service.delete({ id: task.id });
+
+      const [before, after] = yield* Fiber.join(snapshots);
+      assert.isAbove(before?.sourceHealth?.length ?? 0, 0);
+      assert.deepStrictEqual(after?.sourceHealth ?? [], []);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each([
+  "paused",
+  "saved paused",
+  "saved without Open items",
+  "unbound",
+  "stopped",
+  "failed",
+  "saved without two of its sources",
+  "moved into a project",
+  "stopped after its send failed to read back",
+  "stopped after its send was interrupted",
+  "stopped after its bookkeeping was interrupted",
+  "stopped after a server restart",
+  "cancelled in its restart continuation",
+  "lost to a restart before its send",
+  "promoted to a steer",
+] as const)("an Open items run that is %s frees its source claims", (ending) =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:source");
+    const threadId = ThreadId.make("thread:source-ended");
+    const ended = yield* Deferred.make<void>();
+    const waits = yield* Ref.make(0);
+    const sent = yield* Ref.make("");
+    const shellProjectId = yield* Ref.make(projectId);
+    const released = yield* Deferred.make<void>();
+    const sending = yield* Deferred.make<void>();
+    const runStatus =
+      ending === "failed"
+        ? "failed"
+        : ending === "cancelled in its restart continuation" || ending === "promoted to a steer"
+          ? "cancelled"
+          : "interrupted";
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.effect(
+            OpenItems.OpenItemsService,
+            Effect.gen(function* () {
+              const openItems = yield* OpenItems.OpenItemsService;
+              return OpenItems.OpenItemsService.of({
+                ...openItems,
+                releaseRun: (input) =>
+                  openItems
+                    .releaseRun(input)
+                    .pipe(Effect.tap(() => Deferred.succeed(released, undefined))),
+              });
+            }),
+          ).pipe(Layer.provide(OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)))),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () => Effect.succeed({ threadId, resumed: false } as never),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: (input) =>
+              ending === "lost to a restart before its send"
+                ? Deferred.succeed(sending, undefined).pipe(Effect.andThen(Effect.never))
+                : Ref.set(sent, input.messageId).pipe(
+                    Effect.andThen(
+                      ending === "stopped after its send failed to read back"
+                        ? Effect.fail(
+                            new ThreadManagementService.ThreadManagementDurableRunProjectionError({
+                              threadId: input.threadId,
+                              messageId: input.messageId,
+                            } as never),
+                          )
+                        : ending === "stopped after its send was interrupted"
+                          ? Effect.interrupt
+                          : Effect.succeed({} as never),
+                    ),
+                  ),
+            getThreadShell: () =>
+              Effect.map(
+                Ref.get(shellProjectId),
+                (current) =>
+                  ({
+                    projectId: current,
+                    archivedAt: null,
+                    deletedAt: null,
+                    runtimeMode: "approval-required",
+                  }) as never,
+              ),
+            getThreadRecords: () =>
+              Effect.map(Ref.get(sent), (id) => ({ messages: [{ id }] }) as never),
+            getProjectThreadRecords: () =>
+              Effect.map(
+                Ref.get(sent),
+                (userMessageId) =>
+                  ({
+                    runs: [{ id: "run:1", status: runStatus, userMessageId }],
+                    // A steered message moves onto the active run.
+                    messages: [
+                      {
+                        id: userMessageId,
+                        runId: ending === "promoted to a steer" ? "run:active" : "run:1",
+                      },
+                    ],
+                    turnItems: [],
+                  }) as never,
+              ),
+            waitForThread: (input) =>
+              Ref.getAndUpdate(waits, (n) => n + 1).pipe(
+                // The first server's watcher never returns, as if the server stopped.
+                Effect.andThen((n) =>
+                  ending === "stopped after a server restart" && n === 0
+                    ? Effect.never
+                    : Deferred.await(ended),
+                ),
+                Effect.as({
+                  threadId: input.threadId,
+                  run: {
+                    // A restart continuation is a new run; the message stays on the first.
+                    id: ending === "cancelled in its restart continuation" ? "run:2" : input.runId,
+                    status: runStatus,
+                    userMessageId: "",
+                  },
+                  timedOut: false,
+                } as never),
+              ),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            ensureScratchProject: Effect.succeed({ projectId }),
+            isScratchProject: () => Effect.succeed(true),
+          }),
+          // Completion bookkeeping reads the webhook origin first, so this interrupts it.
+          Layer.succeed(
+            ScheduledTaskService.ScheduledTaskWebhookOrigin,
+            Effect.flatMap(Ref.get(sent), (messageId) =>
+              ending === "stopped after its bookkeeping was interrupted" && messageId !== ""
+                ? Effect.interrupt
+                : Effect.succeed({ relayHookBaseUrl: null }),
+            ),
+          ),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const input = {
+        id: ScheduledTaskId.make("task:ended-source"),
+        title: "Slack follow-ups",
+        prompt: "Check my Slack follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        threadId,
+        threadMode: "continue",
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+      } as const;
+      const { task } = yield* service.upsert(input);
+      if (
+        ending === "stopped after its send was interrupted" ||
+        ending === "stopped after its bookkeeping was interrupted"
+      ) {
+        yield* Effect.exit(service.runNow({ id: task.id }));
+      } else if (ending === "lost to a restart before its send") {
+        yield* Effect.forkChild(service.runNow({ id: task.id }));
+        yield* Deferred.await(sending);
+      } else {
+        yield* service.runNow({ id: task.id });
+      }
+      const [first] = yield* sql<{ runId: string }>`
+        SELECT dispatch_run_id AS "runId" FROM open_item_source_health
+        WHERE task_id = ${task.id} AND dispatch_run_id IS NOT NULL
+      `;
+      const held = sql<{ held: number }>`
+          SELECT COUNT(*) AS held FROM open_item_source_health
+          WHERE task_id = ${task.id} AND dispatch_run_id = ${first?.runId ?? ""}
+            AND finalized_run_id IS NOT dispatch_run_id
+        `.pipe(Effect.map((rows) => rows[0]?.held ?? 0));
+      assert.isAbove(yield* held, 0);
+
+      if (ending === "paused") {
+        yield* service.setEnabled({ id: task.id, enabled: false });
+      } else if (ending === "saved paused") {
+        yield* service.upsert({ ...input, enabled: false });
+      } else if (ending === "saved without Open items") {
+        yield* service.upsert({ ...input, openItemsEnabled: false });
+      } else if (ending === "saved without two of its sources") {
+        yield* service.upsert({ ...input, openItemsSources: ["jira"] });
+      } else if (ending === "unbound") {
+        yield* service.upsert({ ...input, threadId: undefined, unbindThread: true });
+      } else if (ending === "moved into a project") {
+        yield* Ref.set(shellProjectId, ProjectId.make("project:promoted"));
+        // A later message ID keeps the next run's fresh claims apart from the released ones.
+        yield* TestClock.adjust("1 second");
+        yield* service.runNow({ id: task.id });
+      } else if (
+        ending === "stopped after a server restart" ||
+        ending === "lost to a restart before its send"
+      ) {
+        yield* Deferred.succeed(ended, undefined).pipe(
+          Effect.andThen(Deferred.await(released)),
+          Effect.provide(Layer.fresh(layer)),
+        );
+      } else {
+        yield* Deferred.succeed(ended, undefined);
+        yield* Deferred.await(released);
+      }
+      // A removed source stops accepting reports, but a kept one stays with its run.
+      assert.strictEqual(yield* held, ending === "saved without two of its sources" ? 1 : 0);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -942,6 +1627,7 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Ref.update(launches, (n) => n + 1).pipe(
@@ -1032,9 +1718,11 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
         ...input,
         threadMode: "new_thread",
         openItemsEnabled: true,
+        openItemsSources: ["slack"],
         threadId: ThreadId.make("thread:caller-in-project"),
       });
       assert.equal(sourced.task.openItemsEnabled, true);
+      assert.deepEqual(sourced.task.openItemsSources, ["slack"]);
       assert.equal(sourced.task.threadMode, "fresh_session");
       assert.equal(sourced.task.runtimeMode, "approval-required");
       assert.notEqual(sourced.task.projectId, input.projectId);
@@ -1042,12 +1730,14 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       const keptSource = yield* service.upsert({ ...input, threadMode: "continue" });
       assert.equal(keptSource.task.openItemsEnabled, true);
       assert.equal(keptSource.task.threadMode, "fresh_session");
+      assert.deepEqual(keptSource.task.openItemsSources, ["slack"]);
       const ordinary = yield* service.upsert({
         ...input,
         threadMode: "continue",
         openItemsEnabled: false,
       });
       assert.equal(ordinary.task.openItemsEnabled, undefined);
+      assert.deepEqual(ordinary.task.openItemsSources, ["slack"]);
       const once = yield* service
         .upsert({
           ...input,
@@ -1078,6 +1768,7 @@ it.effect("an unbound task's launch carries its name as a chosen title", () =>
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: (input) =>
               Ref.update(launchInputs, (all) => [
@@ -1141,6 +1832,7 @@ it.effect("a refused dispatch records its refusal, and opaque causes stay generi
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: () => Effect.succeed(threadShell(ProjectId.make("project:test"))),
@@ -1188,6 +1880,7 @@ it.effect("a first run whose thread was deleted before it bound removes the task
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Effect.succeed({
@@ -1241,6 +1934,7 @@ it.effect.each(["recreated under the same id", "moved to another project"] as co
         Layer.provide(
           Layer.mergeAll(
             ManagedPolicy.layerTest(),
+            OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               launch: () =>
                 Deferred.succeed(launching, undefined).pipe(
@@ -1306,6 +2000,7 @@ it.effect("refuses saving an enabled task above the policy ceiling", () =>
             organization: "Example Corp",
             limits: { maxRuntimeMode: "auto-accept-edits" },
           }),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: () => Effect.succeed(threadShell(ProjectId.make("project:test"))),
@@ -1385,6 +2080,7 @@ it.effect("checks a task's destination thread only when the destination changes"
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: (threadId) =>
@@ -1463,6 +2159,7 @@ it.effect("a run interrupted right after it reserves the task does not block the
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Ref.update(launches, (n) => n + 1).pipe(
@@ -1533,6 +2230,7 @@ it.effect(
         Layer.provide(
           Layer.mergeAll(
             ManagedPolicy.layerTest(),
+            OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               isNonGitProject: () => Effect.succeed(true),
               launch: (input) =>

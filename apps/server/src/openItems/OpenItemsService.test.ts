@@ -1,8 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { OpenItemError, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  OpenItemError,
+  OpenItemId,
+  type OpenItemReportInput,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -10,14 +17,51 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
-const authorize = () => Effect.void;
+/** Claims sources for one held run, the way a scheduled dispatch does before it reports. */
+const claimRun = (
+  scheduledTaskId: ScheduledTaskId,
+  sources: ReadonlyArray<"slack" | "jira" | "outlook"> = ["slack", "jira", "outlook"],
+) =>
+  Effect.gen(function* () {
+    const service = yield* OpenItems.OpenItemsService;
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT OR IGNORE INTO scheduled_tasks (
+        task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+        workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+        created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+        run_count, thread_mode
+      ) VALUES (
+        ${scheduledTaskId}, 'Seed', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+        'approval-required', 'default', 'user', 'settings', ${now}, ${now}, 'running',
+        ${now}, 0, 'fresh_session'
+      )
+    `;
+    const [task] = yield* sql<{ readonly created_at: string }>`
+      SELECT created_at FROM scheduled_tasks WHERE task_id = ${scheduledTaskId}
+    `;
+    const runId = `run:seed:${scheduledTaskId}`;
+    yield* service.prepareRun({
+      taskId: scheduledTaskId,
+      createdAt: task!.created_at,
+      sources,
+      runId,
+      startedAt: now,
+    });
+    return {
+      authorize: () => Effect.succeed(runId),
+      release: service.releaseRun({ taskId: scheduledTaskId, runId }),
+    };
+  });
 const layer = OpenItems.layer.pipe(
-  Layer.provide(Layer.merge(SqlitePersistence.layerMemory, SecureRandom.layerWebCrypto)),
+  Layer.provideMerge(Layer.merge(SqlitePersistence.layerMemory, SecureRandom.layerWebCrypto)),
 );
 
 const listTitles = Effect.gen(function* () {
@@ -66,10 +110,34 @@ it.layer(layer)("OpenItemsService", (it) => {
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
       const scheduledTaskId = ScheduledTaskId.make("scheduled-task:slack-test");
+      const { authorize } = yield* claimRun(scheduledTaskId, ["slack"]);
+      // A run that never claimed a source must not add items for it.
+      const unclaimed = yield* service.report(
+        {
+          scheduledTaskId: ScheduledTaskId.make("scheduled-task:unclaimed"),
+          proposals: [
+            {
+              title: "Unclaimed",
+              direction: "needs_me",
+              source: "slack",
+              conversationKey: "channel:D123",
+              messageId: "1712345678.000999",
+              url: "https://app.slack.com/client/T123/D123/p1712345678000999",
+              excerpt: "Unclaimed",
+            },
+          ],
+        },
+        () => Effect.succeed("run:unclaimed"),
+      );
+      assert.deepStrictEqual(unclaimed.rejected, [
+        { messageId: "1712345678.000999", message: "Source slack was not dispatched to this run." },
+      ]);
       assert.deepStrictEqual(yield* service.report({ scheduledTaskId, proposals: [] }, authorize), {
         accepted: 0,
         duplicates: 0,
         rejected: [],
+        sources: [],
+        checks: [],
       });
       const proposal = {
         title: "Reply to Priya",
@@ -108,6 +176,8 @@ it.layer(layer)("OpenItemsService", (it) => {
             message: "Expected a slack link matching the source's native IDs.",
           },
         ],
+        sources: [],
+        checks: [],
       });
       const snapshot = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
       const item = snapshot[0]?.items[0];
@@ -126,7 +196,13 @@ it.layer(layer)("OpenItemsService", (it) => {
         { scheduledTaskId, proposals: [proposal] },
         authorize,
       );
-      assert.deepStrictEqual(duplicate, { accepted: 0, duplicates: 1, rejected: [] });
+      assert.deepStrictEqual(duplicate, {
+        accepted: 0,
+        duplicates: 1,
+        rejected: [],
+        sources: [],
+        checks: [],
+      });
       const denied = yield* service
         .report({ scheduledTaskId, proposals: [{ ...proposal, messageId: "denied" }] }, () =>
           Effect.fail(new OpenItemError({ message: "Run is not active." })),
@@ -146,7 +222,13 @@ it.layer(layer)("OpenItemsService", (it) => {
         },
         authorize,
       );
-      assert.deepStrictEqual(canonicalDuplicate, { accepted: 0, duplicates: 1, rejected: [] });
+      assert.deepStrictEqual(canonicalDuplicate, {
+        accepted: 0,
+        duplicates: 1,
+        rejected: [],
+        sources: [],
+        checks: [],
+      });
       assert.deepStrictEqual(yield* listTitles, []);
       const concurrentProposal = {
         ...proposal,
@@ -180,6 +262,7 @@ it.layer(layer)("OpenItemsService", (it) => {
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
       const outlookTask = ScheduledTaskId.make("scheduled-task:outlook-test");
+      const outlookRun = yield* claimRun(outlookTask, ["outlook"]);
       const outlookProposal = {
         title: "Reply to the budget thread",
         direction: "maybe" as const,
@@ -197,7 +280,7 @@ it.layer(layer)("OpenItemsService", (it) => {
             { ...outlookProposal, messageId: "bad", url: "https://evil.test/bad" },
           ],
         },
-        authorize,
+        outlookRun.authorize,
       );
       assert.deepStrictEqual(outlook, {
         accepted: 1,
@@ -208,6 +291,8 @@ it.layer(layer)("OpenItemsService", (it) => {
             message: "Expected a outlook link matching the source's native IDs.",
           },
         ],
+        sources: [],
+        checks: [],
       });
       const [outlookSnapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
       const item = outlookSnapshot?.items.find((candidate) => candidate.source?.kind === "outlook");
@@ -216,6 +301,7 @@ it.layer(layer)("OpenItemsService", (it) => {
       assert.strictEqual(confirmed.item.direction, "needs_me");
 
       const jiraTask = ScheduledTaskId.make("scheduled-task:jira-test");
+      const jiraRun = yield* claimRun(jiraTask, ["jira"]);
       const jira = yield* service.report(
         {
           scheduledTaskId: jiraTask,
@@ -249,7 +335,7 @@ it.layer(layer)("OpenItemsService", (it) => {
             },
           ],
         },
-        authorize,
+        jiraRun.authorize,
       );
       assert.strictEqual(jira.accepted, 2);
       assert.deepStrictEqual(
@@ -271,7 +357,7 @@ it.layer(layer)("OpenItemsService", (it) => {
             },
           ],
         },
-        authorize,
+        jiraRun.authorize,
       );
       assert.strictEqual(otherSite.accepted, 1);
       const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
@@ -329,6 +415,647 @@ it.layer(layer)("OpenItemsService", (it) => {
       yield* service.delete({ id: item.id });
     }).pipe(Effect.scoped),
   );
+  it.effect("source reports close checked items, back off failures, and retry", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:health-test");
+      const proposal = {
+        title: "Reply to Priya",
+        direction: "needs_me" as const,
+        source: "slack" as const,
+        conversationKey: "channel:D123",
+        messageId: "1712345678.000100",
+        url: "https://app.slack.com/client/T123/D123/p1712345678000100",
+        excerpt: "Can you review the rollout plan?",
+      };
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Slack', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${startedAt}, ${startedAt}, 'running',
+          ${startedAt}, 0, 'fresh_session'
+        )
+      `;
+      const seed = yield* claimRun(scheduledTaskId, ["slack"]);
+      yield* service.report({ scheduledTaskId, proposals: [proposal] }, seed.authorize);
+      yield* seed.release;
+      const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const item = snapshot!.items[0]!;
+      // A run from a deleted task must not claim sources from a same-ID replacement.
+      const staleTask = yield* service
+        .prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: "2000-01-01T00:00:00.000Z",
+          sources: ["slack"],
+          runId: "run:0",
+          startedAt,
+        })
+        .pipe(Effect.flip);
+      assert.include(staleTask.message, "changed before this run started");
+      const prepared = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:1",
+        startedAt,
+      });
+      assert.include(prepared?.contextBlock, item.id);
+      assert.include(
+        prepared?.contextBlock,
+        "https://app.slack.com/client/T123/D123/p1712345678000100",
+      );
+      assert.include(prepared?.contextBlock, "Report its status as ok");
+
+      const missingEvidence = yield* service
+        .report(
+          {
+            scheduledTaskId,
+            proposals: [],
+            sources: [{ source: "slack", status: "ok" }],
+            checks: [{ itemId: item.id, result: "resolved" }],
+          },
+          () => Effect.succeed("run:1"),
+        )
+        .pipe(Effect.flip);
+      assert.include(missingEvidence.message, "needs evidence");
+      const duplicateSource = yield* service
+        .report(
+          {
+            scheduledTaskId,
+            proposals: [],
+            sources: [
+              { source: "slack", status: "ok" },
+              { source: "slack", status: "ok" },
+            ],
+          },
+          () => Effect.succeed("run:1"),
+        )
+        .pipe(Effect.flip);
+      assert.include(duplicateSource.message, "only once");
+
+      const closed = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [{ source: "slack", status: "ok" }],
+          checks: [{ itemId: item.id, result: "resolved", evidence: "Priya: reviewed, thanks" }],
+        },
+        () => Effect.succeed("run:1"),
+      );
+      assert.strictEqual(closed.closed, 1);
+      assert.deepStrictEqual(closed.checks, [{ itemId: item.id, result: "resolved" }]);
+      assert.strictEqual(closed.sources[0]?.consecutiveFailures, 0);
+      assert.strictEqual(closed.sources[0]?.nextAllowedAt, null);
+      assert.strictEqual(closed.sources[0]?.lastSuccessAt, startedAt);
+      assert.deepStrictEqual(yield* listTitles, ["Reply to Priya:done"]);
+
+      const [afterClose] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const transition = afterClose?.transitions?.find((entry) => entry.kind === "closed");
+      assert.strictEqual(transition?.closedBy, "agent");
+      assert.strictEqual(transition?.evidence, "Priya: reviewed, thanks");
+
+      const duplicateReport = yield* service.report(
+        { scheduledTaskId, proposals: [], sources: [{ source: "slack", status: "ok" }] },
+        () => Effect.succeed("run:1"),
+      );
+      assert.deepStrictEqual(duplicateReport.sources, []);
+
+      const secondRun = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:2",
+        startedAt,
+      });
+      assert.notInclude(secondRun?.contextBlock, item.id);
+      const staleReport = yield* service.report(
+        { scheduledTaskId, proposals: [{ ...proposal, messageId: "late" }] },
+        () => Effect.succeed("run:1"),
+      );
+      assert.strictEqual(staleReport.accepted, 0);
+      assert.strictEqual(staleReport.rejected.length, 1);
+      const failed = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [{ source: "slack", status: "rate_limited", retryAfterSeconds: 172_800 }],
+        },
+        () => Effect.succeed("run:2"),
+      );
+      assert.strictEqual(failed.sources[0]?.consecutiveFailures, 1);
+      assert.strictEqual(failed.sources[0]?.lastError, "rate_limited");
+      assert.isNotNull(failed.sources[0]?.nextAllowedAt);
+
+      const skipped = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:3",
+        startedAt,
+      });
+      assert.isNull(skipped);
+
+      const retry = yield* service.retrySource({ scheduledTaskId, source: "slack" });
+      assert.strictEqual(retry.consecutiveFailures, 0);
+      assert.strictEqual(retry.nextAllowedAt, null);
+      assert.strictEqual(retry.lastError, null);
+      const retried = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:4",
+        startedAt,
+      });
+      assert.isNotNull(retried);
+
+      // run:4 never reported. It stays in flight for an hour, then counts as one failure.
+      const overlapping = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:5",
+        startedAt,
+      });
+      assert.isNull(overlapping);
+      const busyRetry = yield* service
+        .retrySource({ scheduledTaskId, source: "slack" })
+        .pipe(Effect.flip);
+      assert.include(busyRetry.message, "being checked now");
+      const unscannedRetry = yield* service
+        .retrySource({ scheduledTaskId, source: "outlook" })
+        .pipe(Effect.flip);
+      assert.include(unscannedRetry.message, "not been checked yet");
+      const later = DateTime.formatIso(
+        DateTime.add(DateTime.makeUnsafe(startedAt), { minutes: 61 }),
+      );
+      yield* sql`UPDATE scheduled_tasks SET last_run_at = ${later} WHERE task_id = ${scheduledTaskId}`;
+      const afterTimeout = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:6",
+        startedAt: later,
+      });
+      assert.isNull(afterTimeout);
+      const [health] = yield* sql<{ failures: number; error: string }>`
+        SELECT consecutive_failures AS failures, last_error AS error
+        FROM open_item_source_health WHERE task_id = ${scheduledTaskId}
+      `;
+      assert.deepStrictEqual(health, {
+        failures: 1,
+        error: "The previous run ended without reporting.",
+      });
+
+      yield* sql`DELETE FROM scheduled_tasks WHERE task_id = ${scheduledTaskId}`;
+      const [remaining] = yield* sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM open_item_source_health WHERE task_id = ${scheduledTaskId}
+      `;
+      assert.strictEqual(remaining?.count, 0);
+    }),
+  );
+
+  it.effect("source reports apply only to ok sources and the exact state the run read", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:guard-test");
+      const proposal = {
+        title: 'Answer "Sam"\nabout quotas',
+        direction: "needs_me" as const,
+        source: "slack" as const,
+        conversationKey: "channel:D456",
+        messageId: "1712345678.000200",
+        url: "https://app.slack.com/client/T123/D456/p1712345678000200",
+        excerpt: "Can we raise the quota?",
+      };
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Slack', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${startedAt}, ${startedAt}, 'running',
+          ${startedAt}, 0, 'fresh_session'
+        )
+      `;
+      const seed = yield* claimRun(scheduledTaskId, ["slack"]);
+      yield* service.report({ scheduledTaskId, proposals: [proposal] }, seed.authorize);
+      yield* seed.release;
+      const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const item = snapshot!.items.find((entry) => entry.title === proposal.title)!;
+      const prepared = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:1",
+        startedAt,
+      });
+      assert.include(prepared?.contextBlock, `"Answer 'Sam' about quotas"`);
+
+      const reportRun1 = (input: Omit<OpenItemReportInput, "scheduledTaskId">) =>
+        service
+          .report({ scheduledTaskId, ...input }, () => Effect.succeed("run:1"))
+          .pipe(
+            Effect.flip,
+            Effect.map((error) => error.message),
+          );
+      assert.include(
+        yield* reportRun1({
+          proposals: [],
+          sources: [{ source: "slack", status: "failed" }],
+          checks: [{ itemId: item.id, result: "still_open" }],
+        }),
+        "checks cannot be applied",
+      );
+      assert.include(
+        yield* reportRun1({
+          proposals: [],
+          sources: [{ source: "slack", status: "ok" }],
+          checks: [
+            { itemId: item.id, result: "still_open" },
+            { itemId: item.id, result: "resolved", evidence: "Sam: done" },
+          ],
+        }),
+        "checked twice",
+      );
+
+      // The user edits the item in the same millisecond as dispatch, so the run's close no longer applies.
+      yield* service.update({ id: item.id, title: "Answer Sam about quotas" });
+      const report = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [{ source: "slack", status: "ok" }],
+          checks: [{ itemId: item.id, result: "resolved", evidence: "Sam: never mind" }],
+        },
+        () => Effect.succeed("run:1"),
+      );
+      assert.deepStrictEqual(report.checks, [{ itemId: item.id, result: "still_open" }]);
+      assert.include(yield* listTitles, "Answer Sam about quotas:open");
+
+      // A run that never reached an agent is released without a failure or an in-flight hold.
+      yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:2",
+        startedAt,
+      });
+      yield* service.releaseRun({ taskId: scheduledTaskId, runId: "run:2" });
+      const next = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack"],
+        runId: "run:3",
+        startedAt,
+      });
+      assert.isNotNull(next);
+      const [health] = yield* sql<{ failures: number }>`
+        SELECT consecutive_failures AS failures FROM open_item_source_health WHERE task_id = ${scheduledTaskId}
+      `;
+      assert.strictEqual(health?.failures, 0);
+
+      const failed = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [{ ...proposal, messageId: "1712345678.000300" }],
+          sources: [{ source: "slack", status: "failed" }],
+        },
+        () => Effect.succeed("run:3"),
+      );
+      assert.strictEqual(failed.accepted, 0);
+      assert.include(failed.rejected[0]?.message, "proposals were not applied");
+    }),
+  );
+
+  it.effect("a removed source stops reporting alone", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:removed-source");
+      const now = yield* DateTime.now;
+      const startedAt = DateTime.formatIso(now);
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Sources', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${startedAt}, ${startedAt}, 'running',
+          ${startedAt}, 0, 'fresh_session'
+        )
+      `;
+      const runAs = () => Effect.succeed("run:1");
+      const prepare = (at: string) =>
+        service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: startedAt,
+          sources: ["slack", "jira"],
+          runId: "run:1",
+          startedAt: at,
+        });
+      assert.isNotNull(yield* prepare(startedAt));
+      const claims = sql<{ source: string; failures: number; run: string | null; at: string }>`
+        SELECT source, consecutive_failures AS failures, dispatch_run_id AS run,
+          dispatch_started_at AS at
+        FROM open_item_source_health WHERE task_id = ${scheduledTaskId} ORDER BY source
+      `;
+      assert.deepStrictEqual(yield* claims, [
+        { source: "jira", failures: 0, run: "run:1", at: startedAt },
+        { source: "slack", failures: 0, run: "run:1", at: startedAt },
+      ]);
+
+      // Removing Jira from the task releases only Jira's claim.
+      yield* sql`
+        UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
+        WHERE task_id = ${scheduledTaskId} AND source = 'jira'
+      `;
+      // The queued prompt still names Jira; its result is dropped and Slack's still lands.
+      const reported = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [
+            { source: "slack", status: "ok" },
+            { source: "jira", status: "ok" },
+          ],
+        },
+        runAs,
+      );
+      assert.deepStrictEqual(
+        reported.sources.map((source) => source.source),
+        ["slack"],
+      );
+      const again = yield* service.report(
+        { scheduledTaskId, proposals: [], sources: [{ source: "slack", status: "ok" }] },
+        runAs,
+      );
+      assert.deepStrictEqual(again.sources, []);
+    }),
+  );
+
+  it.effect("a run claims at most 20 items and its report drops what it was not sent", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:replay");
+      const now = yield* DateTime.now;
+      const startedAt = DateTime.formatIso(now);
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Replay', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${startedAt}, ${startedAt}, 'running',
+          ${startedAt}, 0, 'fresh_session'
+        )
+      `;
+      const seed = yield* claimRun(scheduledTaskId, ["slack"]);
+      // One more item than a run re-checks, so a second claim would rotate the list.
+      yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: Array.from({ length: 21 }, (_, index) => ({
+            title: `Reply ${index}`,
+            direction: "needs_me" as const,
+            source: "slack" as const,
+            conversationKey: "channel:D123",
+            messageId: `1712345678.${String(index).padStart(6, "0")}`,
+            url: `https://app.slack.com/client/T123/D123/p1712345678${String(index).padStart(6, "0")}`,
+            excerpt: `Reply ${index}`,
+          })),
+        },
+        seed.authorize,
+      );
+      yield* seed.release;
+      yield* sql`
+        INSERT INTO open_item_source_health (
+          task_id, source, consecutive_failures, next_allowed_at, updated_at
+        ) VALUES (
+          ${scheduledTaskId}, 'jira', 1, ${DateTime.formatIso(DateTime.add(now, { hours: 1 }))},
+          ${startedAt}
+        )
+      `;
+      const dispatched = sql<{ source: string; run: string | null; items: string | null }>`
+        SELECT source, dispatch_run_id AS run, dispatch_item_ids AS items
+        FROM open_item_source_health WHERE task_id = ${scheduledTaskId} ORDER BY source
+      `;
+      assert.isNotNull(
+        yield* service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: startedAt,
+          sources: ["slack", "jira"],
+          runId: "run:1",
+          startedAt,
+        }),
+      );
+      const claimed = yield* dispatched;
+      assert.deepStrictEqual(
+        claimed.map(({ source, run }) => [source, run]),
+        [
+          ["jira", null],
+          ["slack", "run:1"],
+        ],
+      );
+      assert.lengthOf(JSON.parse(claimed[1]?.items ?? "[]"), 20);
+
+      // Jira was in backoff and the check names an item the run never saw, so both are dropped.
+      const reported = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [
+            { source: "slack", status: "ok" },
+            { source: "jira", status: "ok" },
+          ],
+          checks: [{ itemId: OpenItemId.make("open-item:never-sent"), result: "still_open" }],
+        },
+        () => Effect.succeed("run:1"),
+      );
+      assert.deepStrictEqual(
+        reported.sources.map((source) => source.source),
+        ["slack"],
+      );
+      assert.deepStrictEqual(reported.checks, []);
+    }),
+  );
+
+  it.effect("a failed first scan, a rejected link or a full report keeps the cursor", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:cursor-test");
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Slack', 'Prompt', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${startedAt}, ${startedAt}, 'running',
+          ${startedAt}, 0, 'fresh_session'
+        )
+      `;
+      const cursorOf = (source: "slack" | "jira") =>
+        sql<{ cursor: string | null }>`
+          SELECT since_cursor AS cursor FROM open_item_source_health
+          WHERE task_id = ${scheduledTaskId} AND source = ${source}
+        `.pipe(Effect.map(([row]) => row?.cursor));
+      const cursor = cursorOf("slack");
+      const runAs = (runId: string) => () => Effect.succeed(runId);
+      const prepare = (
+        runId: string,
+        minutesLater = 0,
+        sources: ReadonlyArray<"slack" | "jira"> = ["slack"],
+      ) =>
+        service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: startedAt,
+          sources,
+          runId,
+          startedAt: DateTime.formatIso(
+            DateTime.add(DateTime.makeUnsafe(startedAt), { minutes: minutesLater }),
+          ),
+        });
+
+      yield* prepare("run:1");
+      const firstWindow = yield* cursor;
+      assert.isString(firstWindow);
+      yield* service.report(
+        { scheduledTaskId, proposals: [], sources: [{ source: "slack", status: "auth_failed" }] },
+        runAs("run:1"),
+      );
+      yield* service.retrySource({ scheduledTaskId, source: "slack" });
+      yield* prepare("run:2");
+      assert.strictEqual(yield* cursor, firstWindow);
+
+      const report = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [
+            {
+              title: "Reply to Sam",
+              direction: "needs_me",
+              source: "slack",
+              conversationKey: "channel:D456",
+              messageId: "1712345678.000200",
+              url: "https://example.com/not-slack",
+              excerpt: "Ping",
+            },
+          ],
+          sources: [{ source: "slack", status: "ok" }],
+        },
+        runAs("run:2"),
+      );
+      assert.strictEqual(report.rejected.length, 1);
+      assert.strictEqual(yield* cursor, firstWindow);
+
+      // A full report may have cut proposals, so the cursor stays until a smaller report.
+      const slackProposal = (index: number) => {
+        const messageId = `1712345678.${String(300 + index).padStart(6, "0")}`;
+        return {
+          title: `Reply ${index}`,
+          direction: "needs_me" as const,
+          source: "slack" as const,
+          conversationKey: "channel:D456",
+          messageId,
+          url: `https://app.slack.com/client/T123/D456/p${messageId.replace(".", "")}`,
+          excerpt: "Ping",
+        };
+      };
+      yield* prepare("run:3", 0, ["slack", "jira"]);
+      const jiraWindow = yield* cursorOf("jira");
+      assert.isString(jiraWindow);
+      const full = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: Array.from({ length: 50 }, (_, index) => slackProposal(index)),
+          sources: [
+            { source: "slack", status: "ok" },
+            { source: "jira", status: "ok" },
+          ],
+        },
+        runAs("run:3"),
+      );
+      assert.strictEqual(full.accepted, 50);
+      assert.strictEqual(yield* cursor, firstWindow);
+      assert.strictEqual(yield* cursorOf("jira"), jiraWindow);
+      yield* prepare("run:4");
+      yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [slackProposal(50)],
+          sources: [{ source: "slack", status: "ok" }],
+        },
+        runAs("run:4"),
+      );
+      assert.notStrictEqual(yield* cursor, firstWindow);
+
+      // Batches let a scan report more than 50, and a rejected link in any batch holds the cursor.
+      const afterSmallReport = yield* cursor;
+      const batch = (runId: string, from: number) =>
+        service.report(
+          {
+            scheduledTaskId,
+            proposals: Array.from({ length: 50 }, (_, index) => slackProposal(from + index)),
+          },
+          runAs(runId),
+        );
+      yield* prepare("run:5", 1);
+      assert.strictEqual((yield* batch("run:5", 100)).accepted, 50);
+      const itemCount = sql<{ count: number }>`SELECT COUNT(*) AS count FROM open_items`.pipe(
+        Effect.map(([row]) => row?.count),
+      );
+      const countBeforeEarlyChecks = yield* itemCount;
+      const earlyChecks = yield* service
+        .report({ scheduledTaskId, proposals: [slackProposal(160)], checks: [] }, runAs("run:5"))
+        .pipe(Effect.flip);
+      assert.include(earlyChecks.message, "final report");
+      assert.strictEqual(yield* itemCount, countBeforeEarlyChecks);
+      assert.strictEqual(yield* cursor, afterSmallReport);
+      yield* service.report(
+        { scheduledTaskId, proposals: [{ ...slackProposal(150), url: "https://example.com/x" }] },
+        runAs("run:5"),
+      );
+      yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [slackProposal(151)],
+          sources: [{ source: "slack", status: "ok" }],
+        },
+        runAs("run:5"),
+      );
+      assert.strictEqual(yield* cursor, afterSmallReport);
+      yield* prepare("run:6", 2);
+      yield* batch("run:6", 200);
+      yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [slackProposal(250)],
+          sources: [{ source: "slack", status: "ok" }],
+        },
+        runAs("run:6"),
+      );
+      assert.notStrictEqual(yield* cursor, afterSmallReport);
+    }),
+  );
 });
 
 it.effect("items survive a restart and keep a link to a thread that no longer exists", () =>
@@ -341,7 +1068,7 @@ it.effect("items survive a restart and keep a link to a thread that no longer ex
       effect.pipe(
         Effect.provide(
           OpenItems.layer.pipe(
-            Layer.provide(
+            Layer.provideMerge(
               Layer.merge(SqlitePersistence.layerFromPath(dbPath), SecureRandom.layerWebCrypto),
             ),
             Layer.provide(NodeServices.layer),
