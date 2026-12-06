@@ -1,5 +1,10 @@
 import { compareOpen } from "@t3tools/client-runtime/state/open-items";
-import type { OpenItem, OpenItemsSourceKind, OpenItemTransition } from "@t3tools/contracts";
+import type {
+  OpenItem,
+  OpenItemSourceHealth,
+  OpenItemsSourceKind,
+  OpenItemTransition,
+} from "@t3tools/contracts";
 
 export type OpenItemOrigin = OpenItemsSourceKind | "t3";
 export type OpenItemsSourceFilter = OpenItemOrigin | "all";
@@ -77,4 +82,82 @@ export function openItemsWeekHistory(
   return transitions
     .filter((transition) => at(transition.createdAt) >= since)
     .sort((a, b) => at(b.createdAt) - at(a.createdAt));
+}
+
+export type OpenItemSourceFailureKind = "auth_failed" | "rate_limited" | "failed";
+
+export type OpenItemSourceHealthSummary =
+  | { readonly state: "pending"; readonly canRetry: false }
+  | { readonly state: "ready"; readonly canRetry: false }
+  | { readonly state: "ok"; readonly lastSuccessAt: string; readonly canRetry: false }
+  | {
+      readonly state: "error";
+      readonly failureKind: OpenItemSourceFailureKind;
+      readonly consecutiveFailures: number;
+      readonly lastSuccessAt: string | null;
+      readonly retryInMs: number | null;
+      readonly errorDetail: string | null;
+      readonly canRetry: true;
+    };
+
+export function describeOpenItemSourceHealth(
+  health: OpenItemSourceHealth | undefined,
+  now: Date,
+): OpenItemSourceHealthSummary {
+  if (health === undefined) return { state: "pending", canRetry: false };
+  const nextAllowedMs = health.nextAllowedAt === null ? NaN : at(health.nextAllowedAt);
+  const retryInMs = nextAllowedMs > now.getTime() ? nextAllowedMs - now.getTime() : null;
+  const trimmedError = health.lastError?.trim() ?? "";
+  const isFailing = health.consecutiveFailures > 0 || trimmedError.length > 0 || retryInMs !== null;
+  if (isFailing) {
+    let failureKind: OpenItemSourceFailureKind = "failed";
+    let errorDetail: string | null = trimmedError.length > 0 ? trimmedError : null;
+    if (
+      trimmedError === "auth_failed" ||
+      trimmedError === "rate_limited" ||
+      trimmedError === "failed"
+    ) {
+      failureKind = trimmedError;
+      errorDetail = null;
+    }
+    return {
+      state: "error",
+      failureKind,
+      consecutiveFailures: Math.max(1, health.consecutiveFailures),
+      lastSuccessAt: health.lastSuccessAt,
+      retryInMs,
+      errorDetail,
+      canRetry: true,
+    };
+  }
+  if (health.lastSuccessAt !== null) {
+    return { state: "ok", lastSuccessAt: health.lastSuccessAt, canRetry: false };
+  }
+  return { state: "ready", canRetry: false };
+}
+
+export function nextSourceHealthWake(
+  sourceHealth: ReadonlyArray<Pick<OpenItemSourceHealth, "nextAllowedAt">>,
+  nowMs: number,
+): number {
+  let nextMs = Number.POSITIVE_INFINITY;
+  for (const entry of sourceHealth) {
+    if (entry.nextAllowedAt === null) continue;
+    const allowedMs = Date.parse(entry.nextAllowedAt);
+    if (allowedMs > nowMs && allowedMs < nextMs) nextMs = allowedMs;
+  }
+  return nextMs;
+}
+
+export type RetryDurationParts =
+  | { readonly kind: "minutes"; readonly minutes: number }
+  | { readonly kind: "hours"; readonly hours: number }
+  | { readonly kind: "hours_minutes"; readonly hours: number; readonly minutes: number };
+
+export function retryDurationParts(retryInMs: number): RetryDurationParts {
+  const totalMinutes = Math.max(1, Math.ceil(retryInMs / 60_000));
+  if (totalMinutes < 60) return { kind: "minutes", minutes: totalMinutes };
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes === 0 ? { kind: "hours", hours } : { kind: "hours_minutes", hours, minutes };
 }

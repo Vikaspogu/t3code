@@ -1,17 +1,21 @@
 import {
   type OpenItem,
   OpenItemId,
+  type OpenItemSourceHealth,
   type OpenItemTransition,
   ScheduledTaskId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  describeOpenItemSourceHealth,
   filterOpenItemsBySource,
   groupOpenItemsBoard,
+  nextSourceHealthWake,
   openItemOrigins,
   openItemsBoardBadge,
   openItemsWeekHistory,
+  retryDurationParts,
 } from "./openItemsBoard.logic";
 
 const now = new Date(2026, 11, 3, 10, 0);
@@ -114,5 +118,116 @@ describe("openItemsWeekHistory", () => {
     );
 
     expect(history.map((entry) => entry.id)).toEqual(["today", "start-of-window"]);
+  });
+});
+
+describe("describeOpenItemSourceHealth", () => {
+  const health = (patch: Partial<OpenItemSourceHealth> = {}): OpenItemSourceHealth => ({
+    scheduledTaskId: ScheduledTaskId.make("task-1"),
+    source: "outlook",
+    lastSuccessAt: null,
+    consecutiveFailures: 0,
+    nextAllowedAt: null,
+    lastError: null,
+    ...patch,
+  });
+
+  it("reports pending when a source has no health row yet", () => {
+    expect(describeOpenItemSourceHealth(undefined, now)).toEqual({
+      state: "pending",
+      canRetry: false,
+    });
+  });
+
+  it("reports ok when healthy with a last success timestamp", () => {
+    const lastSuccessAt = iso(new Date(now.getTime() - 12 * 60_000));
+    expect(describeOpenItemSourceHealth(health({ lastSuccessAt }), now)).toEqual({
+      state: "ok",
+      lastSuccessAt,
+      canRetry: false,
+    });
+  });
+
+  it("reports ready when a cleared source has never succeeded yet", () => {
+    expect(describeOpenItemSourceHealth(health(), now)).toEqual({
+      state: "ready",
+      canRetry: false,
+    });
+  });
+
+  it("reports failing sources with retry countdown and separates status keywords from error detail", () => {
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          lastSuccessAt: iso(new Date(now.getTime() - 6 * 60 * 60_000)),
+          consecutiveFailures: 3,
+          nextAllowedAt: iso(new Date(now.getTime() + 2 * 60 * 60_000)),
+          lastError: "outlook-cli: token expired",
+        }),
+        now,
+      ),
+    ).toEqual({
+      state: "error",
+      failureKind: "failed",
+      consecutiveFailures: 3,
+      lastSuccessAt: iso(new Date(now.getTime() - 6 * 60 * 60_000)),
+      retryInMs: 2 * 60 * 60_000,
+      errorDetail: "outlook-cli: token expired",
+      canRetry: true,
+    });
+
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          consecutiveFailures: 2,
+          nextAllowedAt: iso(new Date(now.getTime() - 60_000)),
+          lastError: "auth_failed",
+        }),
+        now,
+      ),
+    ).toEqual({
+      state: "error",
+      failureKind: "auth_failed",
+      consecutiveFailures: 2,
+      lastSuccessAt: null,
+      retryInMs: null,
+      errorDetail: null,
+      canRetry: true,
+    });
+  });
+});
+
+describe("retryDurationParts", () => {
+  it("formats minutes, whole hours, and hours with minutes", () => {
+    expect(retryDurationParts(20_000)).toEqual({ kind: "minutes", minutes: 1 });
+    expect(retryDurationParts(30 * 60_000)).toEqual({ kind: "minutes", minutes: 30 });
+    expect(retryDurationParts(2 * 60 * 60_000)).toEqual({ kind: "hours", hours: 2 });
+    expect(retryDurationParts(90 * 60_000)).toEqual({
+      kind: "hours_minutes",
+      hours: 1,
+      minutes: 30,
+    });
+  });
+});
+
+describe("nextSourceHealthWake", () => {
+  it("picks the earliest future retry deadline and ignores null, past, or invalid timestamps", () => {
+    const soon = new Date(now.getTime() + 10 * 60_000);
+    const later = new Date(now.getTime() + 60 * 60_000);
+    expect(
+      nextSourceHealthWake(
+        [
+          { nextAllowedAt: null },
+          { nextAllowedAt: iso(new Date(now.getTime() - 60_000)) },
+          { nextAllowedAt: "not-a-date" },
+          { nextAllowedAt: iso(later) },
+          { nextAllowedAt: iso(soon) },
+        ],
+        now.getTime(),
+      ),
+    ).toBe(soon.getTime());
+    expect(nextSourceHealthWake([{ nextAllowedAt: null }], now.getTime())).toBe(
+      Number.POSITIVE_INFINITY,
+    );
   });
 });

@@ -2062,6 +2062,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:open-item:delete",
       tag: WS_METHODS.openItemsDelete,
     }),
+    retryOpenItemSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:retry-source",
+      tag: WS_METHODS.openItemsRetrySource,
+    }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",
       tag: WS_METHODS.scheduledTasksUpsert,
