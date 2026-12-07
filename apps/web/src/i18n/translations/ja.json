@@ -9956,7 +9956,6 @@
     ["label"],
     " を削除して追加し直してください。"
   ],
-  "39cd8c1fc5350b38": "Tasks {done}/{total}",
   "17d7707a9d436251": "Hide task list",
   "8a2d2c84b7651e57": "サイドチャットが待機中",
   "cf1deab87ce46a07": "サブエージェントが待機中",
@@ -20869,7 +20868,16 @@
       }
     ]
   ],
-  "439ae97995aba9eb": "{count, plural, one {Show {count} more pin} other {Show {count} more pins}}",
+  "6db7551563660450": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["さらに ", ["count"], " 件のピンを表示"],
+        "other": ["さらに ", ["count"], " 件のピンを表示"]
+      }
+    ]
+  ],
   "7737f15cc36390b8": "、対応が必要",
   "47b0ec14afc8d78e": "、失敗",
   "d65c42826207b5ea": "、完了",

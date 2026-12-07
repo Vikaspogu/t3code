@@ -302,9 +302,15 @@ export function SidebarSectionHeader(props: {
             className="inline-flex min-h-8 cursor-pointer items-center text-sidebar-foreground underline underline-offset-2"
             onClick={props.onShowMore}
           >
-            {m(msg("{count, plural, one {Show {count} more pin} other {Show {count} more pins}}"), {
-              count: props.hiddenPinCount,
-            })}
+            {m(
+              msg`${plural(
+                { count: props.hiddenPinCount },
+                {
+                  one: part`Show ${{ count: props.hiddenPinCount }} more pin`,
+                  other: part`Show ${{ count: props.hiddenPinCount }} more pins`,
+                },
+              )}`,
+            )}
           </button>
         </div>
       ) : null}

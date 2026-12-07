@@ -1087,7 +1087,10 @@ describe("sidebar thread card layout", () => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarPinnedStatusEnabled: false,
+    });
     const proj = project("t3code");
     const workingWithSubagents = makeThreadFixture({
       environmentId: proj.environmentId,

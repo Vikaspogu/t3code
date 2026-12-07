@@ -32,7 +32,7 @@ function toolPayload(id: string) {
   };
 }
 
-layer("133_StripStoredToolOutputImageBytes", (it) => {
+layer("138_StripStoredToolOutputImageBytes", (it) => {
   it.effect("strips every stored image across pages inserted out of id order", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

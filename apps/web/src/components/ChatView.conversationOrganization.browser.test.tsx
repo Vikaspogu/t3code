@@ -2,7 +2,6 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_SERVER_SETTINGS,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -68,7 +67,6 @@ it("launches a scoped Hermes draft on its selected instance instead of the machi
       { ...CODEX_PROVIDER, instanceId, driver, models },
     ],
     settings: {
-      ...DEFAULT_SERVER_SETTINGS,
       defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
       providerInstances: {
         [instanceId]: { driver, enabled: true },

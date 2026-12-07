@@ -77,7 +77,7 @@ vi.mock("../home/thread-swipe-actions", () => ({
     children,
   }: {
     readonly children?: ReactNode | ((methods: never) => ReactNode);
-  }) => (typeof children === "function" ? children({} as never) : (children ?? null)),
+  }) => (typeof children === "function" ? children(vi.fn() as never) : (children ?? null)),
 }));
 vi.mock("../../components/ProjectFavicon", () => ({
   ProjectFavicon: ({ projectTitle }: { readonly projectTitle?: string }) => (
@@ -194,7 +194,11 @@ vi.mock("../../state/use-terminal-session", () => ({
 vi.mock("../home/swipe-row-activation", () => ({ useSwipeRowDormant: () => false }));
 vi.mock("../../lib/clock", () => ({ useNowAfter: () => Date.parse("2026-06-02T00:00:00.000Z") }));
 vi.mock("../../lib/useUniwindTheme", () => ({ useUniwindTheme: () => null }));
-vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ navigate: vi.fn() }) }));
+vi.mock("@react-navigation/native", () => ({
+  StackActions: { push: vi.fn() },
+  useNavigation: () => ({ navigate: vi.fn() }),
+}));
+vi.mock("./useThreadWorkspace", () => ({ useCanMoveThreadWorkspace: () => false }));
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
   return { environmentCatalog: { catalogValueAtom: Atom.make([]) } };

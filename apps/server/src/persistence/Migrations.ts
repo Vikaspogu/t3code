@@ -136,19 +136,19 @@ import Migration0122 from "./Migrations/122_SlackOpenItems.ts";
 import Migration0123 from "./Migrations/123_OpenItemSourcesAndHistory.ts";
 import Migration0124 from "./Migrations/124_OpenItemsEnabled.ts";
 import Migration0125 from "./Migrations/125_OpenItemSourceHealth.ts";
-import Migration0126 from "./Migrations/121_AgentFeedbackErrorCode.ts";
-import Migration0127 from "./Migrations/122_WorkflowOpenedRunReceipts.ts";
-import Migration0128 from "./Migrations/123_WorkflowRunTagIndex.ts";
-import Migration0129 from "./Migrations/124_PullRequestThreadIndex.ts";
-import Migration0130 from "./Migrations/125_WorkflowRunReferenceLookup.ts";
-import Migration0131 from "./Migrations/126_ScheduledTaskPendingOutcome.ts";
-import Migration0132 from "./Migrations/127_ScheduledRunPromptIndex.ts";
-import Migration0133 from "./Migrations/128_RunRestartContinuationIndex.ts";
-import Migration0134 from "./Migrations/129_PendingSettleScripts.ts";
-import Migration0135 from "./Migrations/130_CleanMessageSearchIndex.ts";
-import Migration0136 from "./Migrations/131_WorkflowRunResultPreviews.ts";
-import Migration0137 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
-import Migration0138 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
+import Migration0126 from "./Migrations/126_AgentFeedbackErrorCode.ts";
+import Migration0127 from "./Migrations/127_WorkflowOpenedRunReceipts.ts";
+import Migration0128 from "./Migrations/128_WorkflowRunTagIndex.ts";
+import Migration0129 from "./Migrations/129_PullRequestThreadIndex.ts";
+import Migration0130 from "./Migrations/130_WorkflowRunReferenceLookup.ts";
+import Migration0131 from "./Migrations/131_ScheduledTaskPendingOutcome.ts";
+import Migration0132 from "./Migrations/132_ScheduledRunPromptIndex.ts";
+import Migration0133 from "./Migrations/133_RunRestartContinuationIndex.ts";
+import Migration0134 from "./Migrations/134_PendingSettleScripts.ts";
+import Migration0135 from "./Migrations/135_CleanMessageSearchIndex.ts";
+import Migration0136 from "./Migrations/136_WorkflowRunResultPreviews.ts";
+import Migration0137 from "./Migrations/137_DropCommandReceiptSequenceIndex.ts";
+import Migration0138 from "./Migrations/138_StripStoredToolOutputImageBytes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],

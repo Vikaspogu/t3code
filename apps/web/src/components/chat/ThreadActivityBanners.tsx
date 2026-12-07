@@ -107,7 +107,7 @@ export function taskListBannerItem(
     variant: "default",
     icon: <ListTodoIcon />,
     collapsible: true,
-    title: resolve(msg("Tasks {done}/{total}"), { done, total: steps.length }),
+    title: resolve(msg`Tasks ${{ done }}/${{ total: steps.length }}`),
     description: current?.text,
     dismissLabel: resolve(msg("Hide task list")),
     onDismiss: () => input.onDismiss(key),

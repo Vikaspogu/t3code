@@ -10422,7 +10422,6 @@
     ["label"],
     " igen för att ta med den i ditt meddelande."
   ],
-  "39cd8c1fc5350b38": "Tasks {done}/{total}",
   "17d7707a9d436251": "Hide task list",
   "8a2d2c84b7651e57": "Sidochatt väntar",
   "cf1deab87ce46a07": "Subagent väntar",
@@ -21675,7 +21674,16 @@
       }
     ]
   ],
-  "439ae97995aba9eb": "{count, plural, one {Show {count} more pin} other {Show {count} more pins}}",
+  "6db7551563660450": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Visa ", ["count"], " fäst objekt till"],
+        "other": ["Visa ", ["count"], " fästa objekt till"]
+      }
+    ]
+  ],
   "7737f15cc36390b8": ", behöver dig",
   "47b0ec14afc8d78e": ", misslyckades",
   "d65c42826207b5ea": ", klar",

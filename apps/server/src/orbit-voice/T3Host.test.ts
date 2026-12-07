@@ -602,7 +602,25 @@ it.live.each(["approval_request", "user_input_request", "secret_request"] as con
       const current = yield* setup.threads.getThreadProjection(threadId);
       assert.strictEqual(current.runs.length, 1);
       assert.notStrictEqual(current.runs[0]!.activeAttemptId, setup.turn.attemptId);
-      assert.strictEqual(current.turnItems.find((item) => item.id === card.id)?.status, "waiting");
+      if (kind === "secret_request") {
+        // Upstream restart_active now cancels pending secret requests; re-insert the stale
+        // superseded-attempt item as waiting so we still prove T3Host ignores it.
+        assert.strictEqual(
+          current.turnItems.find((item) => item.id === card.id)?.status,
+          "cancelled",
+        );
+        yield* setup.writeItem(card);
+        const reseeded = yield* setup.threads.getThreadProjection(threadId);
+        assert.strictEqual(
+          reseeded.turnItems.find((item) => item.id === card.id)?.status,
+          "waiting",
+        );
+      } else {
+        assert.strictEqual(
+          current.turnItems.find((item) => item.id === card.id)?.status,
+          "waiting",
+        );
+      }
       const observed = yield* setup.observe();
       assert.strictEqual((yield* observed.read).state, "working");
       assert.strictEqual(observed.reads.length, 3);
