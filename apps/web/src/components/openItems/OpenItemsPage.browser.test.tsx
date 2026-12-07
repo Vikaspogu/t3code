@@ -2,12 +2,15 @@ import {
   EnvironmentId,
   OpenItemId,
   type OpenItem,
-  type OpenItemTransition,
   type OpenItemAddInput,
+  type OpenItemSourceHealth,
+  type OpenItemTransition,
   type OpenItemUpdateInput,
+  type ScheduledTask,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useEffect, useState } from "react";
 import { userEvent } from "vite-plus/test/browser";
@@ -17,6 +20,9 @@ import { render } from "../../../test/render";
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
   transitions: [] as Array<OpenItemTransition>,
+  sourceHealth: [] as Array<OpenItemSourceHealth>,
+  tasks: [] as Array<ScheduledTask>,
+  tasksLoaded: true,
   listeners: new Set<() => void>(),
   now: new Date(2026, 11, 3, 10, 0),
   navigate: vi.fn(),
@@ -47,16 +53,21 @@ vi.mock(import("../../state/openItems"), async () => {
   return {
     useOpenItems: () => ({
       environmentId,
+      environmentIds: [environmentId],
       enabled: true,
       items: useSyncExternalStore(subscribe, () => state.items),
+      itemEnvironmentById: new Map(state.items.map((item) => [item.id, environmentId])),
       transitions: state.transitions,
-      sourceHealth: [],
+      sourceHealthByEnvironment: new Map([[environmentId, state.sourceHealth]]),
+      sourceHealth: state.sourceHealth,
       error: null,
       isPending: false,
     }),
     useOpenItemsClock: () => state.now,
+    useOpenItemsSourceHealthClock: () => state.now,
     useOpenItemActions: () => ({
       canWrite: true,
+      canWriteItem: () => true,
       add: (input: OpenItemAddInput) =>
         commit([
           ...state.items,
@@ -114,6 +125,41 @@ vi.mock(import("../../state/entities"), async (original) => ({
 }));
 vi.mock(import("../../hooks/useCopyToClipboard"), () => ({
   useCopyToClipboard: (() => ({ copyToClipboard: state.copy, isCopied: false })) as never,
+}));
+vi.mock(import("@effect/atom-react"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomValue: ((atom: unknown) => {
+      if (atom === "tasks") {
+        return [
+          state.tasksLoaded ? AsyncResult.success({ tasks: state.tasks }) : AsyncResult.initial(),
+        ];
+      }
+      return actual.useAtomValue(atom as never);
+    }) as never,
+  };
+});
+vi.mock(import("../../state/scheduledTasks"), () => ({
+  scheduledTasksListAtom: (() => "tasks") as never,
+}));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironmentIdentities: () => [],
+}));
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
+      retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
+    },
+  } as never;
+});
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: (() => vi.fn()) as never,
 }));
 
 import { OpenItemsPage } from "./OpenItemsPage";
@@ -400,6 +446,13 @@ describe("OpenItemsPage", () => {
         evidence: "Priya: reviewed, thanks — shipping today.",
       },
       {
+        id: "t-reopen",
+        itemId: OpenItemId.make("reopened-1"),
+        title: "Review Jira PLAT-123",
+        kind: "reopened",
+        createdAt: new Date(2026, 11, 1, 14, 0).toISOString(),
+      },
+      {
         id: "t-1",
         itemId: OpenItemId.make("old"),
         title: "Merged the docs fix",
@@ -431,10 +484,12 @@ describe("OpenItemsPage", () => {
 
       const history = screen.getByRole("region", { name: "This week" });
       await expect.element(history.getByText("Reply to Priya about rollout")).toBeInTheDocument();
-      await expect.element(history.getByText("Closed by agent")).toBeInTheDocument();
+      await expect.element(history.getByText("Closed by agent · Wed")).toBeInTheDocument();
       await expect
-        .element(history.getByText("Evidence: Priya: reviewed, thanks — shipping today."))
+        .element(history.getByText('Evidence: "Priya: reviewed, thanks — shipping today."'))
         .toBeInTheDocument();
+      await expect.element(history.getByText("Review Jira PLAT-123")).toBeInTheDocument();
+      await expect.element(history.getByText("Reopened · Tue")).toBeInTheDocument();
       const expandButton = history.getByRole("button", { name: "Expand" });
       await expect.element(expandButton).toHaveAttribute("aria-expanded", "false");
       await userEvent.click(expandButton);
@@ -449,5 +504,137 @@ describe("OpenItemsPage", () => {
     } finally {
       state.transitions = [];
     }
+  });
+
+  it("shows the empty state and Sources section on the full page", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [
+      {
+        id: ScheduledTaskId.make("task-1"),
+        title: "Work follow-ups",
+        prompt: "Check follow-ups",
+        enabled: true,
+        openItemsEnabled: true,
+        lastRunStatus: "succeeded",
+        lastRunAt: new Date(2026, 11, 3, 9, 48).toISOString(),
+        nextRunAt: null,
+        lastRunError: null,
+        threadId: null,
+      } as ScheduledTask,
+    ];
+    state.sourceHealth = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "slack",
+        lastSuccessAt: new Date(2026, 11, 3, 9, 48).toISOString(),
+        consecutiveFailures: 0,
+        nextAllowedAt: null,
+        lastError: null,
+      },
+    ];
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await expect
+        .element(screen.getByText("Nothing open. Add what you need to follow up on."))
+        .toBeVisible();
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
+      await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
+      await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
+    } finally {
+      state.tasks = [];
+      state.sourceHealth = [];
+    }
+  });
+
+  it("shows configured source filter pills even when items come from one source", async () => {
+    const stamp = state.now.toISOString();
+    state.threads = [];
+    state.items = [
+      {
+        id: OpenItemId.make("outlook-1"),
+        title: "Review PSIRT bug",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "conv-1",
+          messageId: "msg-1",
+          url: "https://outlook.office.com/mail/id/1",
+          excerpt: "Please review the S3 bucket findings.",
+        },
+      },
+    ];
+    state.sourceHealth = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "slack",
+        lastSuccessAt: null,
+        consecutiveFailures: 1,
+        nextAllowedAt: null,
+        lastError: "rate_limited",
+      },
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "outlook",
+        lastSuccessAt: stamp,
+        consecutiveFailures: 0,
+        nextAllowedAt: null,
+        lastError: null,
+      },
+    ];
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await userEvent.click(screen.getByRole("button", { name: "Slack", exact: true }));
+      await expect.element(screen.getByText("No open items from Slack.")).toBeVisible();
+      await expect.element(screen.getByText("Review PSIRT bug")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Outlook", exact: true }));
+      await expect.element(screen.getByText("Review PSIRT bug")).toBeVisible();
+    } finally {
+      state.sourceHealth = [];
+    }
+  });
+
+  it("hides the empty sources hint until scheduled tasks finish loading", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [];
+    state.tasksLoaded = false;
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources).toBeVisible();
+      expect(
+        sources.getByText("No sources. Turn on Send to Open items in a scheduled task.").elements(),
+      ).toHaveLength(0);
+    } finally {
+      state.tasksLoaded = true;
+    }
+  });
+
+  it("hides Refresh and offers Set up source when no Open items tasks exist", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [];
+    state.tasksLoaded = true;
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const sources = screen.getByRole("region", { name: "Sources" });
+    expect(sources.getByRole("button", { name: "Refresh" }).elements()).toHaveLength(0);
+    await userEvent.click(sources.getByRole("button", { name: "Set up source" }));
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/settings/scheduled-tasks",
+      search: { environmentId: EnvironmentId.make("primary") },
+    });
   });
 });

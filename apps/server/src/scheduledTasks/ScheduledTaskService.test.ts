@@ -1179,80 +1179,85 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect.each([
-  ["full-access", "failed", 0],
-  ["approval-required", "succeeded", 1],
-] as const)("a bound source run on a %s thread ends %s", ([threadRuntimeMode, status, sendCount]) =>
-  Effect.gen(function* () {
-    const projectId = ProjectId.make("project:source");
-    const sends = yield* Ref.make(0);
-    const layer = ScheduledTaskService.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          ManagedPolicy.layerTest(),
-          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
-          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            sendToThread: () =>
-              Ref.update(sends, (count) => count + 1).pipe(Effect.as({} as never)),
-            getThreadShell: () =>
-              Effect.succeed({
-                projectId,
-                archivedAt: null,
-                deletedAt: null,
-                runtimeMode: threadRuntimeMode,
-              } as never),
-          }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-            namedProjectsRoot: "/projects",
-            ensureScratchProject: Effect.succeed({ projectId }),
-            isScratchProject: () => Effect.succeed(false),
-          }),
-          NodeCrypto.layer,
-          Scheduler.layer,
+it.effect.each(["full-access", "approval-required"] as const)(
+  "a bound source run succeeds on a %s thread and re-saving with a new runtime mode unbinds it",
+  (threadRuntimeMode) =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:source");
+      const sends = yield* Ref.make(0);
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              sendToThread: () =>
+                Ref.update(sends, (count) => count + 1).pipe(Effect.as({} as never)),
+              getThreadShell: () =>
+                Effect.succeed({
+                  projectId,
+                  archivedAt: null,
+                  deletedAt: null,
+                  runtimeMode: threadRuntimeMode,
+                } as never),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              ensureScratchProject: Effect.succeed({ projectId }),
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            NodeCrypto.layer,
+            Scheduler.layer,
+          ),
         ),
-      ),
-    );
-    yield* Effect.gen(function* () {
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const bound = {
-        id: ScheduledTaskId.make("task:bound-source"),
-        title: "Slack follow-ups",
-        prompt: "Check my Slack follow-ups.",
-        enabled: true,
-        schedule: { type: "interval", everyMs: 60_000 },
-        projectId,
-        threadId: ThreadId.make("thread:writes-freely"),
-        workspaceStrategy: { type: "root" },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-        runtimeMode: "approval-required",
-        interactionMode: "default",
-        openItemsEnabled: true,
-      } as const;
-      const plain = yield* service.upsert({ ...bound, openItemsEnabled: false });
-      assert.equal(plain.task.threadId, bound.threadId);
-      // Enabling Open items in the same project still drops the pre-toggle thread.
-      const { task } = yield* service.upsert(bound);
-      assert.equal(task.threadId, null);
-      // Saves drop a caller's thread, so bind the one an earlier run would have created.
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`UPDATE scheduled_tasks SET thread_id = ${bound.threadId} WHERE task_id = ${task.id}`;
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const bound = {
+          id: ScheduledTaskId.make("task:bound-source"),
+          title: "Slack follow-ups",
+          prompt: "Check my Slack follow-ups.",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: ThreadId.make("thread:writes-freely"),
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: threadRuntimeMode,
+          interactionMode: "default",
+          openItemsEnabled: true,
+        } as const;
+        const plain = yield* service.upsert({ ...bound, openItemsEnabled: false });
+        assert.equal(plain.task.threadId, bound.threadId);
+        // Enabling Open items in the same project still drops the pre-toggle thread.
+        const { task } = yield* service.upsert(bound);
+        assert.equal(task.threadId, null);
+        assert.equal(task.runtimeMode, threadRuntimeMode);
+        // Saves drop a caller's thread, so bind the one an earlier run would have created.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE scheduled_tasks SET thread_id = ${bound.threadId} WHERE task_id = ${task.id}`;
 
-      const result = yield* service.runNow({ id: task.id });
+        const result = yield* service.runNow({ id: task.id });
 
-      assert.equal(result.task.lastRunStatus, status);
-      assert.equal(yield* Ref.get(sends), sendCount);
-    }).pipe(Effect.provide(layer));
-  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+        assert.equal(result.task.lastRunStatus, "succeeded");
+        assert.equal(yield* Ref.get(sends), 1);
+
+        const nextMode = threadRuntimeMode === "full-access" ? "approval-required" : "full-access";
+        const updated = yield* service.upsert({ ...bound, runtimeMode: nextMode });
+        assert.equal(updated.task.runtimeMode, nextMode);
+        assert.equal(updated.task.threadId, null);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect("an unbound source run launches without a message, binds, then sends the prompt", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:source");
     const launched = ThreadId.make("thread:source-launched");
-    const launches = yield* Ref.make<Array<{ hasInitialMessage: boolean }>>([]);
-    const sends = yield* Ref.make<Array<ThreadId>>([]);
+    const launches = yield* Ref.make<Array<{ hasInitialMessage: boolean; commandId: string }>>([]);
+    const sends = yield* Ref.make<Array<{ threadId: ThreadId; commandId: string }>>([]);
     const sentMessages = yield* Ref.make<Array<string>>([]);
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provideMerge(
@@ -1263,12 +1268,18 @@ it.effect("an unbound source run launches without a message, binds, then sends t
             launch: (input) =>
               Ref.update(launches, (all) => [
                 ...all,
-                { hasInitialMessage: input.initialMessage !== undefined },
+                {
+                  hasInitialMessage: input.initialMessage !== undefined,
+                  commandId: input.commandId,
+                },
               ]).pipe(Effect.as({ threadId: launched, resumed: false } as never)),
           }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) =>
-              Ref.update(sends, (all) => [...all, input.threadId]).pipe(
+              Ref.update(sends, (all) => [
+                ...all,
+                { threadId: input.threadId, commandId: input.commandId },
+              ]).pipe(
                 Effect.andThen(Ref.update(sentMessages, (all) => [...all, input.messageId])),
                 Effect.as({} as never),
               ),
@@ -1311,9 +1322,18 @@ it.effect("an unbound source run launches without a message, binds, then sends t
 
       const result = yield* service.runNow({ id: task.id });
 
-      assert.deepStrictEqual(yield* Ref.get(launches), [{ hasInitialMessage: false }]);
+      const recordedLaunches = yield* Ref.get(launches);
+      const recordedSends = yield* Ref.get(sends);
+      assert.deepStrictEqual(
+        recordedLaunches.map(({ hasInitialMessage }) => ({ hasInitialMessage })),
+        [{ hasInitialMessage: false }],
+      );
       assert.equal(result.task.threadId, launched);
-      assert.deepStrictEqual(yield* Ref.get(sends), [launched]);
+      assert.deepStrictEqual(
+        recordedSends.map(({ threadId }) => threadId),
+        [launched],
+      );
+      assert.notEqual(recordedSends[0]?.commandId, recordedLaunches[0]?.commandId);
 
       // A row from before migration 124 still points at its old project and checkout.
       const sql = yield* SqlClient.SqlClient;
@@ -1851,7 +1871,7 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       assert.equal(sourced.task.openItemsEnabled, true);
       assert.deepEqual(sourced.task.openItemsSources, ["slack"]);
       assert.equal(sourced.task.threadMode, "fresh_session");
-      assert.equal(sourced.task.runtimeMode, "approval-required");
+      assert.equal(sourced.task.runtimeMode, input.runtimeMode);
       assert.notEqual(sourced.task.projectId, input.projectId);
       assert.equal(sourced.task.threadId, null);
       const keptSource = yield* service.upsert({ ...input, threadMode: "continue" });

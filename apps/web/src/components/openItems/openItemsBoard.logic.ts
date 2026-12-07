@@ -73,6 +73,18 @@ export function openItemOrigins(items: ReadonlyArray<OpenItem>): ReadonlyArray<O
   return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
 }
 
+/** Origins present in items or configured in source health, in a stable order. */
+export function openItemsFilterOrigins(
+  items: ReadonlyArray<OpenItem>,
+  sourceHealth: ReadonlyArray<Pick<OpenItemSourceHealth, "source">>,
+): ReadonlyArray<OpenItemOrigin> {
+  const present = new Set<OpenItemOrigin>(items.map(openItemOrigin));
+  for (const entry of sourceHealth) {
+    present.add(entry.source);
+  }
+  return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
+}
+
 /** Transitions from the last 7 local days, today included, newest first. */
 export function openItemsWeekHistory(
   transitions: ReadonlyArray<OpenItemTransition>,
@@ -100,6 +112,11 @@ export type OpenItemSourceHealthSummary =
       readonly canRetry: true;
     };
 
+const AUTH_ERROR_PATTERN =
+  /\b(auth[_ -]?failed|unauthori[sz]ed|token expired|invalid[_ ]token|not logged in|re-?auth(?:enticate)?|sign in)\b|\b(?:http|status(?:\s+code)?)\s*[:=]?\s*401\b/i;
+const RATE_LIMIT_ERROR_PATTERN =
+  /\b(rate[_ -]?limit(?:ed)?|too many requests|throttl(?:ed|ing))\b|\b(?:http|status(?:\s+code)?)\s*[:=]?\s*429\b/i;
+
 export function describeOpenItemSourceHealth(
   health: OpenItemSourceHealth | undefined,
   now: Date,
@@ -119,6 +136,10 @@ export function describeOpenItemSourceHealth(
     ) {
       failureKind = trimmedError;
       errorDetail = null;
+    } else if (AUTH_ERROR_PATTERN.test(trimmedError)) {
+      failureKind = "auth_failed";
+    } else if (RATE_LIMIT_ERROR_PATTERN.test(trimmedError)) {
+      failureKind = "rate_limited";
     }
     return {
       state: "error",
