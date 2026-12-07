@@ -18,10 +18,10 @@ import WorkflowRunTagsMigration from "../../apps/server/src/persistence/Migratio
 import WorkflowMailSenderMigration from "../../apps/server/src/persistence/Migrations/117_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../../apps/server/src/persistence/Migrations/118_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../../apps/server/src/persistence/Migrations/119_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../../apps/server/src/persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
-import WorkflowRunTagIndexMigration from "../../apps/server/src/persistence/Migrations/123_WorkflowRunTagIndex.ts";
-import WorkflowRunReferenceLookupMigration from "../../apps/server/src/persistence/Migrations/125_WorkflowRunReferenceLookup.ts";
-import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import WorkflowOpenedRunReceiptsMigration from "../../apps/server/src/persistence/Migrations/127_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunTagIndexMigration from "../../apps/server/src/persistence/Migrations/128_WorkflowRunTagIndex.ts";
+import WorkflowRunReferenceLookupMigration from "../../apps/server/src/persistence/Migrations/130_WorkflowRunReferenceLookup.ts";
+import WorkflowRunResultPreviewsMigration from "../../apps/server/src/persistence/Migrations/136_WorkflowRunResultPreviews.ts";
 import type { WorkflowDefinition } from "../../apps/server/src/workflows/workflow.ts";
 import {
   type AgentResult,

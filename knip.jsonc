@@ -48,6 +48,8 @@
         "smoke-desktop-app.ts",
         "smoke-cli-archive.ts",
         "resolve-nightly-release.ts",
+        // Upstream release.yml invokes this script; Orbit keeps release.yml absent.
+        "generate-release-notes.ts",
         "verify-windows-desktop-artifact.ts",
       ],
       "ignoreDependencies": ["esbuild"],
@@ -203,6 +205,15 @@
       // graphqlgen reads its config; the generated operations export every selection's class.
       "entry": ["graphql.config.ts", "scripts/measure-pr-preview.ts"],
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
+    },
+    "packages/shared": {
+      "includeEntryExports": true,
+      // Orbit requires explicit telemetry opt-in, leaving isCiEnvironment test-only.
+      "ignoreIssues": {
+        "src/otelEnvironment.ts": ["exports", "nsExports"],
+        // Orbit's ThemeSettings consumes BUILT_IN_THEMES rather than importing the 4 upstream presets individually.
+        "src/themePalettes.ts": ["exports"],
+      },
     },
   },
 }
