@@ -168,7 +168,7 @@ describe("describeOpenItemSourceHealth", () => {
       ),
     ).toEqual({
       state: "error",
-      failureKind: "failed",
+      failureKind: "auth_failed",
       consecutiveFailures: 3,
       lastSuccessAt: iso(new Date(now.getTime() - 6 * 60 * 60_000)),
       retryInMs: 2 * 60 * 60_000,
@@ -194,6 +194,48 @@ describe("describeOpenItemSourceHealth", () => {
       errorDetail: null,
       canRetry: true,
     });
+  });
+
+  it("classifies HTTP 401/429 and rate-limit errors without misclassifying Jira issue keys", () => {
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          consecutiveFailures: 1,
+          lastError: "slack-cli: HTTP 429 too many requests",
+        }),
+        now,
+      ),
+    ).toMatchObject({ state: "error", failureKind: "rate_limited" });
+
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          consecutiveFailures: 1,
+          lastError: "jira-cli: status 429",
+        }),
+        now,
+      ),
+    ).toMatchObject({ state: "error", failureKind: "rate_limited" });
+
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          consecutiveFailures: 1,
+          lastError: "outlook-cli: HTTP 401",
+        }),
+        now,
+      ),
+    ).toMatchObject({ state: "error", failureKind: "auth_failed" });
+
+    expect(
+      describeOpenItemSourceHealth(
+        health({
+          consecutiveFailures: 1,
+          lastError: "jira-cli: issue PLAT-429 not found",
+        }),
+        now,
+      ),
+    ).toMatchObject({ state: "error", failureKind: "failed" });
   });
 });
 

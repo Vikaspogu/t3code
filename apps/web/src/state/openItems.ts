@@ -55,8 +55,8 @@ export function useOpenItems() {
     transitions: query.data?.transitions ?? NO_OPEN_ITEM_TRANSITIONS,
     sourceHealth: query.data?.sourceHealth ?? NO_OPEN_ITEM_SOURCE_HEALTH,
     error: query.error,
-    // Disconnected means unknown, not empty: keep "Nothing open" hidden until a snapshot arrives.
-    isPending: query.isPending || query.data === null,
+    // The live subscription keeps waiting for updates after its first snapshot; disconnected stays null.
+    isPending: query.data === null && query.error === null,
   };
 }
 
