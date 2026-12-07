@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentsWaiting,
@@ -8,15 +9,32 @@ import {
   openItemsWeek,
 } from "@t3tools/client-runtime/state/open-items";
 import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
-  type OpenItemTransition,
   type OpenItemDirection,
+  type OpenItemSourceHealth,
+  type OpenItemsSourceKind,
+  type OpenItemTransition,
+  type ScheduledTask,
+  type ScheduledTaskId,
+  scheduledTaskOpenItemsSources,
   type ThreadId,
 } from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { MoreHorizontalIcon } from "lucide-react";
+import {
+  CheckIcon,
+  MoreHorizontalIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
 import { T, useGT } from "gt-react";
 import { type Dispatch, type FormEvent, type SetStateAction, useRef, useState } from "react";
 
@@ -31,7 +49,16 @@ import { getFormattingLocale } from "../../i18n/runtime";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
+import { environmentIdsKey } from "../../state/environmentAtomList";
+import {
+  useOpenItemActions,
+  useOpenItems,
+  useOpenItemsClock,
+  useOpenItemsSourceHealthClock,
+} from "../../state/openItems";
+import { scheduledTasksListAtom } from "../../state/scheduledTasks";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { Badge } from "../ui/badge";
@@ -42,21 +69,26 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
+  describeOpenItemSourceHealth,
   filterOpenItemsBySource,
   groupOpenItemsBoard,
   OPEN_ITEM_SOURCE_NAMES,
   openItemOrigins,
   type OpenItemsSourceFilter,
   openItemsWeekHistory,
+  retryDurationParts,
 } from "./openItemsBoard.logic";
 
+const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
 type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
   const gt = useGT();
-  const { environmentId, enabled, items, transitions, error, isPending } = useOpenItems();
+  const { environmentId, enabled, items, transitions, sourceHealth, error, isPending } =
+    useOpenItems();
   const threads = useVisibleThreadShells(enabled).filter(
     (thread) => thread.environmentId === environmentId,
   );
@@ -212,6 +244,11 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                   actions={actions}
                   now={now}
                 />
+                <OpenItemsSourceHealth
+                  environmentId={environmentId}
+                  sourceHealth={sourceHealth}
+                  heading="h2"
+                />
               </>
             )}
           </WorkspacePageContainer>
@@ -329,16 +366,16 @@ function OpenItemsHistory({
           return (
             <li key={transition.id} className="grid gap-1 text-sm">
               <div className="flex min-w-0 items-center gap-2">
-                <Badge
-                  size="sm"
-                  variant={closedByAgent ? "secondary" : "outline"}
-                  className="shrink-0"
-                >
-                  {closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]}
-                </Badge>
+                {transition.kind === "closed" ? (
+                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : transition.kind === "reopened" ? (
+                  <RotateCcwIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                  <XIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
                 <span className="min-w-0 flex-1 truncate">{transition.title}</span>
                 <span className="shrink-0 text-muted-foreground text-xs">
-                  {formatRelativeTimeLabel(transition.createdAt, now.getTime())}
+                  {`${closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`}
                 </span>
                 {actions.canWrite &&
                 transition.kind === "closed" &&
@@ -353,7 +390,7 @@ function OpenItemsHistory({
                 ) : null}
               </div>
               {hasEvidence ? (
-                <div className="flex min-w-0 items-start gap-2 pl-2 text-muted-foreground text-xs">
+                <div className="flex min-w-0 items-start gap-2 pl-5.5 text-muted-foreground text-xs">
                   <span
                     className={
                       expanded
@@ -361,7 +398,7 @@ function OpenItemsHistory({
                         : "min-w-0 flex-1 truncate"
                     }
                   >
-                    {gt("Evidence: {quote}", { quote: evidence })}
+                    {gt('Evidence: "{quote}"', { quote: evidence })}
                   </span>
                   <InlineButton
                     tone="muted"
@@ -377,6 +414,313 @@ function OpenItemsHistory({
         })}
       </ul>
     </section>
+  );
+}
+const failureMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function OpenItemsSourceHealth({
+  environmentId,
+  sourceHealth,
+  heading = "h3",
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly sourceHealth: ReadonlyArray<OpenItemSourceHealth>;
+  readonly heading?: "h2" | "h3";
+}) {
+  const gt = useGT();
+  const now = useOpenItemsSourceHealthClock(sourceHealth);
+  const queries = useAtomValue(
+    scheduledTasksListAtom(environmentIdsKey(environmentId === null ? [] : [environmentId])),
+  );
+  const query = queries[0];
+  const taskList = query === undefined ? null : AsyncResult.getOrElse(query, () => null);
+  const tasks = (taskList?.tasks ?? NO_TASKS).filter((task) => task.openItemsEnabled === true);
+  const canRun = useAtomValue(serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId));
+  const canRetry = useAtomValue(
+    serverEnvironment.retryOpenItemSource.permissionAtom(environmentId),
+  );
+  const run = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
+    label: "open items source refresh",
+  });
+  const retryCommand = useAtomCommand(serverEnvironment.retryOpenItemSource, {
+    label: "open items source retry",
+    reportFailure: false,
+  });
+  const [refreshing, setRefreshing] = useState(false);
+  const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  if (environmentId === null) return null;
+  const runnable = tasks.filter((task) => task.enabled && task.lastRunStatus !== "running");
+  const healthByKey = new Map(
+    sourceHealth.map((entry) => [`${entry.scheduledTaskId}:${entry.source}`, entry]),
+  );
+  const refresh = async () => {
+    setRefreshing(true);
+    const results = await Promise.all(
+      runnable.map((task) => run({ environmentId, input: { id: task.id } })),
+    );
+    setRefreshing(false);
+    for (const result of results) {
+      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) continue;
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not refresh Open items"),
+          description: failureMessage(squashAtomCommandFailure(result)),
+        }),
+      );
+      return;
+    }
+  };
+  const retrySource = async (scheduledTaskId: ScheduledTaskId, source: OpenItemsSourceKind) => {
+    const key = `${scheduledTaskId}:${source}`;
+    setRetryingKeys((current) => {
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+    const result = await retryCommand({
+      environmentId,
+      input: { scheduledTaskId, source },
+    });
+    setRetryingKeys((current) => {
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not retry {source}", { source: OPEN_ITEM_SOURCE_NAMES[source] }),
+          description: failureMessage(squashAtomCommandFailure(result)),
+        }),
+      );
+    }
+  };
+  const Heading = heading;
+  return (
+    <section aria-label={gt("Sources")} className="grid grid-cols-1 gap-1 border-t pt-2">
+      <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+        {gt("Sources")}
+        <Button
+          size="xs"
+          variant="ghost"
+          className="ml-auto"
+          disabled={!canRun || refreshing || runnable.length === 0}
+          onClick={() => void refresh()}
+        >
+          <RefreshCwIcon />
+          {gt("Refresh")}
+        </Button>
+      </Heading>
+      {taskList === null ? null : tasks.length === 0 ? (
+        <p className="text-muted-foreground text-xs">
+          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
+        </p>
+      ) : (
+        <ul className="grid grid-cols-1 gap-2">
+          {tasks.map((task) => {
+            const sources = scheduledTaskOpenItemsSources(task);
+            return (
+              <li key={task.id} className="grid grid-cols-1 gap-1 text-xs">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate font-medium">{task.title}</span>
+                  {!task.enabled ? (
+                    <Badge size="sm" variant="outline">
+                      {gt("Paused")}
+                    </Badge>
+                  ) : task.lastRunStatus === "failed" ? (
+                    <Badge size="sm" variant="error">
+                      {gt("Failed")}
+                    </Badge>
+                  ) : task.lastRunStatus === "running" ? (
+                    <Badge size="sm" variant="info">
+                      {gt("Running")}
+                    </Badge>
+                  ) : null}
+                  <span className="ml-auto shrink-0 text-muted-foreground">
+                    {task.lastRunAt === null
+                      ? gt("Never run")
+                      : gt("Last run {time}", {
+                          time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()),
+                        })}
+                    {task.enabled && task.nextRunAt
+                      ? ` · ${gt("next {time}", { time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) })}`
+                      : null}
+                  </span>
+                </span>
+                {task.threadId !== null ? (
+                  <span className="flex min-w-0 text-muted-foreground">
+                    <OpenItemThreadLink environmentId={environmentId} threadId={task.threadId} />
+                  </span>
+                ) : null}
+                {task.lastRunStatus === "failed" ? (
+                  <span className="text-destructive-foreground">
+                    {task.lastRunError ??
+                      gt("Check that the source CLIs are installed and signed in.")}
+                  </span>
+                ) : null}
+                <ul className="grid grid-cols-1 gap-1 pl-2">
+                  {sources.map((source) => {
+                    const key = `${task.id}:${source}`;
+                    return (
+                      <OpenItemSourceRow
+                        key={source}
+                        source={source}
+                        health={healthByKey.get(key)}
+                        now={now}
+                        canRetry={canRetry}
+                        isRetrying={retryingKeys.has(key)}
+                        taskRunning={task.lastRunStatus === "running"}
+                        onRetry={() => void retrySource(task.id, source)}
+                      />
+                    );
+                  })}
+                </ul>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function OpenItemSourceRow({
+  source,
+  health,
+  now,
+  canRetry,
+  isRetrying,
+  taskRunning,
+  onRetry,
+}: {
+  readonly source: OpenItemsSourceKind;
+  readonly health: OpenItemSourceHealth | undefined;
+  readonly now: Date;
+  readonly canRetry: boolean;
+  readonly isRetrying: boolean;
+  readonly taskRunning: boolean;
+  readonly onRetry: () => void;
+}) {
+  const gt = useGT();
+  const summary = describeOpenItemSourceHealth(health, now);
+  const sourceName = OPEN_ITEM_SOURCE_NAMES[source];
+
+  let statusText: string;
+  if (summary.state === "ok") {
+    statusText = gt("ok · last ok {time}", {
+      time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
+    });
+  } else if (summary.state === "pending") {
+    statusText = gt("Not checked yet");
+  } else if (summary.state === "ready") {
+    statusText = gt("Ready to retry");
+  } else {
+    const durationParts = summary.retryInMs === null ? null : retryDurationParts(summary.retryInMs);
+    const retryDuration =
+      durationParts === null
+        ? null
+        : durationParts.kind === "minutes"
+          ? gt("{count}m", { count: durationParts.minutes, $context: "minutes, abbreviated" })
+          : durationParts.kind === "hours"
+            ? gt("{count}h", { count: durationParts.hours, $context: "hours, abbreviated" })
+            : gt("{hours}h {minutes}m", {
+                hours: durationParts.hours,
+                minutes: durationParts.minutes,
+                $context: "hours and minutes, abbreviated",
+              });
+    const count = summary.consecutiveFailures;
+    if (summary.failureKind === "auth_failed") {
+      statusText =
+        retryDuration !== null
+          ? gt("auth failed ×{count} · retry in {duration}", { count, duration: retryDuration })
+          : gt("auth failed ×{count}", { count });
+    } else if (summary.failureKind === "rate_limited") {
+      statusText =
+        retryDuration !== null
+          ? gt("rate limited ×{count} · retry in {duration}", { count, duration: retryDuration })
+          : gt("rate limited ×{count}", { count });
+    } else {
+      statusText =
+        retryDuration !== null
+          ? gt("failed ×{count} · retry in {duration}", { count, duration: retryDuration })
+          : gt("failed ×{count}", { count });
+    }
+  }
+
+  return (
+    <li className="grid grid-cols-1 gap-0.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {summary.state === "ok" ? (
+          <span aria-hidden className="inline-flex size-3 shrink-0 items-center justify-center">
+            <span className="size-1.5 rounded-full bg-success" />
+          </span>
+        ) : summary.state === "error" ? (
+          <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-warning-foreground" />
+        ) : (
+          <span aria-hidden className="inline-flex size-3 shrink-0 items-center justify-center">
+            <span className="size-1.5 rounded-full bg-muted-foreground/40" />
+          </span>
+        )}
+        <span className="w-14 shrink-0 font-medium text-foreground">{sourceName}</span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                className={
+                  summary.state === "error"
+                    ? "min-w-0 flex-1 truncate text-warning-foreground"
+                    : "min-w-0 flex-1 truncate text-muted-foreground"
+                }
+              >
+                {statusText}
+              </span>
+            }
+          />
+          <TooltipPopup>{statusText}</TooltipPopup>
+        </Tooltip>
+        {summary.canRetry ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="micro"
+                  variant="outline"
+                  aria-label={gt("Retry {source}", { source: sourceName })}
+                  disabled={!canRetry || isRetrying || taskRunning}
+                  onClick={onRetry}
+                >
+                  {gt("Retry")}
+                </Button>
+              }
+            />
+            <TooltipPopup>
+              {gt("Clear backoff so {source} runs on the next check", { source: sourceName })}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
+      </div>
+      {summary.state === "error" && summary.errorDetail !== null ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p className="line-clamp-2 break-words pl-4.5 text-destructive-foreground">
+                {`"${summary.errorDetail}"`}
+              </p>
+            }
+          />
+          <TooltipPopup>{summary.errorDetail}</TooltipPopup>
+        </Tooltip>
+      ) : null}
+      {summary.state === "error" && summary.lastSuccessAt !== null ? (
+        <p className="pl-4.5 text-muted-foreground">
+          {gt("last ok {time}", {
+            time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
+          })}
+        </p>
+      ) : null}
+    </li>
   );
 }
 function OpenItemAddForm({
@@ -796,4 +1140,8 @@ function formatWhen(iso: string): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(iso));
+}
+
+function formatHistoryDay(iso: string): string {
+  return new Intl.DateTimeFormat(getFormattingLocale(), { weekday: "short" }).format(new Date(iso));
 }

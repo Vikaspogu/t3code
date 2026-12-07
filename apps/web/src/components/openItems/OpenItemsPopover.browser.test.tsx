@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   now: new Date(2026, 11, 3, 10, 0),
   tasks: [] as Array<ScheduledTask>,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
+  error: null as string | null,
   canRun: true,
   canRetry: true,
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
@@ -77,7 +78,7 @@ vi.mock(import("../../state/openItems"), () => ({
     items: [],
     transitions: [],
     sourceHealth: state.sourceHealth,
-    error: null,
+    error: state.error,
     isPending: false,
   }),
   useOpenItemsClock: () => state.now,
@@ -140,6 +141,7 @@ function setup() {
       lastError: "outlook-cli: token expired",
     },
   ];
+  state.error = null;
   state.canRun = true;
   state.canRetry = true;
   state.runCommand.mockClear();
@@ -159,11 +161,11 @@ describe("OpenItemsPopover Sources", () => {
     const sources = screen.getByRole("region", { name: "Sources" });
 
     await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
-    await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
+    await expect.element(sources.getByText("ok · last ok 12m ago")).toBeVisible();
     await expect.element(sources.getByText("Not checked yet")).toBeVisible();
-    await expect.element(sources.getByText("failed ×3 · retry in 2h")).toBeVisible();
+    await expect.element(sources.getByText("auth failed ×3 · retry in 2h")).toBeVisible();
     await expect.element(sources.getByText("last ok 6h ago")).toBeVisible();
-    await expect.element(sources.getByText("outlook-cli: token expired")).toBeVisible();
+    await expect.element(sources.getByText('"outlook-cli: token expired"')).toBeVisible();
 
     const retryButton = sources.getByRole("button", { name: "Retry Outlook" });
     await userEvent.click(retryButton);
@@ -203,5 +205,21 @@ describe("OpenItemsPopover Sources", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
     const sources = screen.getByRole("region", { name: "Sources" });
     await expect.element(sources.getByRole("button", { name: "Retry Outlook" })).toBeDisabled();
+  });
+
+  it("shows the subscription error instead of Nothing open when loading fails", async () => {
+    setup();
+    state.error = "Open items stream disconnected";
+    await using screen = await render(
+      <SidebarProvider>
+        <OpenItemsBoardButton onNavigate={vi.fn()} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Open items stream disconnected");
+    expect(screen.getByText("Nothing open").elements()).toHaveLength(0);
   });
 });
