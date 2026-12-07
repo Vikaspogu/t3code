@@ -29,6 +29,7 @@ import { AsyncResult } from "effect/reactivity";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   CheckIcon,
+  ExternalLinkIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -36,7 +37,15 @@ import {
   XIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { type Dispatch, type FormEvent, type SetStateAction, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type Dispatch,
+  type FormEvent,
+  type ReactNode,
+  type SetStateAction,
+  useRef,
+  useState,
+} from "react";
 
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
@@ -44,6 +53,7 @@ import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
+import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -77,7 +87,7 @@ import {
   filterOpenItemsBySource,
   groupOpenItemsBoard,
   OPEN_ITEM_SOURCE_NAMES,
-  openItemOrigins,
+  openItemsFilterOrigins,
   type OpenItemsSourceFilter,
   openItemsWeekHistory,
   retryDurationParts,
@@ -85,6 +95,76 @@ import {
 
 const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
 type OpenItemActions = ReturnType<typeof useOpenItemActions>;
+
+const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind, string> = {
+  outlook: "#3b82f6",
+  slack: "#a855f7",
+  jira: "#14b8a6",
+};
+
+type OpenItemsSectionTone = "urgent" | "neutral" | "muted";
+
+export function OpenItemsSectionHeader({
+  title,
+  count,
+  tone = "neutral",
+  heading = "h2",
+  trailing,
+}: {
+  readonly title: string;
+  readonly count?: number;
+  readonly tone?: OpenItemsSectionTone;
+  readonly heading?: "h2" | "h3";
+  readonly trailing?: ReactNode;
+}) {
+  const Heading = heading;
+  return (
+    <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          tone === "urgent"
+            ? "bg-destructive"
+            : tone === "neutral"
+              ? "bg-muted-foreground/55"
+              : "bg-muted-foreground/35",
+        )}
+      />
+      <span>{title}</span>
+      {count !== undefined ? (
+        <Badge
+          size="sm"
+          variant={tone === "urgent" ? "error" : tone === "neutral" ? "secondary" : "outline"}
+        >
+          <span className="tabular-nums">{count}</span>
+        </Badge>
+      ) : null}
+      {trailing}
+    </Heading>
+  );
+}
+
+function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSourceKind | null }) {
+  const gt = useGT();
+  if (source === null) {
+    return (
+      <Badge size="sm" variant="secondary" className="shrink-0">
+        {gt("T3 agent")}
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      size="sm"
+      variant="label"
+      className="shrink-0"
+      style={{ "--label": OPEN_ITEM_SOURCE_COLORS[source] } as CSSProperties}
+    >
+      {OPEN_ITEM_SOURCE_NAMES[source]}
+    </Badge>
+  );
+}
 
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
   const gt = useGT();
@@ -108,7 +188,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
   const now = useOpenItemsClock(items, threads);
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
   const [pickedSourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
-  const origins = openItemOrigins(items);
+  const origins = openItemsFilterOrigins(items, sourceHealth);
   // A source whose last item was closed or dismissed falls back to All, so the filter never strands the list.
   const sourceFilter =
     pickedSourceFilter !== "all" && origins.length > 1 && origins.includes(pickedSourceFilter)
@@ -125,10 +205,16 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
       key: "needs-me",
       title: gt("Needs you"),
       items: groupOpenItemsBoard(visibleItems, now).needsYou,
+      tone: "urgent" as const,
     },
-    { key: "waiting", title: gt("Waiting on others"), items: groups.waitingOnOther },
-    { key: "snoozed", title: gt("Snoozed"), items: groups.snoozed },
-    { key: "done-today", title: gt("Done today"), items: groups.doneToday },
+    {
+      key: "waiting",
+      title: gt("Waiting on others"),
+      items: groups.waitingOnOther,
+      tone: "neutral" as const,
+    },
+    { key: "snoozed", title: gt("Snoozed"), items: groups.snoozed, tone: "muted" as const },
+    { key: "done-today", title: gt("Done today"), items: groups.doneToday, tone: "muted" as const },
   ];
 
   return (
@@ -168,50 +254,60 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                   />
                 ) : null}
                 {origins.length > 1 ? (
-                  <ToggleGroup
-                    aria-label={gt("Filter by source")}
-                    variant="segmented"
-                    value={[sourceFilter]}
-                    onValueChange={(next) => {
-                      const value = next[0];
-                      if (value === "all" || origins.some((origin) => origin === value)) {
-                        setSourceFilter(value as OpenItemsSourceFilter);
-                      }
-                    }}
-                  >
-                    <Toggle value="all">{gt("All")}</Toggle>
-                    {origins.map((origin) => (
-                      <Toggle key={origin} value={origin}>
-                        {origin === "t3" ? gt("T3 agent") : OPEN_ITEM_SOURCE_NAMES[origin]}
-                      </Toggle>
-                    ))}
-                  </ToggleGroup>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-muted-foreground text-xs">
+                      {gt("Filter")}
+                    </span>
+                    <ToggleGroup
+                      aria-label={gt("Filter by source")}
+                      variant="segmented"
+                      value={[sourceFilter]}
+                      onValueChange={(next) => {
+                        const value = next[0];
+                        if (value === "all" || origins.some((origin) => origin === value)) {
+                          setSourceFilter(value as OpenItemsSourceFilter);
+                        }
+                      }}
+                    >
+                      <Toggle value="all">{gt("All")}</Toggle>
+                      {origins.map((origin) => (
+                        <Toggle key={origin} value={origin}>
+                          {origin === "t3" ? gt("T3 agent") : OPEN_ITEM_SOURCE_NAMES[origin]}
+                        </Toggle>
+                      ))}
+                    </ToggleGroup>
+                  </div>
                 ) : null}
                 {error ? (
-                  <p className="text-destructive-foreground text-sm" role="alert">
+                  <p
+                    className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground text-sm"
+                    role="alert"
+                  >
                     {error}
                   </p>
                 ) : null}
                 {waitingThreads.length > 0 ? (
-                  <section aria-label={gt("Agents waiting")} className="grid gap-1">
-                    <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-                      {gt("Agents waiting")}
-                      <span className="tabular-nums">{waitingThreads.length}</span>
-                    </h2>
-                    <ul className="grid gap-px">
+                  <section aria-label={gt("Agents waiting")} className="grid gap-2">
+                    <OpenItemsSectionHeader
+                      title={gt("Agents waiting")}
+                      count={waitingThreads.length}
+                      tone="urgent"
+                    />
+                    <ul className="grid gap-2">
                       {waitingThreads.map(({ thread, reason }) => (
                         <li
                           key={`${thread.environmentId}:${thread.id}`}
-                          className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50"
+                          className="flex min-w-0 items-center gap-2.5 rounded-lg border border-destructive/25 bg-destructive/6 px-3.5 py-2.5 text-sm transition-colors hover:bg-destructive/10"
                         >
                           <OpenItemThreadLink
                             environmentId={thread.environmentId}
                             threadId={thread.id}
+                            className="font-medium text-foreground"
                           />
-                          <Badge variant="warning" size="sm" className="shrink-0">
+                          <Badge variant="error" size="sm" className="shrink-0">
                             {reason === "approval" ? gt("Needs approval") : gt("Needs an answer")}
                           </Badge>
-                          <span className="ml-auto shrink-0 text-muted-foreground text-xs">
+                          <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums">
                             {formatWhen(thread.updatedAt)}
                           </span>
                         </li>
@@ -223,18 +319,26 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                 waitingThreads.length === 0 &&
                 sections.every((section) => section.items.length === 0) &&
                 !error ? (
-                  <p className="text-muted-foreground text-sm">
-                    {gt("Nothing open. Add what you need to follow up on.")}
+                  <p className="rounded-lg border border-border/60 border-dashed px-4 py-6 text-center text-muted-foreground text-sm">
+                    {sourceFilter === "all"
+                      ? gt("Nothing open. Add what you need to follow up on.")
+                      : gt("No open items from {source}.", {
+                          source:
+                            sourceFilter === "t3"
+                              ? gt("T3 agent")
+                              : OPEN_ITEM_SOURCE_NAMES[sourceFilter],
+                        })}
                   </p>
                 ) : null}
                 {sections.map((section) =>
                   section.items.length === 0 ? null : (
-                    <section key={section.key} aria-label={section.title} className="grid gap-1">
-                      <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-                        {section.title}
-                        <span className="tabular-nums">{section.items.length}</span>
-                      </h2>
-                      <ul className="grid gap-px">
+                    <section key={section.key} aria-label={section.title} className="grid gap-2">
+                      <OpenItemsSectionHeader
+                        title={section.title}
+                        count={section.items.length}
+                        tone={section.tone}
+                      />
+                      <ul className="grid gap-2">
                         {section.items.map((item) => {
                           const itemEnvironmentId =
                             itemEnvironmentById?.get(item.id) ?? environmentId;
@@ -247,6 +351,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                               actions={actions}
                               edit={edit?.id === item.id ? edit : null}
                               setEdit={setEdit}
+                              layout="page"
                             />
                           );
                         })}
@@ -309,30 +414,51 @@ function OpenItemsWeekSummary({
     ),
   ].join("\n");
   return (
-    <section aria-label={gt("Last 7 days")} className="grid gap-2">
-      <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-        {gt("Last 7 days")}
+    <section aria-label={gt("Last 7 days")} className="grid gap-2.5 border-t border-border/60 pt-5">
+      <div className="flex items-center gap-2">
+        <h2 className="font-medium text-muted-foreground text-xs">{gt("Last 7 days")}</h2>
         <Button
           size="xs"
-          variant="ghost"
+          variant="ghost-muted"
           className="ml-auto"
           onClick={() => copyToClipboard(markdown, undefined)}
         >
           {isCopied ? gt("Copied") : gt("Copy as Markdown")}
         </Button>
-      </h2>
-      <dl className="grid grid-cols-3 gap-2">
+      </div>
+      <dl className="grid grid-cols-3 gap-2.5">
         {tiles.map((tile) => (
-          <div key={tile.key} className="rounded-md border px-3 py-2">
+          <div
+            key={tile.key}
+            className="rounded-lg border border-border/65 bg-card/40 px-3.5 py-2.5"
+          >
             <dt className="text-muted-foreground text-xs">{tile.label}</dt>
-            <dd className="font-medium text-lg tabular-nums">{tile.items.length}</dd>
+            <dd
+              className={cn(
+                "mt-0.5 font-semibold text-xl tabular-nums tracking-tight",
+                tile.key === "needs-me" && tile.items.length > 0
+                  ? "text-destructive-foreground"
+                  : tile.key === "closed" && tile.items.length > 0
+                    ? "text-success-foreground"
+                    : "text-foreground",
+              )}
+            >
+              {tile.items.length}
+            </dd>
           </div>
         ))}
       </dl>
       {week.openLongest.length > 0 ? (
-        <p className="truncate text-muted-foreground text-xs">
-          {gt("Open the longest")}: {week.openLongest.map((item) => item.title).join(", ")}
-        </p>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <p className="truncate rounded-md bg-muted/35 px-3 py-1.5 text-muted-foreground text-xs">
+                {gt("Open the longest")}: {week.openLongest.map((item) => item.title).join(", ")}
+              </p>
+            }
+          />
+          <TooltipPopup>{week.openLongest.map((item) => item.title).join(", ")}</TooltipPopup>
+        </Tooltip>
       ) : null}
     </section>
   );
@@ -375,27 +501,34 @@ function OpenItemsHistory({
   };
   return (
     <section aria-label={gt("This week")} className="grid gap-2">
-      <h2 className="font-medium text-muted-foreground text-xs">{gt("This week")}</h2>
-      <ul className="grid gap-1.5">
+      <OpenItemsSectionHeader title={gt("This week")} count={history.length} tone="muted" />
+      <ul className="grid divide-y divide-border/50 rounded-lg border border-border/65 bg-card/30">
         {history.map((transition) => {
           const closedByAgent = transition.kind === "closed" && transition.closedBy === "agent";
           const evidence = transition.evidence?.trim() ?? "";
           const hasEvidence = evidence.length > 0;
           const expanded = expandedIds.has(transition.id);
+          const statusSummary = `${closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
           return (
-            <li key={transition.id} className="grid gap-1 text-sm">
+            <li key={transition.id} className="grid gap-1.5 px-3.5 py-2.5 text-sm">
               <div className="flex min-w-0 items-center gap-2">
                 {transition.kind === "closed" ? (
-                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
                 ) : transition.kind === "reopened" ? (
-                  <RotateCcwIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <RotateCcwIcon aria-hidden className="size-3.5 shrink-0 text-info-foreground" />
                 ) : (
                   <XIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
-                <span className="min-w-0 flex-1 truncate">{transition.title}</span>
-                <span className="shrink-0 text-muted-foreground text-xs">
-                  {`${closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`}
+                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                  {transition.title}
                 </span>
+                {closedByAgent ? (
+                  <Badge size="sm" variant="info" className="shrink-0">
+                    {statusSummary}
+                  </Badge>
+                ) : (
+                  <span className="shrink-0 text-muted-foreground text-xs">{statusSummary}</span>
+                )}
                 {(actions.canWriteItem
                   ? actions.canWriteItem(transition.itemId)
                   : actions.canWrite) &&
@@ -411,7 +544,7 @@ function OpenItemsHistory({
                 ) : null}
               </div>
               {hasEvidence ? (
-                <div className="flex min-w-0 items-start gap-2 pl-5.5 text-muted-foreground text-xs">
+                <div className="ml-5.5 flex min-w-0 items-start gap-2 rounded-md border-l-2 border-info/50 bg-muted/35 px-2.5 py-1.5 text-muted-foreground text-xs">
                   <span
                     className={
                       expanded
@@ -454,6 +587,7 @@ export function OpenItemsSourceHealth({
   sourceHealth,
   sourceHealthByEnvironment,
   heading = "h3",
+  layout = "page",
   onNavigate,
 }: {
   readonly environmentId: EnvironmentId | null;
@@ -463,6 +597,7 @@ export function OpenItemsSourceHealth({
     | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
     | undefined;
   readonly heading?: "h2" | "h3";
+  readonly layout?: "page" | "popover";
   readonly onNavigate?: () => void;
 }) {
   const gt = useGT();
@@ -585,13 +720,19 @@ export function OpenItemsSourceHealth({
   const Heading = heading;
   const setupEnvironmentId = environmentId ?? targetEnvironmentIds[0] ?? null;
   return (
-    <section aria-label={gt("Sources")} className="grid grid-cols-1 gap-1 border-t pt-2">
+    <section
+      aria-label={gt("Sources")}
+      className={cn(
+        "grid grid-cols-1 gap-2 border-t border-border/60",
+        layout === "popover" ? "pt-3" : "pt-5",
+      )}
+    >
       <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
         {gt("Sources")}
         {entries.length > 0 ? (
           <Button
             size="xs"
-            variant="ghost"
+            variant="ghost-muted"
             className="ml-auto"
             disabled={refreshing || runnable.length === 0}
             onClick={() => void refresh()}
@@ -602,7 +743,7 @@ export function OpenItemsSourceHealth({
         ) : null}
       </Heading>
       {!anyLoaded ? null : entries.length === 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 border-dashed px-3 py-2.5">
           <p className="text-muted-foreground text-xs">
             {gt("No sources. Turn on Send to Open items in a scheduled task.")}
           </p>
@@ -623,56 +764,79 @@ export function OpenItemsSourceHealth({
           </Button>
         </div>
       ) : (
-        <ul className="grid grid-cols-1 gap-2">
+        <ul className="grid grid-cols-1 gap-2.5">
           {entries.map(({ environmentId: envId, task }) => {
             const sources = scheduledTaskOpenItemsSources(task);
             const envLabel = showEnvironmentLabel ? environmentLabelById.get(envId) : undefined;
             const canRetry = canRetryByEnv.get(envId) === true;
+            const runScheduleText = (
+              <>
+                {task.lastRunAt === null
+                  ? gt("Never run")
+                  : gt("Last run {time}", {
+                      time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()),
+                    })}
+                {task.enabled && task.nextRunAt
+                  ? ` · ${gt("next {time}", { time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) })}`
+                  : null}
+              </>
+            );
             return (
-              <li key={`${envId}:${task.id}`} className="grid grid-cols-1 gap-1 text-xs">
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className="truncate font-medium">{task.title}</span>
-                  {envLabel ? (
-                    <Badge size="sm" variant="outline">
-                      {envLabel}
-                    </Badge>
+              <li
+                key={`${envId}:${task.id}`}
+                className="grid grid-cols-1 gap-2 rounded-lg border border-border/65 bg-card/30 p-3 text-xs"
+              >
+                <div className="grid grid-cols-1 gap-0.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {task.threadId !== null ? (
+                      <OpenItemThreadLink
+                        environmentId={envId}
+                        threadId={task.threadId}
+                        label={task.title}
+                        className="font-medium text-foreground"
+                      />
+                    ) : (
+                      <span className="min-w-0 truncate font-medium text-foreground">
+                        {task.title}
+                      </span>
+                    )}
+                    {envLabel ? (
+                      <Badge size="sm" variant="outline" className="shrink-0">
+                        {envLabel}
+                      </Badge>
+                    ) : null}
+                    {!task.enabled ? (
+                      <Badge size="sm" variant="outline" className="shrink-0">
+                        {gt("Paused")}
+                      </Badge>
+                    ) : task.lastRunStatus === "failed" ? (
+                      <Badge size="sm" variant="error" className="shrink-0">
+                        {gt("Failed")}
+                      </Badge>
+                    ) : task.lastRunStatus === "running" ? (
+                      <Badge size="sm" variant="info" className="shrink-0">
+                        {gt("Running")}
+                      </Badge>
+                    ) : null}
+                    {layout === "page" ? (
+                      <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
+                        {runScheduleText}
+                      </span>
+                    ) : null}
+                  </div>
+                  {layout === "popover" ? (
+                    <span className="text-2xs text-muted-foreground tabular-nums">
+                      {runScheduleText}
+                    </span>
                   ) : null}
-                  {!task.enabled ? (
-                    <Badge size="sm" variant="outline">
-                      {gt("Paused")}
-                    </Badge>
-                  ) : task.lastRunStatus === "failed" ? (
-                    <Badge size="sm" variant="error">
-                      {gt("Failed")}
-                    </Badge>
-                  ) : task.lastRunStatus === "running" ? (
-                    <Badge size="sm" variant="info">
-                      {gt("Running")}
-                    </Badge>
-                  ) : null}
-                  <span className="ml-auto shrink-0 text-muted-foreground">
-                    {task.lastRunAt === null
-                      ? gt("Never run")
-                      : gt("Last run {time}", {
-                          time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()),
-                        })}
-                    {task.enabled && task.nextRunAt
-                      ? ` · ${gt("next {time}", { time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) })}`
-                      : null}
-                  </span>
-                </span>
-                {task.threadId !== null ? (
-                  <span className="flex min-w-0 text-muted-foreground">
-                    <OpenItemThreadLink environmentId={envId} threadId={task.threadId} />
-                  </span>
-                ) : null}
+                </div>
                 {task.lastRunStatus === "failed" ? (
-                  <span className="text-destructive-foreground">
+                  <p className="rounded-md border border-destructive/25 bg-destructive/8 px-2.5 py-1.5 text-destructive-foreground">
                     {task.lastRunError ??
                       gt("Check that the source CLIs are installed and signed in.")}
-                  </span>
+                  </p>
                 ) : null}
-                <ul className="grid grid-cols-1 gap-1 pl-2">
+                <ul className="grid grid-cols-1 gap-1.5">
                   {sources.map((source) => {
                     const key = `${envId}:${task.id}:${source}`;
                     return (
@@ -721,7 +885,7 @@ function OpenItemSourceRow({
 
   let statusText: string;
   if (summary.state === "ok") {
-    statusText = gt("ok · last ok {time}", {
+    statusText = gt("last ok {time}", {
       time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
     });
   } else if (summary.state === "pending") {
@@ -761,44 +925,84 @@ function OpenItemSourceRow({
     }
   }
 
+  const isRateLimited = summary.state === "error" && summary.failureKind === "rate_limited";
+
   return (
-    <li className="grid grid-cols-1 gap-0.5">
-      <div className="flex min-w-0 items-center gap-1.5">
+    <li
+      className={cn(
+        "grid grid-cols-1 gap-1",
+        summary.state === "error"
+          ? cn(
+              "rounded-md border px-2.5 py-2",
+              isRateLimited
+                ? "border-warning/25 bg-warning/8"
+                : "border-destructive/25 bg-destructive/8",
+            )
+          : "px-1 py-0.5",
+      )}
+    >
+      <div className="flex min-w-0 items-center gap-2">
         {summary.state === "ok" ? (
-          <span aria-hidden className="inline-flex size-3 shrink-0 items-center justify-center">
+          <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
             <span className="size-1.5 rounded-full bg-success" />
           </span>
         ) : summary.state === "error" ? (
-          <TriangleAlertIcon aria-hidden className="size-3 shrink-0 text-warning-foreground" />
+          <TriangleAlertIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0",
+              isRateLimited ? "text-warning-foreground" : "text-destructive-foreground",
+            )}
+          />
         ) : (
-          <span aria-hidden className="inline-flex size-3 shrink-0 items-center justify-center">
+          <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
             <span className="size-1.5 rounded-full bg-muted-foreground/40" />
           </span>
         )}
         <span className="w-14 shrink-0 font-medium text-foreground">{sourceName}</span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                className={
-                  summary.state === "error"
-                    ? "min-w-0 flex-1 truncate text-warning-foreground"
-                    : "min-w-0 flex-1 truncate text-muted-foreground"
+        {summary.state === "ok" ? (
+          <>
+            <Badge size="sm" variant="success" className="shrink-0">
+              {gt("ok")}
+            </Badge>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground tabular-nums">
+                    {statusText}
+                  </span>
                 }
-              >
-                {statusText}
-              </span>
-            }
-          />
-          <TooltipPopup>{statusText}</TooltipPopup>
-        </Tooltip>
+              />
+              <TooltipPopup>{statusText}</TooltipPopup>
+            </Tooltip>
+          </>
+        ) : summary.state === "error" ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="min-w-0 flex-1">
+                  <Badge
+                    size="sm"
+                    variant={isRateLimited ? "warning" : "error"}
+                    className="max-w-full"
+                  >
+                    <span className="truncate">{statusText}</span>
+                  </Badge>
+                </span>
+              }
+            />
+            <TooltipPopup>{statusText}</TooltipPopup>
+          </Tooltip>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{statusText}</span>
+        )}
         {summary.canRetry ? (
           <Tooltip>
             <TooltipTrigger
               render={
                 <Button
                   size="micro"
-                  variant="outline"
+                  variant={isRateLimited ? "warning-outline" : "destructive-outline"}
                   aria-label={gt("Retry {source}", { source: sourceName })}
                   disabled={!canRetry || isRetrying || taskRunning}
                   onClick={onRetry}
@@ -817,7 +1021,12 @@ function OpenItemSourceRow({
         <Tooltip>
           <TooltipTrigger
             render={
-              <p className="line-clamp-2 break-words pl-4.5 text-destructive-foreground">
+              <p
+                className={cn(
+                  "line-clamp-2 break-words pl-5.5 text-2xs leading-snug",
+                  isRateLimited ? "text-warning-foreground" : "text-destructive-foreground",
+                )}
+              >
                 {`"${summary.errorDetail}"`}
               </p>
             }
@@ -826,7 +1035,7 @@ function OpenItemSourceRow({
         </Tooltip>
       ) : null}
       {summary.state === "error" && summary.lastSuccessAt !== null ? (
-        <p className="pl-4.5 text-muted-foreground">
+        <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
           {gt("last ok {time}", {
             time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
           })}
@@ -889,7 +1098,11 @@ function OpenItemAddForm({
   };
 
   return (
-    <form ref={form} className="grid gap-2" onSubmit={submit}>
+    <form
+      ref={form}
+      className="grid gap-2.5 rounded-xl border border-border/70 bg-card/40 p-3.5"
+      onSubmit={submit}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-48 flex-1">
           <Input
@@ -957,6 +1170,7 @@ export function OpenItemRow({
   actions,
   edit,
   setEdit,
+  layout = "page",
 }: {
   readonly item: OpenItem;
   readonly now: Date;
@@ -964,6 +1178,7 @@ export function OpenItemRow({
   readonly actions: OpenItemActions;
   readonly edit: OpenItemTitleEdit | null;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
+  readonly layout?: "page" | "popover";
 }) {
   const gt = useGT();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
@@ -974,6 +1189,9 @@ export function OpenItemRow({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
+  const isNeedsAttention =
+    !isDone && !snoozed && (item.direction === "needs_me" || item.direction === "maybe");
+  const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const snoozePresets =
     snoozeOpen && environmentId !== null
@@ -981,165 +1199,209 @@ export function OpenItemRow({
         resolveSnoozePresets(new Date(), timestampFormat, environmentId)
       : [];
 
-  return (
-    <li className="flex min-h-10 items-center gap-2 rounded-md px-2 py-1 hover:bg-accent/40">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {edit ? (
-          <OpenItemTitleEditor
-            item={item}
-            edit={edit}
-            setEdit={setEdit}
-            onSave={(title) => actions.update({ id: item.id, title })}
-          />
-        ) : (
-          <span className={isDone ? "truncate text-muted-foreground line-through" : "truncate"}>
-            {item.title}
-          </span>
-        )}
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
-          <Badge size="sm" variant="outline" className="shrink-0">
-            {sourceName ?? gt("T3 agent")}
-          </Badge>
-          {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
-          {item.direction === "maybe" && !isDone ? (
-            <Badge size="sm" variant="warning" className="shrink-0">
-              {gt("Needs review")}
-            </Badge>
-          ) : null}
-          {isDone ? null : (
-            <span className="shrink-0">
-              {formatRelativeTimeLabel(item.createdAt, now.getTime())}
-            </span>
-          )}
-          {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
-          {snoozed && item.snoozedUntil !== null ? (
-            <span>{gt("Until {time}", { time: formatWhen(item.snoozedUntil) })}</span>
-          ) : null}
-          {item.threadId !== null && environmentId !== null ? (
-            <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
-          ) : null}
-          {externalExcerpt !== null ? (
-            <span className="max-w-full truncate">{externalExcerpt}</span>
-          ) : null}
-          {externalUrl !== null ? (
+  const openExternal = () => {
+    if (externalUrl === null) return;
+    void openInSystemBrowser(externalUrl).catch(() => {
+      toastManager.add(stackedThreadToast({ type: "error", title: gt("Could not open link") }));
+    });
+  };
+
+  const actionControls = canWrite ? (
+    <div className="flex shrink-0 items-center gap-1">
+      {isDone ? (
+        <Button
+          size="compact"
+          variant="outline"
+          onClick={() => void actions.update({ id: item.id, status: "open" })}
+        >
+          {gt("Reopen")}
+        </Button>
+      ) : (
+        <>
+          {snoozed ? (
             <Button
               size="compact"
-              variant="ghost"
+              variant="ghost-muted"
+              onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
+            >
+              {gt("Wake")}
+            </Button>
+          ) : (
+            <Menu open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+              <MenuTrigger render={<Button size="compact" variant="ghost-muted" />}>
+                {gt("Snooze")}
+              </MenuTrigger>
+              <MenuPopup align="end">
+                {snoozePresets.map((preset) => (
+                  <MenuItem
+                    key={preset.id}
+                    onClick={() => {
+                      if (environmentId === null) return;
+                      const picked = pickSnoozePreset(
+                        snoozePresets,
+                        preset.id,
+                        timestampFormat,
+                        environmentId,
+                      );
+                      if (picked) {
+                        void actions.update({ id: item.id, snoozedUntil: picked.snoozedUntil });
+                      }
+                    }}
+                  >
+                    {preset.label}
+                    <span className="ms-auto ps-4 text-muted-foreground text-xs">
+                      {preset.whenLabel}
+                    </span>
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          )}
+          <Button
+            size="compact"
+            variant="outline"
+            onClick={() => void actions.update({ id: item.id, status: "done" })}
+          >
+            {gt("Done")}
+          </Button>
+          {layout === "page" ? (
+            <Button
+              size="compact"
+              variant="ghost-muted"
+              onClick={() => void actions.remove(item.id)}
+            >
+              {gt("Dismiss")}
+            </Button>
+          ) : null}
+        </>
+      )}
+      <Menu>
+        <MenuTrigger
+          render={<Button size="icon-tiny" variant="ghost-muted" aria-label={gt("More actions")} />}
+        >
+          <MoreHorizontalIcon aria-hidden />
+        </MenuTrigger>
+        <MenuPopup align="end">
+          <MenuItem
+            onClick={() =>
+              setEdit((current) =>
+                current?.id === item.id
+                  ? current
+                  : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
+              )
+            }
+          >
+            {gt("Edit")}
+          </MenuItem>
+          {isDone ? null : (
+            <MenuItem
               onClick={() =>
-                void openInSystemBrowser(externalUrl).catch(() => {
-                  toastManager.add(
-                    stackedThreadToast({ type: "error", title: gt("Could not open link") }),
-                  );
+                void actions.update({
+                  id: item.id,
+                  direction: item.direction === "needs_me" ? "waiting_on_other" : "needs_me",
                 })
               }
             >
-              {gt("Open in {source}", { source: sourceName ?? "" })}
-            </Button>
-          ) : null}
-        </div>
-      </div>
-      {(actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite) ? (
-        <div className="flex shrink-0 items-center gap-1">
-          {isDone ? (
-            <Button
-              size="compact"
-              variant="outline"
-              onClick={() => void actions.update({ id: item.id, status: "open" })}
-            >
-              {gt("Reopen")}
-            </Button>
-          ) : (
-            <>
-              {snoozed ? (
-                <Button
-                  size="compact"
-                  variant="ghost"
-                  onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
-                >
-                  {gt("Wake")}
-                </Button>
-              ) : (
-                <Menu open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-                  <MenuTrigger render={<Button size="compact" variant="ghost" />}>
-                    {gt("Snooze")}
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    {snoozePresets.map((preset) => (
-                      <MenuItem
-                        key={preset.id}
-                        onClick={() => {
-                          if (environmentId === null) return;
-                          const picked = pickSnoozePreset(
-                            snoozePresets,
-                            preset.id,
-                            timestampFormat,
-                            environmentId,
-                          );
-                          if (picked) {
-                            void actions.update({ id: item.id, snoozedUntil: picked.snoozedUntil });
-                          }
-                        }}
-                      >
-                        {preset.label}
-                        <span className="ms-auto ps-4 text-muted-foreground text-xs">
-                          {preset.whenLabel}
-                        </span>
-                      </MenuItem>
-                    ))}
-                  </MenuPopup>
-                </Menu>
-              )}
-              <Button
-                size="compact"
-                variant="outline"
-                onClick={() => void actions.update({ id: item.id, status: "done" })}
-              >
-                {gt("Done")}
-              </Button>
-              <Button size="compact" variant="ghost" onClick={() => void actions.remove(item.id)}>
-                {gt("Dismiss")}
-              </Button>
-            </>
+              {item.direction === "needs_me"
+                ? gt("Move to Waiting on others")
+                : gt("Move to Needs you")}
+            </MenuItem>
           )}
-          <Menu>
-            <MenuTrigger
-              render={<Button size="icon-tiny" variant="ghost" aria-label={gt("More actions")} />}
-            >
-              <MoreHorizontalIcon aria-hidden />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuItem
-                onClick={() =>
-                  setEdit((current) =>
-                    current?.id === item.id
-                      ? current
-                      : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
-                  )
-                }
-              >
-                {gt("Edit")}
-              </MenuItem>
-              {isDone ? null : (
-                <MenuItem
-                  onClick={() =>
-                    void actions.update({
-                      id: item.id,
-                      direction: item.direction === "needs_me" ? "waiting_on_other" : "needs_me",
-                    })
-                  }
-                >
-                  {item.direction === "needs_me"
-                    ? gt("Move to Waiting on others")
-                    : gt("Move to Needs you")}
-                </MenuItem>
+          {item.dueAt !== null && !isDone ? (
+            <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
+              {gt("Clear due date")}
+            </MenuItem>
+          ) : null}
+          {layout === "popover" && !isDone ? (
+            <MenuItem variant="destructive" onClick={() => void actions.remove(item.id)}>
+              {gt("Dismiss")}
+            </MenuItem>
+          ) : null}
+        </MenuPopup>
+      </Menu>
+    </div>
+  ) : null;
+
+  return (
+    <li
+      className={cn(
+        "grid min-w-0 grid-cols-1 gap-2 rounded-lg border transition-colors hover:bg-accent/30",
+        layout === "popover" ? "p-3" : "px-3.5 py-3",
+        isNeedsAttention
+          ? "border-border/80 border-l-2 border-l-destructive/75 bg-card/50"
+          : isDone
+            ? "border-border/50 bg-card/20 opacity-80"
+            : "border-border/65 bg-card/35",
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
+        <div className="grid min-w-0 flex-1 basis-56 grid-cols-1 gap-1.5">
+          {edit ? (
+            <OpenItemTitleEditor
+              item={item}
+              edit={edit}
+              setEdit={setEdit}
+              onSave={(title) => actions.update({ id: item.id, title })}
+            />
+          ) : (
+            <p
+              className={cn(
+                "line-clamp-2 min-w-0 break-words font-medium text-sm leading-snug",
+                isDone ? "text-muted-foreground line-through" : "text-foreground",
               )}
-              {item.dueAt !== null && !isDone ? (
-                <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
-                  {gt("Clear due date")}
-                </MenuItem>
-              ) : null}
-            </MenuPopup>
-          </Menu>
+            >
+              {item.title}
+            </p>
+          )}
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+            <OpenItemSourceBadge source={item.source?.kind ?? null} />
+            {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
+            {item.direction === "maybe" && !isDone ? (
+              <Badge size="sm" variant="warning" className="shrink-0">
+                {gt("Needs review")}
+              </Badge>
+            ) : null}
+            {isDone ? null : (
+              <span className="shrink-0 tabular-nums">
+                {formatRelativeTimeLabel(item.createdAt, now.getTime())}
+              </span>
+            )}
+            {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
+            {snoozed && item.snoozedUntil !== null ? (
+              <Badge size="sm" variant="outline" className="shrink-0">
+                {gt("Until {time}", { time: formatWhen(item.snoozedUntil) })}
+              </Badge>
+            ) : null}
+            {item.threadId !== null && environmentId !== null ? (
+              <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
+            ) : null}
+          </div>
+        </div>
+        {layout === "page" ? actionControls : null}
+      </div>
+      {externalExcerpt !== null ? (
+        <p className="line-clamp-2 min-w-0 break-words text-muted-foreground text-xs leading-relaxed">
+          {externalExcerpt}
+        </p>
+      ) : null}
+      {layout === "popover" ? (
+        externalUrl !== null || actionControls !== null ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/45 pt-2 text-xs">
+            {externalUrl !== null ? (
+              <InlineButton tone="default" onClick={openExternal}>
+                {gt("Open in {source}", { source: sourceName ?? "" })}
+                <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
+              </InlineButton>
+            ) : null}
+            {actionControls !== null ? <div className="ml-auto">{actionControls}</div> : null}
+          </div>
+        ) : null
+      ) : externalUrl !== null ? (
+        <div className="flex min-w-0 items-center text-xs">
+          <InlineButton tone="default" onClick={openExternal}>
+            {gt("Open in {source}", { source: sourceName ?? "" })}
+            <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
+          </InlineButton>
         </div>
       ) : null}
     </li>
@@ -1213,21 +1475,31 @@ function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; readonly now
 export function OpenItemThreadLink({
   environmentId,
   threadId,
+  label,
+  className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly label?: string;
+  readonly className?: string;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
   const threadRef = scopeThreadRef(environmentId, threadId);
   const thread = useQuietThreadShell(threadRef);
   if (thread === null) {
+    if (label !== undefined) {
+      return <span className={cn("min-w-0 truncate", className)}>{label}</span>;
+    }
     return <span className="italic">{gt("Linked thread not found")}</span>;
   }
   return (
     <button
       type="button"
-      className="min-w-0 truncate underline-offset-2 hover:text-foreground hover:underline"
+      className={cn(
+        "min-w-0 truncate underline-offset-2 hover:text-foreground hover:underline",
+        className,
+      )}
       onClick={() =>
         void navigate({
           to: "/$environmentId/$threadId",
@@ -1235,7 +1507,7 @@ export function OpenItemThreadLink({
         })
       }
     >
-      {thread.title}
+      {label ?? thread.title}
     </button>
   );
 }

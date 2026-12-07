@@ -541,9 +541,65 @@ describe("OpenItemsPage", () => {
         .toBeVisible();
       const sources = screen.getByRole("region", { name: "Sources" });
       await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
-      await expect.element(sources.getByText("ok · last ok 12m ago")).toBeVisible();
+      await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
+      await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
     } finally {
       state.tasks = [];
+      state.sourceHealth = [];
+    }
+  });
+
+  it("shows configured source filter pills even when items come from one source", async () => {
+    const stamp = state.now.toISOString();
+    state.threads = [];
+    state.items = [
+      {
+        id: OpenItemId.make("outlook-1"),
+        title: "Review PSIRT bug",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "conv-1",
+          messageId: "msg-1",
+          url: "https://outlook.office.com/mail/id/1",
+          excerpt: "Please review the S3 bucket findings.",
+        },
+      },
+    ];
+    state.sourceHealth = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "slack",
+        lastSuccessAt: null,
+        consecutiveFailures: 1,
+        nextAllowedAt: null,
+        lastError: "rate_limited",
+      },
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "outlook",
+        lastSuccessAt: stamp,
+        consecutiveFailures: 0,
+        nextAllowedAt: null,
+        lastError: null,
+      },
+    ];
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await userEvent.click(screen.getByRole("button", { name: "Slack", exact: true }));
+      await expect.element(screen.getByText("No open items from Slack.")).toBeVisible();
+      await expect.element(screen.getByText("Review PSIRT bug")).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Outlook", exact: true }));
+      await expect.element(screen.getByText("Review PSIRT bug")).toBeVisible();
+    } finally {
       state.sourceHealth = [];
     }
   });

@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  type OpenItem,
+  OpenItemId,
   type OpenItemSourceHealth,
   type ScheduledTask,
   ScheduledTaskId,
@@ -20,6 +22,7 @@ const state = vi.hoisted(() => ({
     readonly label: string;
   }>,
   now: new Date(2026, 11, 3, 10, 0),
+  items: [] as Array<OpenItem>,
   tasks: [] as Array<ScheduledTask>,
   tasksByEnv: null as ReadonlyArray<ReadonlyArray<ScheduledTask>> | null,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
@@ -31,6 +34,7 @@ const state = vi.hoisted(() => ({
   canRetry: true,
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+  removeItem: vi.fn(async () => true),
   navigate: vi.fn(),
   tasksAtom: Symbol("tasks"),
   runCmd: Symbol("runCmd"),
@@ -87,7 +91,7 @@ vi.mock(import("../../state/openItems"), () => ({
     environmentId: state.environmentId,
     environmentIds: state.environmentIds ?? (state.environmentId ? [state.environmentId] : []),
     enabled: true,
-    items: [],
+    items: state.items,
     itemEnvironmentById: new Map(),
     transitions: [],
     sourceHealth: state.sourceHealth,
@@ -104,7 +108,7 @@ vi.mock(import("../../state/openItems"), () => ({
     canWriteItem: () => true,
     add: vi.fn(async () => true),
     update: vi.fn(async () => true),
-    remove: vi.fn(async () => true),
+    remove: state.removeItem,
   }),
 }));
 
@@ -139,6 +143,7 @@ function makeTask(patch: Partial<ScheduledTask> = {}): ScheduledTask {
 
 function setup() {
   state.environmentId = EnvironmentId.make("primary");
+  state.items = [];
   state.tasks = [makeTask()];
   state.sourceHealth = [
     {
@@ -163,6 +168,7 @@ function setup() {
   state.canRetry = true;
   state.runCommand.mockClear();
   state.retryCommand.mockClear();
+  state.removeItem.mockClear();
 }
 
 describe("OpenItemsPopover Sources", () => {
@@ -180,7 +186,8 @@ describe("OpenItemsPopover Sources", () => {
     const sources = screen.getByRole("region", { name: "Sources" });
 
     await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
-    await expect.element(sources.getByText("ok · last ok 12m ago")).toBeVisible();
+    await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
+    await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
     await expect.element(sources.getByText("Not checked yet")).toBeVisible();
     await expect.element(sources.getByText("auth failed ×3 · retry in 2h")).toBeVisible();
     await expect.element(sources.getByText("last ok 6h ago")).toBeVisible();
@@ -312,5 +319,50 @@ describe("OpenItemsPopover Sources", () => {
     state.environmentIdentities = [];
     state.tasksByEnv = null;
     state.sourceHealthByEnvironment = undefined;
+  });
+
+  it("moves Dismiss into the More actions menu on popover cards", async () => {
+    setup();
+    const stamp = state.now.toISOString();
+    state.items = [
+      {
+        id: OpenItemId.make("outlook-1"),
+        title: "PSIRT Bug 7077322 (ARB): AWS S3 bucket takeover blocking buckets",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "conv-1",
+          messageId: "msg-1",
+          url: "https://outlook.office.com/mail/id/1",
+          excerpt: "Drew Como added you to ARB on PSIRT bug 7077322.",
+        },
+      },
+    ];
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
+    const needsYou = screen.getByRole("region", { name: "Needs you" });
+    await expect.element(needsYou.getByRole("button", { name: "Open in Outlook" })).toBeVisible();
+    await expect.element(needsYou.getByRole("button", { name: "Snooze" })).toBeVisible();
+    await expect.element(needsYou.getByRole("button", { name: "Done" })).toBeVisible();
+    expect(needsYou.getByRole("button", { name: "Dismiss" }).elements()).toHaveLength(0);
+
+    await userEvent.click(needsYou.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
+    expect(state.removeItem).toHaveBeenCalledWith(OpenItemId.make("outlook-1"));
   });
 });

@@ -15,6 +15,7 @@ import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { groupOpenItemsBoard, openItemsBoardBadge } from "./openItemsBoard.logic";
 import {
   OpenItemRow,
+  OpenItemsSectionHeader,
   OpenItemsSourceHealth,
   OpenItemThreadLink,
   type OpenItemTitleEdit,
@@ -120,24 +121,34 @@ function OpenItemsBoard({
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const groups = groupOpenItemsBoard(items, now);
   const sections = [
-    { key: "needs-you", title: gt("Needs you"), items: groups.needsYou },
-    { key: "waiting", title: gt("Waiting on others"), items: groups.waiting },
-    { key: "later", title: gt("Later"), items: groups.later },
+    { key: "needs-you", title: gt("Needs you"), items: groups.needsYou, tone: "urgent" as const },
+    {
+      key: "waiting",
+      title: gt("Waiting on others"),
+      items: groups.waiting,
+      tone: "neutral" as const,
+    },
+    { key: "later", title: gt("Later"), items: groups.later, tone: "muted" as const },
   ];
   const go = (to: "/open-items" | "/settings/scheduled-tasks") => {
     onNavigate();
     void navigate({ to });
   };
   return (
-    <div className="grid grid-cols-1 max-h-[min(70vh,560px)] gap-3 overflow-y-auto">
-      <header className="flex items-center gap-1">
-        <h2 className="font-medium text-sm">{gt("Open items")}</h2>
-        <Button size="xs" variant="ghost" className="ml-auto" onClick={() => go("/open-items")}>
+    <div className="grid max-h-[min(72vh,580px)] grid-cols-1 gap-3.5 overflow-y-auto">
+      <header className="flex items-center gap-1 border-b border-border/60 pb-2.5">
+        <h2 className="font-semibold text-sm tracking-tight">{gt("Open items")}</h2>
+        <Button
+          size="xs"
+          variant="ghost-muted"
+          className="ml-auto"
+          onClick={() => go("/open-items")}
+        >
           {gt("Open full page")}
         </Button>
         <Button
           size="icon-xs"
-          variant="ghost"
+          variant="ghost-muted"
           aria-label={gt("Open items settings")}
           onClick={() => go("/settings/scheduled-tasks")}
         >
@@ -145,21 +156,33 @@ function OpenItemsBoard({
         </Button>
       </header>
       {error ? (
-        <p className="text-destructive-foreground text-sm" role="alert">
+        <p
+          className="rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-destructive-foreground text-xs"
+          role="alert"
+        >
           {error}
         </p>
       ) : null}
       {waiting.length > 0 ? (
-        <section aria-label={gt("Agents waiting")} className="grid grid-cols-1 gap-1">
-          <h3 className="font-medium text-muted-foreground text-xs">{gt("Agents waiting")}</h3>
-          <ul className="grid grid-cols-1 gap-px">
+        <section aria-label={gt("Agents waiting")} className="grid grid-cols-1 gap-2">
+          <OpenItemsSectionHeader
+            title={gt("Agents waiting")}
+            count={waiting.length}
+            tone="urgent"
+            heading="h3"
+          />
+          <ul className="grid grid-cols-1 gap-1.5">
             {waiting.map(({ thread, reason }) => (
               <li
                 key={`${thread.environmentId}:${thread.id}`}
-                className="flex min-w-0 items-center gap-2 text-sm"
+                className="flex min-w-0 items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/6 px-2.5 py-2 text-sm"
               >
-                <OpenItemThreadLink environmentId={thread.environmentId} threadId={thread.id} />
-                <Badge variant="warning" size="sm" className="shrink-0">
+                <OpenItemThreadLink
+                  environmentId={thread.environmentId}
+                  threadId={thread.id}
+                  className="font-medium text-foreground"
+                />
+                <Badge variant="error" size="sm" className="ml-auto shrink-0">
                   {reason === "approval" ? gt("Needs approval") : gt("Needs an answer")}
                 </Badge>
               </li>
@@ -169,12 +192,14 @@ function OpenItemsBoard({
       ) : null}
       {sections.map((section) =>
         section.items.length === 0 ? null : (
-          <section key={section.key} aria-label={section.title} className="grid grid-cols-1 gap-1">
-            <h3 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-              {section.title}
-              <span className="tabular-nums">{section.items.length}</span>
-            </h3>
-            <ul className="grid grid-cols-1 gap-px">
+          <section key={section.key} aria-label={section.title} className="grid grid-cols-1 gap-2">
+            <OpenItemsSectionHeader
+              title={section.title}
+              count={section.items.length}
+              tone={section.tone}
+              heading="h3"
+            />
+            <ul className="grid grid-cols-1 gap-2">
               {section.items.map((item) => {
                 const itemEnvironmentId = itemEnvironmentById?.get(item.id) ?? environmentId;
                 return (
@@ -184,8 +209,9 @@ function OpenItemsBoard({
                     now={now}
                     environmentId={itemEnvironmentId}
                     actions={actions}
-                    edit={edit}
+                    edit={edit?.id === item.id ? edit : null}
                     setEdit={setEdit}
+                    layout="popover"
                   />
                 );
               })}
@@ -197,13 +223,14 @@ function OpenItemsBoard({
       !error &&
       waiting.length === 0 &&
       sections.every((section) => section.items.length === 0) ? (
-        <p className="text-muted-foreground text-sm">{gt("Nothing open")}</p>
+        <p className="py-2 text-center text-muted-foreground text-xs">{gt("Nothing open")}</p>
       ) : null}
       <OpenItemsSourceHealth
         environmentId={environmentId}
         environmentIds={environmentIds}
         sourceHealth={sourceHealth}
         sourceHealthByEnvironment={sourceHealthByEnvironment}
+        layout="popover"
         onNavigate={onNavigate}
       />
     </div>
