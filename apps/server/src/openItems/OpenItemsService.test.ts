@@ -277,15 +277,29 @@ it.layer(layer)("OpenItemsService", (it) => {
           scheduledTaskId: outlookTask,
           proposals: [
             outlookProposal,
+            {
+              ...outlookProposal,
+              messageId: "<owa@example.com>",
+              url: "https://outlook.office365.com/owa/?ItemID=AAkALgAAAAAAHYQDEapmEc2byACqAC%2FEWg0&exvsurl=1&viewmodel=ReadMessageItem",
+            },
+            {
+              ...outlookProposal,
+              messageId: "owa-no-id",
+              url: "https://outlook.office365.com/owa/?viewmodel=ReadMessageItem",
+            },
             { ...outlookProposal, messageId: "bad", url: "https://evil.test/bad" },
           ],
         },
         outlookRun.authorize,
       );
       assert.deepStrictEqual(outlook, {
-        accepted: 1,
+        accepted: 2,
         duplicates: 0,
         rejected: [
+          {
+            messageId: "owa-no-id",
+            message: "Expected a outlook link matching the source's native IDs.",
+          },
           {
             messageId: "bad",
             message: "Expected a outlook link matching the source's native IDs.",

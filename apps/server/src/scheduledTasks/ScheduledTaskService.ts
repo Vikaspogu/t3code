@@ -1388,7 +1388,7 @@ export const layer = Layer.effect(
           threadManagement
             .sendToThread({
               projectId,
-              commandId,
+              commandId: CommandId.make(`${commandId}:send`),
               threadId,
               messageId,
               scheduledTaskId: active.id,
@@ -1535,30 +1535,12 @@ export const layer = Layer.effect(
               : yield* Effect.exit(
                   // The stored selection only seeds fresh threads. A bound run
                   // follows the thread's current provider, so it passes none.
-                  // A source run may only write with approval, even in a thread the user bound.
-                  (active.openItemsEnabled !== true
-                    ? Effect.void
-                    : threadManagement
-                        .getThreadShell(ThreadId.make(active.threadId))
-                        .pipe(
-                          Effect.flatMap((shell) =>
-                            shell === null || shell.runtimeMode === "approval-required"
-                              ? Effect.void
-                              : taskError(
-                                  "An Open items task can only run in a thread that requires approval.",
-                                  { taskId: active.id },
-                                ),
-                          ),
-                        )
+                  Effect.sync(
+                    setSendTarget({
+                      projectId: active.projectId,
+                      threadId: ThreadId.make(active.threadId),
+                    }),
                   ).pipe(
-                    Effect.andThen(
-                      Effect.sync(
-                        setSendTarget({
-                          projectId: active.projectId,
-                          threadId: ThreadId.make(active.threadId),
-                        }),
-                      ),
-                    ),
                     Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
                     Effect.as(ThreadId.make(active.threadId)),
                     Effect.onInterrupt(() => releaseUnlessQueued),
@@ -1996,11 +1978,11 @@ export const layer = Layer.effect(
             )).projectId,
             threadMode: "fresh_session",
             workspaceStrategy: { type: "root" },
-            // Keeps only the root-workspace thread an Open items run created. A caller's thread,
-            // a worktree thread, or a pre-toggle thread may lack approval-required runtime.
+            // Keeps only the root-workspace thread an Open items run created, not a caller's or worktree thread.
             ...(requested.unbindThread === true ||
             existingTask?.openItemsEnabled !== true ||
-            existingTask.workspaceStrategy.type !== "root"
+            existingTask.workspaceStrategy.type !== "root" ||
+            existingTask.runtimeMode !== requested.runtimeMode
               ? { threadId: null, unbindThread: true }
               : { threadId: existingTask.threadId }),
           }
@@ -2014,8 +1996,7 @@ export const layer = Layer.effect(
           taskId: id,
         });
       }
-      // Open items runs may read automatically, but every write still needs user approval.
-      const runtimeMode = openItemsEnabled ? "approval-required" : input.runtimeMode;
+      const runtimeMode = input.runtimeMode;
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existingTask?.threadId ?? null));
       // A bound thread belongs to its project, so moving the task leaves it for a new one.

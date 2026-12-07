@@ -192,7 +192,9 @@ const isSourceMessageUrl = (proposal: OpenItemReportProposal) => {
       url.username === "" &&
       url.password === "" &&
       (url.hostname === "outlook.office.com" || url.hostname === "outlook.office365.com") &&
-      url.pathname.startsWith("/mail/")
+      (url.pathname.startsWith("/mail/") ||
+        ((url.pathname === "/owa" || url.pathname === "/owa/") &&
+          Boolean(url.searchParams.get("ItemID")?.trim())))
     );
   } catch {
     return false;

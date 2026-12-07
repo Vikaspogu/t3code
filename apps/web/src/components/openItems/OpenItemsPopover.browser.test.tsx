@@ -4,7 +4,8 @@ import {
   type ScheduledTask,
   ScheduledTaskId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { RegistryProvider } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -13,9 +14,18 @@ import { SidebarProvider } from "../ui/sidebar";
 
 const state = vi.hoisted(() => ({
   environmentId: null as EnvironmentId | null,
+  environmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  environmentIdentities: [] as ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+  }>,
   now: new Date(2026, 11, 3, 10, 0),
   tasks: [] as Array<ScheduledTask>,
+  tasksByEnv: null as ReadonlyArray<ReadonlyArray<ScheduledTask>> | null,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
+  sourceHealthByEnvironment: undefined as
+    | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
+    | undefined,
   error: null as string | null,
   canRun: true,
   canRetry: true,
@@ -23,8 +33,6 @@ const state = vi.hoisted(() => ({
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   navigate: vi.fn(),
   tasksAtom: Symbol("tasks"),
-  canRunAtom: Symbol("canRun"),
-  canRetryAtom: Symbol("canRetry"),
   runCmd: Symbol("runCmd"),
   retryCmd: Symbol("retryCmd"),
 }));
@@ -35,10 +43,8 @@ vi.mock(import("@effect/atom-react"), async (original) => {
     ...actual,
     useAtomValue: ((atom: unknown) => {
       if (atom === state.tasksAtom) {
-        return [AsyncResult.success({ tasks: state.tasks })];
+        return (state.tasksByEnv ?? [state.tasks]).map((tasks) => AsyncResult.success({ tasks }));
       }
-      if (atom === state.canRunAtom) return state.canRun;
-      if (atom === state.canRetryAtom) return state.canRetry;
       return actual.useAtomValue(atom as never);
     }) as never,
   };
@@ -46,6 +52,11 @@ vi.mock(import("@effect/atom-react"), async (original) => {
 
 vi.mock(import("../../state/scheduledTasks"), () => ({
   scheduledTasksListAtom: (() => state.tasksAtom) as never,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironmentIdentities: () => state.environmentIdentities as never,
 }));
 
 vi.mock(import("../../state/server"), async (original) => {
@@ -56,11 +67,11 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       runScheduledTaskNow: {
         __cmd: state.runCmd,
-        permissionAtom: () => state.canRunAtom,
+        permissionAtom: () => Atom.make(() => state.canRun),
       },
       retryOpenItemSource: {
         __cmd: state.retryCmd,
-        permissionAtom: () => state.canRetryAtom,
+        permissionAtom: () => Atom.make(() => state.canRetry),
       },
     } as never,
   };
@@ -74,10 +85,15 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 vi.mock(import("../../state/openItems"), () => ({
   useOpenItems: () => ({
     environmentId: state.environmentId,
+    environmentIds: state.environmentIds ?? (state.environmentId ? [state.environmentId] : []),
     enabled: true,
     items: [],
+    itemEnvironmentById: new Map(),
     transitions: [],
     sourceHealth: state.sourceHealth,
+    sourceHealthByEnvironment:
+      state.sourceHealthByEnvironment ??
+      new Map(state.environmentId ? [[state.environmentId, state.sourceHealth]] : []),
     error: state.error,
     isPending: false,
   }),
@@ -85,6 +101,7 @@ vi.mock(import("../../state/openItems"), () => ({
   useOpenItemsSourceHealthClock: () => state.now,
   useOpenItemActions: () => ({
     canWrite: true,
+    canWriteItem: () => true,
     add: vi.fn(async () => true),
     update: vi.fn(async () => true),
     remove: vi.fn(async () => true),
@@ -152,9 +169,11 @@ describe("OpenItemsPopover Sources", () => {
   it("renders per-source health and retries a failing source", async () => {
     setup();
     await using screen = await render(
-      <SidebarProvider>
-        <OpenItemsBoardButton onNavigate={vi.fn()} />
-      </SidebarProvider>,
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
     );
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
@@ -183,9 +202,11 @@ describe("OpenItemsPopover Sources", () => {
     setup();
     state.canRetry = false;
     await using screen = await render(
-      <SidebarProvider>
-        <OpenItemsBoardButton onNavigate={vi.fn()} />
-      </SidebarProvider>,
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
     );
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
@@ -197,9 +218,11 @@ describe("OpenItemsPopover Sources", () => {
     setup();
     state.tasks = [makeTask({ lastRunStatus: "running" })];
     await using screen = await render(
-      <SidebarProvider>
-        <OpenItemsBoardButton onNavigate={vi.fn()} />
-      </SidebarProvider>,
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
     );
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
@@ -211,9 +234,11 @@ describe("OpenItemsPopover Sources", () => {
     setup();
     state.error = "Open items stream disconnected";
     await using screen = await render(
-      <SidebarProvider>
-        <OpenItemsBoardButton onNavigate={vi.fn()} />
-      </SidebarProvider>,
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
     );
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
@@ -221,5 +246,71 @@ describe("OpenItemsPopover Sources", () => {
       .element(screen.getByRole("alert"))
       .toHaveTextContent("Open items stream disconnected");
     expect(screen.getByText("Nothing open").elements()).toHaveLength(0);
+  });
+
+  it("shows remote environment sources and routes Refresh and Retry to the remote server", async () => {
+    const primaryEnv = EnvironmentId.make("primary-mac");
+    const remoteEnv = EnvironmentId.make("remote-vm");
+    const remoteTask = makeTask({
+      id: ScheduledTaskId.make("task-remote"),
+      title: "Open items",
+    });
+    const remoteHealth: OpenItemSourceHealth = {
+      scheduledTaskId: remoteTask.id,
+      source: "slack",
+      lastSuccessAt: null,
+      consecutiveFailures: 1,
+      nextAllowedAt: "2026-12-03T10:30:00.000Z",
+      lastError: "rate_limited",
+    };
+
+    state.environmentId = primaryEnv;
+    state.environmentIds = [primaryEnv, remoteEnv];
+    state.environmentIdentities = [
+      { environmentId: primaryEnv, label: "This Mac" },
+      { environmentId: remoteEnv, label: "omniblue-ubuntu24" },
+    ];
+    state.tasksByEnv = [[], [remoteTask]];
+    state.sourceHealth = [remoteHealth];
+    state.sourceHealthByEnvironment = new Map([
+      [primaryEnv, []],
+      [remoteEnv, [remoteHealth]],
+    ]);
+    state.error = null;
+    state.canRun = true;
+    state.canRetry = true;
+    state.runCommand.mockClear();
+    state.retryCommand.mockClear();
+
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect.element(sources.getByText("Open items")).toBeVisible();
+    await expect.element(sources.getByText("omniblue-ubuntu24")).toBeVisible();
+    await expect.element(sources.getByText(/rate limited ×1/)).toBeVisible();
+
+    await userEvent.click(sources.getByRole("button", { name: "Refresh" }));
+    expect(state.runCommand).toHaveBeenCalledWith({
+      environmentId: remoteEnv,
+      input: { id: remoteTask.id },
+    });
+
+    await userEvent.click(sources.getByRole("button", { name: "Retry Slack" }));
+    expect(state.retryCommand).toHaveBeenCalledWith({
+      environmentId: remoteEnv,
+      input: { scheduledTaskId: remoteTask.id, source: "slack" },
+    });
+
+    state.environmentIds = null;
+    state.environmentIdentities = [];
+    state.tasksByEnv = null;
+    state.sourceHealthByEnvironment = undefined;
   });
 });
