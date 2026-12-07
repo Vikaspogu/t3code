@@ -490,7 +490,8 @@ const make = Effect.gen(function* () {
       access
         .use(input.instanceId, (runtime) =>
           Effect.gen(function* () {
-            const command = yield* makeCodexAppServerSpawnCommand({
+            const scope = yield* Scope.Scope;
+            const { command, unit } = yield* makeCodexAppServerSpawnCommand({
               command: runtime.config.binaryPath || "codex",
               args: codexAppServerArgs(
                 resolveCodexLaunchArgs(runtime.config.launchArgs, runtime.environment),
@@ -505,6 +506,7 @@ const make = Effect.gen(function* () {
               Effect.provideService(AgentScope, agentScope),
               Effect.mapError(() => error("The selected Codex runtime could not launch.")),
             );
+            if (unit !== undefined) yield* Scope.addFinalizer(scope, agentScope.stop(unit));
             const handle = yield* spawner
               .spawn(command)
               .pipe(Effect.mapError(() => error("The selected Codex runtime could not launch.")));

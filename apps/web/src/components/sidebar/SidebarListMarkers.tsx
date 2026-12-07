@@ -1,6 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { msg, useMessages } from "gt-react";
+import { msg, part, plural, useMessages } from "gt-react";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -95,7 +95,7 @@ export function SidebarDragBoundary(props: {
     <SortableSidebarMarker
       marker={props.marker}
       data-testid={`sidebar-${props.marker}`}
-      className="pointer-events-none relative mx-0.5 -mb-px h-0"
+      className={cn("pointer-events-none relative mx-0.5 -mb-px", props.visible ? "h-6" : "h-0")}
     >
       {props.visible ? (
         <div className="sidebar-drag-boundary-label absolute inset-x-2 top-1 flex h-4 items-center gap-2">
@@ -164,25 +164,49 @@ export function SidebarSectionHeader(props: {
           [
             {
               count: summary.attention,
-              label: msg("{count, plural, one {{count} needs you} other {{count} need you}}"),
+              label: msg`${plural(
+                { count: summary.attention },
+                {
+                  one: part`${{ count: summary.attention }} needs you`,
+                  other: part`${{ count: summary.attention }} need you`,
+                },
+              )}`,
               dot: "attention",
               color: "text-warning-foreground",
             },
             {
               count: summary.failed,
-              label: msg("{count, plural, one {{count} failed} other {{count} failed}}"),
+              label: msg`${plural(
+                { count: summary.failed },
+                {
+                  one: part`${{ count: summary.failed }} failed`,
+                  other: part`${{ count: summary.failed }} failed`,
+                },
+              )}`,
               dot: "failed",
               color: "text-error-foreground",
             },
             {
               count: summary.done,
-              label: msg("{count, plural, one {{count} new} other {{count} new}}"),
+              label: msg`${plural(
+                { count: summary.done },
+                {
+                  one: part`${{ count: summary.done }} new`,
+                  other: part`${{ count: summary.done }} new`,
+                },
+              )}`,
               dot: "unread",
               color: "text-success-foreground",
             },
             {
               count: summary.working,
-              label: msg("{count, plural, one {{count} working} other {{count} working}}"),
+              label: msg`${plural(
+                { count: summary.working },
+                {
+                  one: part`${{ count: summary.working }} working`,
+                  other: part`${{ count: summary.working }} working`,
+                },
+              )}`,
               dot: "working",
               color: "text-info-foreground",
             },
@@ -216,7 +240,7 @@ export function SidebarSectionHeader(props: {
           <>
             {dot ? (
               <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>
-                <span className="sr-only">{FOLDER_DOT_LABEL[dot]}</span>
+                <span className="sr-only">{m(FOLDER_DOT_LABEL[dot])}</span>
               </span>
             ) : null}
             <span className="font-normal tabular-nums">{props.count}</span>
@@ -233,7 +257,7 @@ export function SidebarSectionHeader(props: {
                 aria-hidden
                 className={cn("size-1.5 rounded-full", FOLDER_DOT_CLASS_NAME[item.dot])}
               />
-              <span className="tabular-nums">{m(item.label, { count: item.count })}</span>
+              <span className="tabular-nums">{m(item.label)}</span>
             </span>
           ))}
         </div>
