@@ -10,7 +10,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useEffect, useState } from "react";
 import { userEvent } from "vite-plus/test/browser";
@@ -53,9 +53,12 @@ vi.mock(import("../../state/openItems"), async () => {
   return {
     useOpenItems: () => ({
       environmentId,
+      environmentIds: [environmentId],
       enabled: true,
       items: useSyncExternalStore(subscribe, () => state.items),
+      itemEnvironmentById: new Map(state.items.map((item) => [item.id, environmentId])),
       transitions: state.transitions,
+      sourceHealthByEnvironment: new Map([[environmentId, state.sourceHealth]]),
       sourceHealth: state.sourceHealth,
       error: null,
       isPending: false,
@@ -64,6 +67,7 @@ vi.mock(import("../../state/openItems"), async () => {
     useOpenItemsSourceHealthClock: () => state.now,
     useOpenItemActions: () => ({
       canWrite: true,
+      canWriteItem: () => true,
       add: (input: OpenItemAddInput) =>
         commit([
           ...state.items,
@@ -132,7 +136,6 @@ vi.mock(import("@effect/atom-react"), async (original) => {
           state.tasksLoaded ? AsyncResult.success({ tasks: state.tasks }) : AsyncResult.initial(),
         ];
       }
-      if (atom === "canRun" || atom === "canRetry") return true;
       return actual.useAtomValue(atom as never);
     }) as never,
   };
@@ -140,14 +143,18 @@ vi.mock(import("@effect/atom-react"), async (original) => {
 vi.mock(import("../../state/scheduledTasks"), () => ({
   scheduledTasksListAtom: (() => "tasks") as never,
 }));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironmentIdentities: () => [],
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      runScheduledTaskNow: { permissionAtom: () => "canRun" },
-      retryOpenItemSource: { permissionAtom: () => "canRetry" },
+      runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
+      retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
     },
   } as never;
 });
@@ -557,5 +564,21 @@ describe("OpenItemsPage", () => {
     } finally {
       state.tasksLoaded = true;
     }
+  });
+
+  it("hides Refresh and offers Set up source when no Open items tasks exist", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [];
+    state.tasksLoaded = true;
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const sources = screen.getByRole("region", { name: "Sources" });
+    expect(sources.getByRole("button", { name: "Refresh" }).elements()).toHaveLength(0);
+    await userEvent.click(sources.getByRole("button", { name: "Set up source" }));
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/settings/scheduled-tasks",
+      search: { environmentId: EnvironmentId.make("primary") },
+    });
   });
 });

@@ -49,7 +49,8 @@ import { getFormattingLocale } from "../../i18n/runtime";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { environmentIdsKey } from "../../state/environmentAtomList";
+import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
+import { useEnvironmentIdentities } from "../../state/environments";
 import {
   useOpenItemActions,
   useOpenItems,
@@ -87,13 +88,25 @@ type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
   const gt = useGT();
-  const { environmentId, enabled, items, transitions, sourceHealth, error, isPending } =
-    useOpenItems();
-  const threads = useVisibleThreadShells(enabled).filter(
-    (thread) => thread.environmentId === environmentId,
+  const {
+    environmentId,
+    environmentIds,
+    enabled,
+    items,
+    itemEnvironmentById,
+    transitions,
+    sourceHealth,
+    sourceHealthByEnvironment,
+    error,
+    isPending,
+  } = useOpenItems();
+  const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
+  const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
+  const threads = useVisibleThreadShells(enabled).filter((thread) =>
+    scopeEnvironmentSet.has(thread.environmentId),
   );
   const now = useOpenItemsClock(items, threads);
-  const actions = useOpenItemActions(environmentId);
+  const actions = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
   const [pickedSourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
   const origins = openItemOrigins(items);
   // A source whose last item was closed or dismissed falls back to All, so the filter never strands the list.
@@ -222,17 +235,21 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                         <span className="tabular-nums">{section.items.length}</span>
                       </h2>
                       <ul className="grid gap-px">
-                        {section.items.map((item) => (
-                          <OpenItemRow
-                            key={item.id}
-                            item={item}
-                            now={now}
-                            environmentId={environmentId}
-                            actions={actions}
-                            edit={edit?.id === item.id ? edit : null}
-                            setEdit={setEdit}
-                          />
-                        ))}
+                        {section.items.map((item) => {
+                          const itemEnvironmentId =
+                            itemEnvironmentById?.get(item.id) ?? environmentId;
+                          return (
+                            <OpenItemRow
+                              key={`${itemEnvironmentId ?? ""}:${item.id}`}
+                              item={item}
+                              now={now}
+                              environmentId={itemEnvironmentId}
+                              actions={actions}
+                              edit={edit?.id === item.id ? edit : null}
+                              setEdit={setEdit}
+                            />
+                          );
+                        })}
                       </ul>
                     </section>
                   ),
@@ -246,7 +263,9 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                 />
                 <OpenItemsSourceHealth
                   environmentId={environmentId}
+                  environmentIds={scopeEnvironmentIds}
                   sourceHealth={sourceHealth}
+                  sourceHealthByEnvironment={sourceHealthByEnvironment}
                   heading="h2"
                 />
               </>
@@ -377,7 +396,9 @@ function OpenItemsHistory({
                 <span className="shrink-0 text-muted-foreground text-xs">
                   {`${closedByAgent ? gt("Closed by agent") : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`}
                 </span>
-                {actions.canWrite &&
+                {(actions.canWriteItem
+                  ? actions.canWriteItem(transition.itemId)
+                  : actions.canWrite) &&
                 transition.kind === "closed" &&
                 reopenable.delete(transition.itemId) ? (
                   <Button
@@ -418,27 +439,41 @@ function OpenItemsHistory({
 }
 const failureMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const runScheduledTaskPermissionsAtom = environmentAtomList(
+  "web-open-items-run-task-permissions",
+  serverEnvironment.runScheduledTaskNow.permissionAtom,
+);
+const retryOpenItemSourcePermissionsAtom = environmentAtomList(
+  "web-open-items-retry-source-permissions",
+  serverEnvironment.retryOpenItemSource.permissionAtom,
+);
+
 export function OpenItemsSourceHealth({
   environmentId,
+  environmentIds,
   sourceHealth,
+  sourceHealthByEnvironment,
   heading = "h3",
+  onNavigate,
 }: {
   readonly environmentId: EnvironmentId | null;
+  readonly environmentIds?: ReadonlyArray<EnvironmentId> | undefined;
   readonly sourceHealth: ReadonlyArray<OpenItemSourceHealth>;
+  readonly sourceHealthByEnvironment?:
+    | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
+    | undefined;
   readonly heading?: "h2" | "h3";
+  readonly onNavigate?: () => void;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const now = useOpenItemsSourceHealthClock(sourceHealth);
-  const queries = useAtomValue(
-    scheduledTasksListAtom(environmentIdsKey(environmentId === null ? [] : [environmentId])),
-  );
-  const query = queries[0];
-  const taskList = query === undefined ? null : AsyncResult.getOrElse(query, () => null);
-  const tasks = (taskList?.tasks ?? NO_TASKS).filter((task) => task.openItemsEnabled === true);
-  const canRun = useAtomValue(serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId));
-  const canRetry = useAtomValue(
-    serverEnvironment.retryOpenItemSource.permissionAtom(environmentId),
-  );
+  const environments = useEnvironmentIdentities();
+  const targetEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
+  const targetKey = environmentIdsKey(targetEnvironmentIds);
+  const queries = useAtomValue(scheduledTasksListAtom(targetKey));
+  const runPermissions = useAtomValue(runScheduledTaskPermissionsAtom(targetKey));
+  const retryPermissions = useAtomValue(retryOpenItemSourcePermissionsAtom(targetKey));
   const run = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
     label: "open items source refresh",
   });
@@ -448,15 +483,61 @@ export function OpenItemsSourceHealth({
   });
   const [refreshing, setRefreshing] = useState(false);
   const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  if (environmentId === null) return null;
-  const runnable = tasks.filter((task) => task.enabled && task.lastRunStatus !== "running");
-  const healthByKey = new Map(
-    sourceHealth.map((entry) => [`${entry.scheduledTaskId}:${entry.source}`, entry]),
+  if (targetEnvironmentIds.length === 0) return null;
+
+  const entries: Array<{ readonly environmentId: EnvironmentId; readonly task: ScheduledTask }> =
+    [];
+  let anyLoaded = false;
+  for (let index = 0; index < targetEnvironmentIds.length; index += 1) {
+    const envId = targetEnvironmentIds[index]!;
+    const query = queries[index];
+    const taskList = query === undefined ? null : AsyncResult.getOrElse(query, () => null);
+    if (taskList !== null) anyLoaded = true;
+    for (const task of taskList?.tasks ?? NO_TASKS) {
+      if (task.openItemsEnabled === true) entries.push({ environmentId: envId, task });
+    }
+  }
+
+  const canRunByEnv = new Map(
+    targetEnvironmentIds.map((id, index) => [id, runPermissions[index] === true]),
   );
+  const canRetryByEnv = new Map(
+    targetEnvironmentIds.map((id, index) => [id, retryPermissions[index] === true]),
+  );
+  const environmentLabelById = new Map(
+    environments.map((environment) => [environment.environmentId, environment.label]),
+  );
+  const showEnvironmentLabel = targetEnvironmentIds.length > 1;
+  const runnable = entries.filter(
+    ({ environmentId: envId, task }) =>
+      task.enabled && task.lastRunStatus !== "running" && canRunByEnv.get(envId) === true,
+  );
+  const healthByKey = new Map<string, OpenItemSourceHealth>();
+  if (sourceHealthByEnvironment !== undefined && sourceHealthByEnvironment.size > 0) {
+    for (const [envId, list] of sourceHealthByEnvironment) {
+      for (const entry of list) {
+        healthByKey.set(`${envId}:${entry.scheduledTaskId}:${entry.source}`, entry);
+      }
+    }
+  } else {
+    for (const entry of sourceHealth) {
+      healthByKey.set(`${entry.scheduledTaskId}:${entry.source}`, entry);
+    }
+  }
+  const lookupHealth = (
+    envId: EnvironmentId,
+    scheduledTaskId: ScheduledTaskId,
+    source: OpenItemsSourceKind,
+  ) =>
+    healthByKey.get(`${envId}:${scheduledTaskId}:${source}`) ??
+    healthByKey.get(`${scheduledTaskId}:${source}`);
+
   const refresh = async () => {
     setRefreshing(true);
     const results = await Promise.all(
-      runnable.map((task) => run({ environmentId, input: { id: task.id } })),
+      runnable.map(({ environmentId: envId, task }) =>
+        run({ environmentId: envId, input: { id: task.id } }),
+      ),
     );
     setRefreshing(false);
     for (const result of results) {
@@ -471,15 +552,19 @@ export function OpenItemsSourceHealth({
       return;
     }
   };
-  const retrySource = async (scheduledTaskId: ScheduledTaskId, source: OpenItemsSourceKind) => {
-    const key = `${scheduledTaskId}:${source}`;
+  const retrySource = async (
+    envId: EnvironmentId,
+    scheduledTaskId: ScheduledTaskId,
+    source: OpenItemsSourceKind,
+  ) => {
+    const key = `${envId}:${scheduledTaskId}:${source}`;
     setRetryingKeys((current) => {
       const next = new Set(current);
       next.add(key);
       return next;
     });
     const result = await retryCommand({
-      environmentId,
+      environmentId: envId,
       input: { scheduledTaskId, source },
     });
     setRetryingKeys((current) => {
@@ -498,33 +583,60 @@ export function OpenItemsSourceHealth({
     }
   };
   const Heading = heading;
+  const setupEnvironmentId = environmentId ?? targetEnvironmentIds[0] ?? null;
   return (
     <section aria-label={gt("Sources")} className="grid grid-cols-1 gap-1 border-t pt-2">
       <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
         {gt("Sources")}
-        <Button
-          size="xs"
-          variant="ghost"
-          className="ml-auto"
-          disabled={!canRun || refreshing || runnable.length === 0}
-          onClick={() => void refresh()}
-        >
-          <RefreshCwIcon />
-          {gt("Refresh")}
-        </Button>
+        {entries.length > 0 ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            className="ml-auto"
+            disabled={refreshing || runnable.length === 0}
+            onClick={() => void refresh()}
+          >
+            <RefreshCwIcon />
+            {gt("Refresh")}
+          </Button>
+        ) : null}
       </Heading>
-      {taskList === null ? null : tasks.length === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
-        </p>
+      {!anyLoaded ? null : entries.length === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-muted-foreground text-xs">
+            {gt("No sources. Turn on Send to Open items in a scheduled task.")}
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              onNavigate?.();
+              void navigate({
+                to: "/settings/scheduled-tasks",
+                ...(setupEnvironmentId !== null
+                  ? { search: { environmentId: setupEnvironmentId } }
+                  : {}),
+              });
+            }}
+          >
+            {gt("Set up source")}
+          </Button>
+        </div>
       ) : (
         <ul className="grid grid-cols-1 gap-2">
-          {tasks.map((task) => {
+          {entries.map(({ environmentId: envId, task }) => {
             const sources = scheduledTaskOpenItemsSources(task);
+            const envLabel = showEnvironmentLabel ? environmentLabelById.get(envId) : undefined;
+            const canRetry = canRetryByEnv.get(envId) === true;
             return (
-              <li key={task.id} className="grid grid-cols-1 gap-1 text-xs">
+              <li key={`${envId}:${task.id}`} className="grid grid-cols-1 gap-1 text-xs">
                 <span className="flex min-w-0 items-center gap-2">
                   <span className="truncate font-medium">{task.title}</span>
+                  {envLabel ? (
+                    <Badge size="sm" variant="outline">
+                      {envLabel}
+                    </Badge>
+                  ) : null}
                   {!task.enabled ? (
                     <Badge size="sm" variant="outline">
                       {gt("Paused")}
@@ -551,7 +663,7 @@ export function OpenItemsSourceHealth({
                 </span>
                 {task.threadId !== null ? (
                   <span className="flex min-w-0 text-muted-foreground">
-                    <OpenItemThreadLink environmentId={environmentId} threadId={task.threadId} />
+                    <OpenItemThreadLink environmentId={envId} threadId={task.threadId} />
                   </span>
                 ) : null}
                 {task.lastRunStatus === "failed" ? (
@@ -562,17 +674,17 @@ export function OpenItemsSourceHealth({
                 ) : null}
                 <ul className="grid grid-cols-1 gap-1 pl-2">
                   {sources.map((source) => {
-                    const key = `${task.id}:${source}`;
+                    const key = `${envId}:${task.id}:${source}`;
                     return (
                       <OpenItemSourceRow
                         key={source}
                         source={source}
-                        health={healthByKey.get(key)}
+                        health={lookupHealth(envId, task.id, source)}
                         now={now}
                         canRetry={canRetry}
                         isRetrying={retryingKeys.has(key)}
                         taskRunning={task.lastRunStatus === "running"}
-                        onRetry={() => void retrySource(task.id, source)}
+                        onRetry={() => void retrySource(envId, task.id, source)}
                       />
                     );
                   })}
@@ -926,7 +1038,7 @@ export function OpenItemRow({
           ) : null}
         </div>
       </div>
-      {actions.canWrite ? (
+      {(actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite) ? (
         <div className="flex shrink-0 items-center gap-1">
           {isDone ? (
             <Button

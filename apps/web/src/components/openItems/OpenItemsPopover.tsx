@@ -1,6 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemSourceHealth } from "@t3tools/contracts";
+import type { EnvironmentId, OpenItem, OpenItemId, OpenItemSourceHealth } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { InboxIcon, SettingsIcon } from "lucide-react";
@@ -22,9 +22,21 @@ import {
 /** Sidebar footer button that opens a compact Open items board. */
 export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () => void }) {
   const gt = useGT();
-  const { environmentId, enabled, items, sourceHealth, error, isPending } = useOpenItems();
-  const threads = useVisibleThreadShells(enabled).filter(
-    (thread) => thread.environmentId === environmentId,
+  const {
+    environmentId,
+    environmentIds,
+    enabled,
+    items,
+    itemEnvironmentById,
+    sourceHealth,
+    sourceHealthByEnvironment,
+    error,
+    isPending,
+  } = useOpenItems();
+  const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
+  const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
+  const threads = useVisibleThreadShells(enabled).filter((thread) =>
+    scopeEnvironmentSet.has(thread.environmentId),
   );
   const now = useOpenItemsClock(items, threads);
   if (!enabled) return null;
@@ -50,8 +62,11 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
         <PopoverPopup side="top" align="start" width="lg" padding="compact">
           <OpenItemsBoard
             environmentId={environmentId}
+            environmentIds={scopeEnvironmentIds}
             items={items}
+            itemEnvironmentById={itemEnvironmentById}
             sourceHealth={sourceHealth}
+            sourceHealthByEnvironment={sourceHealthByEnvironment}
             error={error}
             waiting={waiting}
             now={now}
@@ -73,8 +88,11 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
 
 function OpenItemsBoard({
   environmentId,
+  environmentIds,
   items,
+  itemEnvironmentById,
   sourceHealth,
+  sourceHealthByEnvironment,
   error,
   waiting,
   now,
@@ -82,8 +100,14 @@ function OpenItemsBoard({
   onNavigate,
 }: {
   readonly environmentId: EnvironmentId | null;
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly items: ReadonlyArray<OpenItem>;
+  readonly itemEnvironmentById?: ReadonlyMap<OpenItemId, EnvironmentId>;
   readonly sourceHealth: ReadonlyArray<OpenItemSourceHealth>;
+  readonly sourceHealthByEnvironment?: ReadonlyMap<
+    EnvironmentId,
+    ReadonlyArray<OpenItemSourceHealth>
+  >;
   readonly error: string | null;
   readonly waiting: ReturnType<typeof agentsWaiting<EnvironmentThreadShell>>;
   readonly now: Date;
@@ -92,7 +116,7 @@ function OpenItemsBoard({
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const actions = useOpenItemActions(environmentId);
+  const actions = useOpenItemActions(environmentId, itemEnvironmentById, environmentIds);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const groups = groupOpenItemsBoard(items, now);
   const sections = [
@@ -151,17 +175,20 @@ function OpenItemsBoard({
               <span className="tabular-nums">{section.items.length}</span>
             </h3>
             <ul className="grid grid-cols-1 gap-px">
-              {section.items.map((item) => (
-                <OpenItemRow
-                  key={item.id}
-                  item={item}
-                  now={now}
-                  environmentId={environmentId}
-                  actions={actions}
-                  edit={edit}
-                  setEdit={setEdit}
-                />
-              ))}
+              {section.items.map((item) => {
+                const itemEnvironmentId = itemEnvironmentById?.get(item.id) ?? environmentId;
+                return (
+                  <OpenItemRow
+                    key={`${itemEnvironmentId ?? ""}:${item.id}`}
+                    item={item}
+                    now={now}
+                    environmentId={itemEnvironmentId}
+                    actions={actions}
+                    edit={edit}
+                    setEdit={setEdit}
+                  />
+                );
+              })}
             </ul>
           </section>
         ),
@@ -172,7 +199,13 @@ function OpenItemsBoard({
       sections.every((section) => section.items.length === 0) ? (
         <p className="text-muted-foreground text-sm">{gt("Nothing open")}</p>
       ) : null}
-      <OpenItemsSourceHealth environmentId={environmentId} sourceHealth={sourceHealth} />
+      <OpenItemsSourceHealth
+        environmentId={environmentId}
+        environmentIds={environmentIds}
+        sourceHealth={sourceHealth}
+        sourceHealthByEnvironment={sourceHealthByEnvironment}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }
