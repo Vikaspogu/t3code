@@ -412,6 +412,38 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
+  const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
+    Layer.provide(VcsProcess.layer),
+    Layer.provide(layerServerConfig),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const layerCheckpointStore = CheckpointStore.layer.pipe(
+    Layer.provide(layerVcsDriverRegistry),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerCheckpointStore,
+        IdAllocator.layer,
+        WorkspaceFolders.layer.pipe(
+          Layer.provide(layerStores),
+          Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+          Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
+        ),
+      ),
+    ),
+  );
+  const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
+    Layer.provide(IdAllocator.layer),
+  );
+  const layerPersistence = Layer.mergeAll(
+    layerStores,
+    layerEventSinkProvided,
+    layerCommandReceiptStoreProvided,
+    IdAllocator.layer,
+    layerProviderEventIngestorProvided,
+  );
   const layerCommandOutputHubProvided = CommandOutputRecorder.layer.pipe(
     Layer.provide(Layer.merge(layerEventSinkProvided, layerStores)),
   );
@@ -430,39 +462,9 @@ export function layerWithRegistry<Error>(
         layerStores,
         layerServerSettings,
         ProviderInstallationGate.layer,
+        ThreadCommandExecutor.layer,
       ),
     ),
-  );
-  const layerVcsDriverRegistry = VcsDriverRegistry.layer.pipe(
-    Layer.provide(VcsProcess.layer),
-    Layer.provide(layerServerConfig),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerCheckpointStore = CheckpointStore.layer.pipe(
-    Layer.provide(layerVcsDriverRegistry),
-    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-  const layerCheckpointServiceProvided = CheckpointService.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        layerCheckpointStore,
-        IdAllocator.layer,
-        WorkspaceFolders.layer.pipe(
-          Layer.provide(layerStores),
-          Layer.provide(TaskFolderStore.layer.pipe(Layer.provide(layerDatabase))),
-        ),
-      ),
-    ),
-  );
-  const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
-    Layer.provide(IdAllocator.layer),
-  );
-  const layerPersistence = Layer.mergeAll(
-    layerStores,
-    layerEventSinkProvided,
-    layerCommandReceiptStoreProvided,
-    IdAllocator.layer,
-    layerProviderEventIngestorProvided,
   );
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),
@@ -497,7 +499,12 @@ export function layerWithRegistry<Error>(
         layerRuntime,
         layerServerConfig,
         layerServerSettings,
-        Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+        Layer.mock(ThreadWorktreeRestore)({
+          markSetupPending: () => Effect.void,
+          pendingSetup: () => Effect.undefined,
+          setupDone: () => Effect.void,
+          runSetupOnce: (_worktreePath, setup) => setup,
+        }),
       ),
     ),
   );
@@ -654,6 +661,7 @@ export function layerWithRegistry<Error>(
         layerProviderSessionManagerProvided,
         layerRunExecutionServiceProvided,
         layerRuntime,
+        ThreadCommandExecutor.layer,
       ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   );

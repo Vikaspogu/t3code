@@ -1,6 +1,6 @@
 "use client";
 
-import { T, msg, useGT, useMessages } from "gt-react";
+import { T, msg, useGT, useMessages, plural, part, type Msg } from "gt-react";
 
 import { useState } from "react";
 import {
@@ -29,13 +29,13 @@ interface ProviderSkillsSectionProps {
   readonly readOnly?: boolean | undefined;
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  app: msg("App", { $context: "skill source" }),
-  repo: msg("Repo", { $context: "skill source" }),
-  project: msg("Project", { $context: "skill source" }),
-  personal: msg("Personal", { $context: "skill source" }),
-  system: msg("System", { $context: "skill source" }),
-  other: msg("Other", { $context: "skill source" }),
+const SOURCE_LABELS: Record<string, string | Msg> = {
+  app: msg({ context: "skill source" })`App`,
+  repo: msg({ context: "skill source" })`Repo`,
+  project: msg({ context: "skill source" })`Project`,
+  personal: msg({ context: "skill source" })`Personal`,
+  system: msg({ context: "skill source" })`System`,
+  other: msg({ context: "skill source" })`Other`,
 };
 
 function snapshotSortKey(snapshot: ServerProviderWorkspaceSnapshot): number {
@@ -58,7 +58,7 @@ function SkillRow({
   const messages = useMessages();
   const sourceKind = resolveProviderSkillSourceKind(skill);
   const sourceLabel = messages(
-    SOURCE_LABELS[sourceKind] ?? msg("Other", { $context: "skill source" }),
+    SOURCE_LABELS[sourceKind] ?? msg({ context: "skill source" })`Other`,
   );
   const title = skill.displayName ?? skill.name;
   return (
@@ -71,7 +71,7 @@ function SkillRow({
           <TooltipPopup>{skill.path}</TooltipPopup>
         </Tooltip>
         <p className="line-clamp-2 text-xs text-muted-foreground">
-          {skill.shortDescription ?? skill.description ?? gt("No description")}
+          {skill.shortDescription ?? skill.description ?? gt`No description`}
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -87,7 +87,7 @@ function SkillRow({
           </Tooltip>
         ) : null}
         <Switch
-          aria-label={gt("Enable {name}", { name: skill.name })}
+          aria-label={gt`Enable ${{ name: skill.name }}`}
           checked={skill.enabled}
           disabled={!canToggle || pending}
           onCheckedChange={onToggle}
@@ -174,18 +174,15 @@ export function ProviderSkillsSection({
             <T>T3 Code instructions</T>
           </span>
           <span className="text-xs text-muted-foreground">
-            {instructionsExpanded ? gt("Hide") : gt("Show")}
+            {instructionsExpanded ? gt`Hide` : gt`Show`}
           </span>
         </button>
         <p className="mt-1 text-xs text-muted-foreground">
           {instructions.length === 0
             ? driverKind === null
-              ? gt("Unknown provider driver.")
-              : gt("T3 Code does not add instructions to this provider's turns.")
-            : gt(
-                "{count, plural, one {{count} instruction block T3 adds on top of the provider's own system prompt.} other {{count} instruction blocks T3 adds on top of the provider's own system prompt.}}",
-                { count: instructions.length },
-              )}
+              ? gt`Unknown provider driver.`
+              : gt`T3 Code does not add instructions to this provider's turns.`
+            : gt`${plural({ count: instructions.length }, { one: part`${{ count: instructions.length }} instruction block T3 adds on top of the provider's own system prompt.`, other: part`${{ count: instructions.length }} instruction blocks T3 adds on top of the provider's own system prompt.` })}`}
         </p>
         {instructionsExpanded ? (
           <div className="mt-2 space-y-3">
@@ -238,15 +235,9 @@ export function ProviderSkillsSection({
             ) : null}
             <div className="mt-1">
               <p className="mb-2 text-xs text-muted-foreground">
-                {gt(
-                  "{skills} skills · {commands} slash commands {hasDisabled, select, yes {· {disabled} disabled} other {}}",
-                  {
-                    skills: activeSnapshot.skills.length,
-                    commands: activeSnapshot.slashCommands.length,
-                    hasDisabled: disabledSkills > 0 ? "yes" : "no",
-                    disabled: disabledSkills,
-                  },
-                )}
+                {disabledSkills > 0
+                  ? gt`${{ skills: activeSnapshot.skills.length }} skills · ${{ commands: activeSnapshot.slashCommands.length }} slash commands · ${{ disabled: disabledSkills }} disabled`
+                  : gt`${{ skills: activeSnapshot.skills.length }} skills · ${{ commands: activeSnapshot.slashCommands.length }} slash commands`}
               </p>
               {activeSnapshot.skills.length === 0 ? (
                 <p className="text-xs text-muted-foreground">

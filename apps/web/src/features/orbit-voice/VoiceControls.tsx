@@ -45,18 +45,18 @@ function useVoiceAvailability(target: ScopedThreadRef) {
   const provider = config?.providers.find(
     (entry) => entry.instanceId === thread?.providerInstanceId,
   );
-  if (!thread) return gt("Send a message in this thread before starting voice.");
-  if (!config) return gt("Checking voice availability…");
+  if (!thread) return gt`Send a message in this thread before starting voice.`;
+  if (!config) return gt`Checking voice availability…`;
   if (!provider || (provider.driver !== "codex" && provider.driver !== "pi"))
-    return gt("Voice is available in Codex and Pi threads.");
-  if (!provider.enabled) return gt("Enable this provider in Settings to use voice.");
+    return gt`Voice is available in Codex and Pi threads.`;
+  if (!provider.enabled) return gt`Enable this provider in Settings to use voice.`;
   // pi threads borrow a Codex runtime for the speech bridge (audio/STT/TTS).
   if (
     provider.driver === "pi" &&
     !config.providers.some((entry) => entry.driver === "codex" && entry.enabled)
   )
-    return gt("Voice needs an enabled Codex provider for speech.");
-  if (!permitted) return gt("This connection needs permission to control the thread.");
+    return gt`Voice needs an enabled Codex provider for speech.`;
+  if (!permitted) return gt`This connection needs permission to control the thread.`;
   return null;
 }
 
@@ -79,12 +79,10 @@ function BoundVoiceButton({
   const unavailable = useVoiceAvailability(target);
   const active = voice.view.state === "starting" || voice.view.state === "connected";
   const label = active
-    ? gt("Voice call controls, {status}", {
-        status: voiceCallStatus(voice.view, messages).toLowerCase(),
-      })
+    ? gt`Voice call controls, ${{ status: voiceCallStatus(voice.view, messages).toLowerCase() }}`
     : unavailable
-      ? gt("Voice unavailable")
-      : gt("Start voice call");
+      ? gt`Voice unavailable`
+      : gt`Start voice call`;
   return (
     <div className="flex shrink-0 items-center gap-1">
       <Tooltip>
@@ -104,7 +102,7 @@ function BoundVoiceButton({
         <Tooltip>
           <TooltipTrigger
             render={<Button size="icon" variant="ghost-destructive" />}
-            aria-label={gt("End call")}
+            aria-label={gt`End call`}
             onClick={voice.controller.end}
           >
             <PhoneOffIcon />
@@ -171,10 +169,10 @@ function VoiceConversation({
       <div className="flex items-center justify-between gap-2 border-t border-border/65 pt-2">
         <CollapsibleTrigger
           render={<Button variant="ghost-muted" size="sm" />}
-          aria-label={expanded ? gt("Hide conversation") : gt("Show conversation")}
+          aria-label={expanded ? gt`Hide conversation` : gt`Show conversation`}
         >
           {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
-          {active ? gt("Conversation") : gt("Last call conversation")}
+          {active ? gt`Conversation` : gt`Last call conversation`}
           {captions.length > 0 ? (
             <span className="text-2xs tabular-nums">{captions.length}</span>
           ) : null}
@@ -198,7 +196,7 @@ function VoiceConversation({
           <div
             ref={viewport}
             role="log"
-            aria-label={active ? gt("Voice conversation") : gt("Last call conversation")}
+            aria-label={active ? gt`Voice conversation` : gt`Last call conversation`}
             aria-live={active ? "polite" : "off"}
             tabIndex={0}
             onScroll={(event) => {
@@ -217,7 +215,7 @@ function VoiceConversation({
               captions.map((caption) => (
                 <div key={caption.sequence}>
                   <p className="mb-1 text-2xs font-medium text-muted-foreground">
-                    {caption.role === "user" ? gt("You") : "Codex"}
+                    {caption.role === "user" ? gt`You` : "Codex"}
                   </p>
                   <p className="whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed">
                     {caption.text}
@@ -255,7 +253,7 @@ function BoundVoicePanel({
   const anotherThread =
     destination.environmentId !== target.environmentId || destination.threadId !== target.threadId;
   const destinationTitle =
-    view.snapshot?.threadTitle || destinationThread?.title || gt("This thread");
+    view.snapshot?.threadTitle || destinationThread?.title || gt`This thread`;
   const captions = view.snapshot?.captions ?? [];
   const tasks = view.snapshot?.tasks ?? [];
   const pendingTasks = tasks.filter(
@@ -266,12 +264,10 @@ function BoundVoicePanel({
   const completedDurationSeconds = task ? voiceTaskCompletedSeconds(task) : null;
   const notice = view.message ?? (active ? view.snapshot?.message : null);
   const status =
-    view.state === "idle" && unavailable
-      ? gt("Voice unavailable")
-      : voiceCallStatus(view, messages);
+    view.state === "idle" && unavailable ? gt`Voice unavailable` : voiceCallStatus(view, messages);
 
   return (
-    <ThreadDetailsSection headingId="orbit-voice-heading" title={gt("Voice")} separated={false}>
+    <ThreadDetailsSection headingId="orbit-voice-heading" title={gt`Voice`} separated={false}>
       <div className="space-y-4 px-1.5 pt-1 pb-2">
         <div className="flex items-center gap-3">
           <div
@@ -301,15 +297,15 @@ function BoundVoicePanel({
             <p className="text-xs leading-relaxed text-muted-foreground">
               {view.state === "starting"
                 ? view.microphone
-                  ? gt("Your microphone is ready.")
-                  : gt("Check your browser’s microphone prompt.")
+                  ? gt`Your microphone is ready.`
+                  : gt`Check your browser’s microphone prompt.`
                 : active
                   ? view.muted
-                    ? gt("Unmute when you’re ready to speak.")
-                    : gt("Keep talking while your agent works.")
+                    ? gt`Unmute when you’re ready to speak.`
+                    : gt`Keep talking while your agent works.`
                   : view.state === "idle"
-                    ? gt("Talk through an idea or ask for a change.")
-                    : gt("Your microphone is off.")}
+                    ? gt`Talk through an idea or ask for a change.`
+                    : gt`Your microphone is off.`}
             </p>
           </div>
           {view.state === "connected" && view.connectedAt !== null ? (
@@ -321,7 +317,7 @@ function BoundVoicePanel({
         <div className="space-y-0.5">
           <p className="line-clamp-2 wrap-anywhere text-sm font-medium">{destinationTitle}</p>
           <p className="truncate text-xs text-muted-foreground">
-            {environment?.label || gt("Call destination")}
+            {environment?.label || gt`Call destination`}
           </p>
           {anotherThread || (!active && tasks.length > 0) ? (
             <Link
@@ -345,7 +341,7 @@ function BoundVoicePanel({
                 onClick={controller.toggleMute}
               >
                 {view.muted ? <MicOffIcon /> : <MicIcon />}
-                {view.muted ? gt("Unmute") : gt("Mute")}
+                {view.muted ? gt`Unmute` : gt`Mute`}
               </Button>
               <Button variant="destructive" size="default" onClick={controller.end}>
                 <PhoneOffIcon />
@@ -359,7 +355,7 @@ function BoundVoicePanel({
               onClick={() => void controller.start(target)}
             >
               <AudioLinesIcon />
-              {anotherThread ? gt("Start voice here") : gt("Start voice call")}
+              {anotherThread ? gt`Start voice here` : gt`Start voice call`}
             </Button>
           )}
         </div>
@@ -525,7 +521,7 @@ function BoundVoiceCallBar({
     <div className="mb-2 flex items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
       <button
         type="button"
-        aria-label={gt("Open voice controls")}
+        aria-label={gt`Open voice controls`}
         onClick={onOpen}
         className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-accent"
       >
@@ -563,7 +559,7 @@ function BoundVoiceCallBar({
       <Button
         variant="ghost-muted"
         size="icon-xs"
-        aria-label={view.muted ? gt("Unmute") : gt("Mute")}
+        aria-label={view.muted ? gt`Unmute` : gt`Mute`}
         aria-pressed={view.muted}
         onClick={controller.toggleMute}
       >
@@ -572,7 +568,7 @@ function BoundVoiceCallBar({
       <Button
         variant="ghost-destructive"
         size="icon-xs"
-        aria-label={gt("End call")}
+        aria-label={gt`End call`}
         onClick={controller.end}
       >
         <PhoneOffIcon />

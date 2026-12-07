@@ -76,40 +76,36 @@ export function SelfHostedNotificationsSettings({
   function describeBinding(binding: SelfHostedPushEnvironment | undefined) {
     switch (binding?.state) {
       case "registering":
-        return gt("Registering with ntfy · Not verified");
+        return gt`Registering with ntfy · Not verified`;
       case "needsAcl":
-        return gt("Server setup needed · Not verified");
+        return gt`Server setup needed · Not verified`;
       case "verified":
-        return gt("Verified · Alert received {time}", {
-          time: new Date(binding.lastReceivedAt).toLocaleString(),
-        });
+        return gt`Verified · Alert received ${{ time: new Date(binding.lastReceivedAt).toLocaleString() }}`;
       case "error":
         return binding.error === "SelfHostedPushInvalidEndpoint"
-          ? gt(
-              "Check the default server in ntfy, then use Reset setup below before enabling again.",
-            )
-          : gt("Could not register with ntfy. Check the ntfy app and try again.");
+          ? gt`Check the default server in ntfy, then use Reset setup below before enabling again.`
+          : gt`Could not register with ntfy. Check the ntfy app and try again.`;
       default:
-        return gt("Off");
+        return gt`Off`;
     }
   }
 
   function showSetupError(error: unknown) {
     const message = error instanceof Error ? error.message : "";
-    let detail = gt("Could not change self-hosted notifications. Try again.");
+    let detail = gt`Could not change self-hosted notifications. Try again.`;
     if (
       message.includes("SelfHostedPushDistributorUnavailable") ||
       message.includes("SelfHostedPushUnsupportedDistributor")
     ) {
-      detail = gt("Install the ntfy Android app and set its default server to your ntfy origin.");
+      detail = gt`Install the ntfy Android app and set its default server to your ntfy origin.`;
     } else if (message.includes("SelfHostedPushInvalidOrigin")) {
-      detail = gt("Enter an HTTPS ntfy origin without a path, query, or credentials.");
+      detail = gt`Enter an HTTPS ntfy origin without a path, query, or credentials.`;
     } else if (message.includes("SelfHostedPushInvalidEnvironment")) {
-      detail = gt("Pair an environment to enable self-hosted notifications.");
+      detail = gt`Pair an environment to enable self-hosted notifications.`;
     } else if (message.includes("SelfHostedPushOriginMismatch")) {
-      detail = gt("Reset all existing setups before changing the ntfy origin on this phone.");
+      detail = gt`Reset all existing setups before changing the ntfy origin on this phone.`;
     }
-    Dialog.alert(gt("Self-hosted notifications unavailable"), detail);
+    Dialog.alert(gt`Self-hosted notifications unavailable`, detail);
   }
 
   async function changeEnvironment(environmentId: string, action: "enable" | "disable" | "reset") {
@@ -123,13 +119,11 @@ export function SelfHostedNotificationsSettings({
           const permission = await Effect.runPromise(requestAgentNotificationPermission);
           if (permission.type !== "granted") {
             Dialog.alert(
-              gt("Notifications disabled"),
-              gt(
-                "Allow notifications for T3 Code in Android Settings before enabling this environment.",
-              ),
+              gt`Notifications disabled`,
+              gt`Allow notifications for T3 Code in Android Settings before enabling this environment.`,
               [
-                { text: gt("Cancel"), style: "cancel" },
-                { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+                { text: gt`Cancel`, style: "cancel" },
+                { text: gt`Open Settings`, onPress: () => void Linking.openSettings() },
               ],
             );
             return;
@@ -165,10 +159,8 @@ export function SelfHostedNotificationsSettings({
           android: { isSensitive: true },
         }),
       )
-      .then(() => Dialog.alert(gt("Setup copied")))
-      .catch(() =>
-        Dialog.alert(gt("Could not copy setup"), gt("Refresh the status and try again.")),
-      )
+      .then(() => Dialog.alert(gt`Setup copied`))
+      .catch(() => Dialog.alert(gt`Could not copy setup`, gt`Refresh the status and try again.`))
       .finally(() => {
         refresh();
         inFlight.current = false;
@@ -177,34 +169,32 @@ export function SelfHostedNotificationsSettings({
   }
 
   return (
-    <SettingsSection title={gt("Self-hosted notifications")}>
+    <SettingsSection title={gt`Self-hosted notifications`}>
       <View className="gap-2 px-4 py-3">
         <Text className="text-sm text-foreground-muted">
-          {gt(
-            "Receive alerts from paired environments using the ntfy Android app. No T3 account is needed.",
-          )}
+          {gt`Receive alerts from paired environments using the ntfy Android app. No T3 account is needed.`}
         </Text>
         {loading ? (
-          <Text className="text-sm text-foreground-muted">{gt("Checking")}</Text>
+          <Text className="text-sm text-foreground-muted">{gt`Checking`}</Text>
         ) : status === "unreadable" ? (
           <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
-            {gt("Could not read self-hosted notification status.")}
+            {gt`Could not read self-hosted notification status.`}
           </Text>
         ) : connections.length === 0 ? (
           <Text className="text-sm text-foreground-muted">
-            {gt("Pair an environment to enable self-hosted notifications.")}
+            {gt`Pair an environment to enable self-hosted notifications.`}
           </Text>
         ) : bindings.length > 0 ? (
           <Text className="text-sm text-foreground-muted">
-            {gt("ntfy origin: {origin}", { origin: bindings[0]!.ntfyOrigin })}
+            {gt`ntfy origin: ${{ origin: bindings[0]!.ntfyOrigin }}`}
           </Text>
         ) : (
           <>
             <Text className="text-sm text-foreground-muted">
-              {gt("Set this same HTTPS origin as the default server in the ntfy app.")}
+              {gt`Set this same HTTPS origin as the default server in the ntfy app.`}
             </Text>
             <AppTextInput
-              accessibilityLabel={gt("ntfy HTTPS origin")}
+              accessibilityLabel={gt`ntfy HTTPS origin`}
               autoCapitalize="none"
               autoCorrect={false}
               className="min-h-11 rounded-xl border border-border px-3 py-2 text-base text-foreground"
@@ -228,7 +218,7 @@ export function SelfHostedNotificationsSettings({
                 <SettingsSwitchRow
                   icon="bell.badge"
                   label={label}
-                  subtitle={busyEnvironment === id ? gt("Working…") : describeBinding(binding)}
+                  subtitle={busyEnvironment === id ? gt`Working…` : describeBinding(binding)}
                   disabled={busy || (!binding?.enabled && !origin)}
                   value={binding?.enabled ?? false}
                   onValueChange={(enabled) =>
@@ -239,15 +229,13 @@ export function SelfHostedNotificationsSettings({
                 (binding.state === "needsAcl" || binding.state === "verified") ? (
                   <SettingsRow
                     icon="doc.on.doc"
-                    label={gt("Copy setup for {environment}", { environment: label })}
+                    label={gt`Copy setup for ${{ environment: label }}`}
                     disabled={busy}
                     onPress={() =>
                       Dialog.confirm({
-                        title: gt("Copy sensitive setup?"),
-                        message: gt(
-                          "This includes notification keys. Paste it only into the protected server enrollment file. Do not share it in chat or tickets, and clear your clipboard after pasting.",
-                        ),
-                        confirmText: gt("Copy setup"),
+                        title: gt`Copy sensitive setup?`,
+                        message: gt`This includes notification keys. Paste it only into the protected server enrollment file. Do not share it in chat or tickets, and clear your clipboard after pasting.`,
+                        confirmText: gt`Copy setup`,
                         onConfirm: () => void copyEnrollment(id),
                       })
                     }
@@ -258,7 +246,7 @@ export function SelfHostedNotificationsSettings({
                 binding.error !== "SelfHostedPushInvalidEndpoint" ? (
                   <SettingsRow
                     icon="arrow.clockwise"
-                    label={gt("Retry setup for {environment}", { environment: label })}
+                    label={gt`Retry setup for ${{ environment: label }}`}
                     disabled={busy}
                     onPress={() => void changeEnvironment(id, "enable")}
                   />
@@ -266,15 +254,13 @@ export function SelfHostedNotificationsSettings({
                 {binding ? (
                   <SettingsRow
                     icon="trash"
-                    label={gt("Reset setup for {environment}", { environment: label })}
+                    label={gt`Reset setup for ${{ environment: label }}`}
                     disabled={busy}
                     onPress={() =>
                       Dialog.confirm({
-                        title: gt("Reset notification setup?"),
-                        message: gt(
-                          "This removes the subscription and keys from this phone. Remove the old server enrollment and its ntfy topic permissions separately. You will need a new setup to receive alerts again.",
-                        ),
-                        confirmText: gt("Reset setup"),
+                        title: gt`Reset notification setup?`,
+                        message: gt`This removes the subscription and keys from this phone. Remove the old server enrollment and its ntfy topic permissions separately. You will need a new setup to receive alerts again.`,
+                        confirmText: gt`Reset setup`,
                         destructive: true,
                         onConfirm: () => void changeEnvironment(id, "reset"),
                       })
@@ -289,39 +275,24 @@ export function SelfHostedNotificationsSettings({
         (entry) => entry.enabled && (entry.state === "needsAcl" || entry.state === "verified"),
       ) ? (
         <Text className="px-4 py-3 text-sm text-foreground-muted">
-          {gt(
-            "On the paired server, set {urlSetting} to the ntfy origin, choose {topicSetting}, and set {tokenSetting} to a protected file containing the publisher token. Restart the server after changing these settings.",
-            {
-              urlSetting: "T3CODE_NTFY_URL",
-              topicSetting: "T3CODE_NTFY_TOPIC",
-              tokenSetting: "T3CODE_NTFY_TOKEN_FILE",
-            },
-          )}
+          {gt`On the paired server, set ${{ urlSetting: "T3CODE_NTFY_URL" }} to the ntfy origin, choose ${{ topicSetting: "T3CODE_NTFY_TOPIC" }}, and set ${{ tokenSetting: "T3CODE_NTFY_TOKEN_FILE" }} to a protected file containing the publisher token. Restart the server after changing these settings.`}
           {"\n\n"}
-          {gt(
-            "Save the copied setup as the contents of the file specified by {setting} on the paired server. Set its permissions to 0600 and make it readable by the server process.",
-            { setting: "T3CODE_NTFY_UP_FILE" },
-          )}
+          {gt`Save the copied setup as the contents of the file specified by ${{ setting: "T3CODE_NTFY_UP_FILE" }} on the paired server. Set its permissions to 0600 and make it readable by the server process.`}
           {"\n\n"}
-          {gt(
-            "Grant the ntfy phone account read-only access and the server publisher write-only access to both {topicSetting} and the generated up… topic in the copied endpoint. Run a turn that finishes in this environment, then refresh here. Only an alert received by this phone verifies setup.",
-            { topicSetting: "T3CODE_NTFY_TOPIC" },
-          )}
+          {gt`Grant the ntfy phone account read-only access and the server publisher write-only access to both ${{ topicSetting: "T3CODE_NTFY_TOPIC" }} and the generated up… topic in the copied endpoint. Run a turn that finishes in this environment, then refresh here. Only an alert received by this phone verifies setup.`}
         </Text>
       ) : null}
       {bindings.length > 0 || status === "unreadable" ? (
         <SettingsRow
           icon="arrow.clockwise"
-          label={gt("Refresh status")}
+          label={gt`Refresh status`}
           onPress={refresh}
           disabled={busy}
         />
       ) : null}
       {bindings.length > 0 ? (
         <Text className="px-4 pb-3 pt-2 text-sm text-foreground-muted">
-          {gt(
-            "Turning off alerts stops them on this phone and keeps the setup. The server can keep sending until you remove its enrollment file.",
-          )}
+          {gt`Turning off alerts stops them on this phone and keeps the setup. The server can keep sending until you remove its enrollment file.`}
         </Text>
       ) : null}
     </SettingsSection>

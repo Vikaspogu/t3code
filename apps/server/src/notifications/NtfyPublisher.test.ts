@@ -144,6 +144,10 @@ const setup = Effect.fnUntraced(function* (
   let snapshotReads = 0;
   const threads = ThreadManagement.ThreadManagementService.of({
     getThreadShell: unused,
+    getWorkspaceMoveBlocker: unused,
+    hasUnsettledCheckpointCapture: unused,
+    awaitActiveSteerDelivery: unused,
+    findAppOwnedTaskThreadId: unused,
     getShellSnapshot: unused,
     getAgentAwarenessSnapshot: (threadId) =>
       Effect.gen(function* () {
@@ -293,6 +297,7 @@ const setup = Effect.fnUntraced(function* (
       getByWorkspaceRoot: unused,
       workspaceScanDirectory: unused,
       snapshot: Effect.succeed({ projects: [project], updatedAt: project.updatedAt }),
+      topologyRevision: Effect.succeed(0),
       listPage: unused,
       getShell: unused,
       listShells: unused,

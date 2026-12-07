@@ -22,7 +22,7 @@ export function VoiceComposerButton({
   const active = voice.view.state === "starting" || voice.view.state === "connected";
   return (
     <Pressable
-      accessibilityLabel={active ? voiceCallStatus(voice.view, messages) : gt("Start voice call")}
+      accessibilityLabel={active ? voiceCallStatus(voice.view, messages) : gt`Start voice call`}
       accessibilityRole="button"
       hitSlop={8}
       onPress={() =>

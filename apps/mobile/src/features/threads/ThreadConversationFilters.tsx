@@ -32,7 +32,8 @@ import {
   type ThreadListV2Layout,
 } from "./threadListV2";
 
-const HERMES_UNREAD_DOT_LABEL = msg("{countLabel}, unread");
+const HERMES_UNREAD_DOT_LABEL = ({ countLabel }: { readonly countLabel: string }) =>
+  msg`${{ countLabel }}, unread`;
 
 const selectionAtom = Atom.make({
   lens: "all" as ConversationLens,
@@ -132,7 +133,7 @@ export function ThreadConversationFilters(props: {
   const lenses = [
     {
       id: "all" as const,
-      label: gt("All", { $context: "conversation activity filter" }),
+      label: gt({ context: "conversation activity filter" })`All`,
       count: counts.all,
       icon: "bubble.left.and.bubble.right" as const,
       activeButtonClassName: "border-primary-text/40 bg-primary-text/4 shadow-xs",
@@ -145,7 +146,7 @@ export function ThreadConversationFilters(props: {
     },
     {
       id: "needs-you" as const,
-      label: gt("Needs input"),
+      label: gt`Needs input`,
       count: counts["needs-you"],
       icon: "bell.badge" as const,
       activeButtonClassName: "border-warning-foreground/40 bg-warning shadow-xs",
@@ -158,7 +159,7 @@ export function ThreadConversationFilters(props: {
     },
     {
       id: "completed" as const,
-      label: gt("Completed"),
+      label: gt`Completed`,
       count: counts.completed,
       icon: "checkmark.circle" as const,
       activeButtonClassName:
@@ -172,7 +173,7 @@ export function ThreadConversationFilters(props: {
     },
     {
       id: "running" as const,
-      label: gt("Running"),
+      label: gt`Running`,
       count: counts.running,
       icon: "circle.dashed" as const,
       activeButtonClassName: "border-adaptive-sky-600-400/45 bg-adaptive-sky-500-a12-a16 shadow-xs",
@@ -278,7 +279,7 @@ export function ThreadConversationFilters(props: {
       </View>
       {counts.unknown > 0 ? (
         <Text className="mt-1 text-xs text-foreground-muted" style={{ fontSize: 11 }}>
-          {gt("Not checked ({count})", { count: counts.unknown })}
+          {gt`Not checked (${{ count: counts.unknown }})`}
         </Text>
       ) : null}
     </View>
@@ -310,7 +311,7 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
   );
   const label =
     environment && props.environments.length > 1
-      ? gt("{name} on {environment}", { name: home.displayName, environment: environment.label })
+      ? gt`${{ name: home.displayName }} on ${{ environment: environment.label }}`
       : home.displayName;
   const isLive = props.liveEnvironmentIds?.has(home.environmentId) === true;
   const canOperate = useEnvironmentScope(home.environmentId, AuthOrchestrationOperateScope);
@@ -318,11 +319,11 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
     resolveHermesHomeModel(configs.get(home.environmentId), home.instanceId, null, isLive) !== null;
   const canStart = home.enabled && canOperate && modelReady;
   const statusLabel = !home.enabled
-    ? gt("Disabled")
+    ? gt`Disabled`
     : !isLive
-      ? gt("Offline")
+      ? gt`Offline`
       : !modelReady
-        ? gt("Unavailable")
+        ? gt`Unavailable`
         : null;
 
   async function startConversation() {
@@ -337,12 +338,12 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
     await (async () => {
       await waitForComposerDraftsLoaded();
       if (!resolveHermesHomeModel(readConfig(), instanceId, null, isLiveAndAllowed())) {
-        Dialog.alert(gt("Provider unavailable"));
+        Dialog.alert(gt`Provider unavailable`);
         return;
       }
       const result = await openScratch({ environmentId, input: {} });
       if (result._tag === "Failure") {
-        if (!isAtomCommandInterrupted(result)) Dialog.alert(gt("Could not open draft"));
+        if (!isAtomCommandInterrupted(result)) Dialog.alert(gt`Could not open draft`);
         return;
       }
       const project = result.value;
@@ -353,7 +354,7 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
         isLiveAndAllowed(),
       );
       if (project.environmentId !== environmentId || !selection) {
-        Dialog.alert(gt("Provider unavailable"));
+        Dialog.alert(gt`Provider unavailable`);
         return;
       }
       const draftId = createNewTaskDraft({ environmentId, projectId: project.id }, selection);
@@ -363,7 +364,7 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
       });
     })()
       .catch(() => {
-        Dialog.alert(gt("Could not open draft"));
+        Dialog.alert(gt`Could not open draft`);
       })
       .finally(() => {
         starting.current = false;
@@ -372,17 +373,9 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
   }
 
   const attentionBadgeLabel =
-    item.attentionCount > 0
-      ? gt("{count, plural, one {# needs input} other {# needs input}}", {
-          count: item.attentionCount,
-        })
-      : null;
+    item.attentionCount > 0 ? gt`${{ count: item.attentionCount }} needs input` : null;
   const unknownBadgeLabel =
-    item.unknownCount > 0
-      ? gt("{count, plural, one {# unchecked} other {# unchecked}}", {
-          count: item.unknownCount,
-        })
-      : null;
+    item.unknownCount > 0 ? gt`${{ count: item.unknownCount }} unchecked` : null;
   const countLabel = [
     label,
     statusLabel,
@@ -395,9 +388,11 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
   const visibleDot =
     item.dot && !(item.dot === "attention" && attentionBadgeLabel) ? item.dot : null;
   const disclosureAccessibilityLabel = visibleDot
-    ? m(visibleDot === "unread" ? HERMES_UNREAD_DOT_LABEL : SHELF_DOT_LABEL[visibleDot], {
-        countLabel,
-      })
+    ? m(
+        (visibleDot === "unread" ? HERMES_UNREAD_DOT_LABEL : SHELF_DOT_LABEL[visibleDot])({
+          countLabel,
+        }),
+      )
     : countLabel;
   return (
     <View className={cn("mb-1.5 mt-3 flex-row items-center gap-2", sidebarPane ? "px-3" : "px-5")}>
@@ -466,9 +461,7 @@ export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHome
         </Text>
       </Pressable>
       <Pressable
-        accessibilityLabel={gt("New conversation in {name}", {
-          name: home.displayName,
-        })}
+        accessibilityLabel={gt`New conversation in ${{ name: home.displayName }}`}
         accessibilityRole="button"
         className="size-7 items-center justify-center rounded-md disabled:opacity-40"
         disabled={!canStart || isStarting}

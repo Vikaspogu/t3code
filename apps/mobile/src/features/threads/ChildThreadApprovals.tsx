@@ -65,7 +65,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
         </T>
       </AppText>
       {unavailable ? (
-        <AppText className="text-warning-foreground">{gt("Provider unavailable")}</AppText>
+        <AppText className="text-warning-foreground">{gt`Provider unavailable`}</AppText>
       ) : null}
       <PendingApprovalCard
         canOperateThread={canRespond && !unavailable}
@@ -91,9 +91,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
             const failure = squashAtomCommandFailure(result);
             setError(
-              failure instanceof Error
-                ? failure.message
-                : gt("Failed to submit approval decision."),
+              failure instanceof Error ? failure.message : gt`Failed to submit approval decision.`,
             );
           }
           setResponding(false);

@@ -69,8 +69,8 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
               size="icon"
               aria-label={
                 badge.count === 0
-                  ? gt("Open items")
-                  : gt("Open items, {count} need you", { count: badge.count })
+                  ? gt`Open items`
+                  : gt`Open items, ${{ count: badge.count }} need you`
               }
             />
           }
@@ -123,9 +123,9 @@ function OpenItemsBoard({
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const groups = groupOpenItemsBoard(items, now);
   const sections = [
-    { key: "needs-you", title: gt("Needs you"), items: groups.needsYou },
-    { key: "waiting", title: gt("Waiting on others"), items: groups.waiting },
-    { key: "later", title: gt("Later"), items: groups.later },
+    { key: "needs-you", title: gt`Needs you`, items: groups.needsYou },
+    { key: "waiting", title: gt`Waiting on others`, items: groups.waiting },
+    { key: "later", title: gt`Later`, items: groups.later },
   ];
   const go = (to: "/open-items" | "/settings/scheduled-tasks") => {
     onNavigate();
@@ -134,22 +134,22 @@ function OpenItemsBoard({
   return (
     <div className="grid grid-cols-1 max-h-[min(70vh,560px)] gap-3 overflow-y-auto">
       <header className="flex items-center gap-1">
-        <h2 className="font-medium text-sm">{gt("Open items")}</h2>
+        <h2 className="font-medium text-sm">{gt`Open items`}</h2>
         <Button size="xs" variant="ghost" className="ml-auto" onClick={() => go("/open-items")}>
-          {gt("Open full page")}
+          {gt`Open full page`}
         </Button>
         <Button
           size="icon-xs"
           variant="ghost"
-          aria-label={gt("Open items settings")}
+          aria-label={gt`Open items settings`}
           onClick={() => go("/settings/scheduled-tasks")}
         >
           <SettingsIcon />
         </Button>
       </header>
       {waiting.length > 0 ? (
-        <section aria-label={gt("Agents waiting")} className="grid grid-cols-1 gap-1">
-          <h3 className="font-medium text-muted-foreground text-xs">{gt("Agents waiting")}</h3>
+        <section aria-label={gt`Agents waiting`} className="grid grid-cols-1 gap-1">
+          <h3 className="font-medium text-muted-foreground text-xs">{gt`Agents waiting`}</h3>
           <ul className="grid grid-cols-1 gap-px">
             {waiting.map(({ thread, reason }) => (
               <li
@@ -158,7 +158,7 @@ function OpenItemsBoard({
               >
                 <OpenItemThreadLink environmentId={thread.environmentId} threadId={thread.id} />
                 <Badge variant="warning" size="sm" className="shrink-0">
-                  {reason === "approval" ? gt("Needs approval") : gt("Needs an answer")}
+                  {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
                 </Badge>
               </li>
             ))}
@@ -191,7 +191,7 @@ function OpenItemsBoard({
       {!isPending &&
       waiting.length === 0 &&
       sections.every((section) => section.items.length === 0) ? (
-        <p className="text-muted-foreground text-sm">{gt("Nothing open")}</p>
+        <p className="text-muted-foreground text-sm">{gt`Nothing open`}</p>
       ) : null}
       <OpenItemsSourceHealth environmentId={environmentId} sourceHealth={sourceHealth} />
     </div>
@@ -245,7 +245,7 @@ function OpenItemsSourceHealth({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not refresh Open items"),
+          title: gt`Could not refresh Open items`,
           description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
@@ -272,16 +272,16 @@ function OpenItemsSourceHealth({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not retry {source}", { source: OPEN_ITEM_SOURCE_NAMES[source] }),
+          title: gt`Could not retry ${{ source: OPEN_ITEM_SOURCE_NAMES[source] }}`,
           description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
     }
   };
   return (
-    <section aria-label={gt("Sources")} className="grid grid-cols-1 gap-1 border-t pt-2">
+    <section aria-label={gt`Sources`} className="grid grid-cols-1 gap-1 border-t pt-2">
       <h3 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-        {gt("Sources")}
+        {gt`Sources`}
         <Button
           size="xs"
           variant="ghost"
@@ -290,12 +290,12 @@ function OpenItemsSourceHealth({
           onClick={() => void refresh()}
         >
           <RefreshCwIcon />
-          {gt("Refresh")}
+          {gt`Refresh`}
         </Button>
       </h3>
       {tasks.length === 0 ? (
         <p className="text-muted-foreground text-xs">
-          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
+          {gt`No sources. Turn on Send to Open items in a scheduled task.`}
         </p>
       ) : (
         <ul className="grid grid-cols-1 gap-2">
@@ -307,25 +307,23 @@ function OpenItemsSourceHealth({
                   <span className="truncate font-medium">{task.title}</span>
                   {!task.enabled ? (
                     <Badge size="sm" variant="outline">
-                      {gt("Paused")}
+                      {gt`Paused`}
                     </Badge>
                   ) : task.lastRunStatus === "failed" ? (
                     <Badge size="sm" variant="error">
-                      {gt("Failed")}
+                      {gt`Failed`}
                     </Badge>
                   ) : task.lastRunStatus === "running" ? (
                     <Badge size="sm" variant="info">
-                      {gt("Running")}
+                      {gt`Running`}
                     </Badge>
                   ) : null}
                   <span className="ml-auto shrink-0 text-muted-foreground">
                     {task.lastRunAt === null
-                      ? gt("Never run")
-                      : gt("Last run {time}", {
-                          time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()),
-                        })}
+                      ? gt`Never run`
+                      : gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`}
                     {task.enabled && task.nextRunAt
-                      ? ` · ${gt("next {time}", { time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) })}`
+                      ? ` · ${gt`next ${{ time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) }}`}`
                       : null}
                   </span>
                 </span>
@@ -337,7 +335,7 @@ function OpenItemsSourceHealth({
                 {task.lastRunStatus === "failed" ? (
                   <span className="text-destructive-foreground">
                     {task.lastRunError ??
-                      gt("Check that the source CLIs are installed and signed in.")}
+                      gt`Check that the source CLIs are installed and signed in.`}
                   </span>
                 ) : null}
                 <ul className="grid grid-cols-1 gap-1 pl-2">
@@ -389,43 +387,39 @@ function OpenItemSourceRow({
 
   let statusText: string;
   if (summary.state === "ok") {
-    statusText = gt("last ok {time}", {
-      time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
-    });
+    statusText = gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`;
   } else if (summary.state === "pending") {
-    statusText = gt("Not checked yet");
+    statusText = gt`Not checked yet`;
   } else if (summary.state === "ready") {
-    statusText = gt("Ready to retry");
+    statusText = gt`Ready to retry`;
   } else {
     const durationParts = summary.retryInMs === null ? null : retryDurationParts(summary.retryInMs);
     const retryDuration =
       durationParts === null
         ? null
         : durationParts.kind === "minutes"
-          ? gt("{count}m", { count: durationParts.minutes, $context: "minutes, abbreviated" })
+          ? gt({ context: "minutes, abbreviated" })`${{ count: durationParts.minutes }}m`
           : durationParts.kind === "hours"
-            ? gt("{count}h", { count: durationParts.hours, $context: "hours, abbreviated" })
-            : gt("{hours}h {minutes}m", {
-                hours: durationParts.hours,
-                minutes: durationParts.minutes,
-                $context: "hours and minutes, abbreviated",
-              });
+            ? gt({ context: "hours, abbreviated" })`${{ count: durationParts.hours }}h`
+            : gt({
+                context: "hours and minutes, abbreviated",
+              })`${{ hours: durationParts.hours }}h ${{ minutes: durationParts.minutes }}m`;
     const count = summary.consecutiveFailures;
     if (summary.failureKind === "auth_failed") {
       statusText =
         retryDuration !== null
-          ? gt("auth failed ×{count} · retry in {duration}", { count, duration: retryDuration })
-          : gt("auth failed ×{count}", { count });
+          ? gt`auth failed ×${{ count }} · retry in ${{ duration: retryDuration }}`
+          : gt`auth failed ×${{ count }}`;
     } else if (summary.failureKind === "rate_limited") {
       statusText =
         retryDuration !== null
-          ? gt("rate limited ×{count} · retry in {duration}", { count, duration: retryDuration })
-          : gt("rate limited ×{count}", { count });
+          ? gt`rate limited ×${{ count }} · retry in ${{ duration: retryDuration }}`
+          : gt`rate limited ×${{ count }}`;
     } else {
       statusText =
         retryDuration !== null
-          ? gt("failed ×{count} · retry in {duration}", { count, duration: retryDuration })
-          : gt("failed ×{count}", { count });
+          ? gt`failed ×${{ count }} · retry in ${{ duration: retryDuration }}`
+          : gt`failed ×${{ count }}`;
     }
   }
 
@@ -463,25 +457,23 @@ function OpenItemSourceRow({
                 <Button
                   size="micro"
                   variant="outline"
-                  aria-label={gt("Retry {source}", { source: sourceName })}
+                  aria-label={gt`Retry ${{ source: sourceName }}`}
                   disabled={!canRetry || isRetrying || taskRunning}
                   onClick={onRetry}
                 >
-                  {gt("Retry")}
+                  {gt`Retry`}
                 </Button>
               }
             />
             <TooltipPopup>
-              {gt("Clear backoff so {source} runs on the next check", { source: sourceName })}
+              {gt`Clear backoff so ${{ source: sourceName }} runs on the next check`}
             </TooltipPopup>
           </Tooltip>
         ) : null}
       </div>
       {summary.state === "error" && summary.lastSuccessAt !== null ? (
         <p className="pl-4.5 text-muted-foreground">
-          {gt("last ok {time}", {
-            time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()),
-          })}
+          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
         </p>
       ) : null}
       {summary.state === "error" && summary.errorDetail !== null ? (

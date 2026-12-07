@@ -3,7 +3,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { useEnvironmentScope } from "../../state/session";
 import { ChevronDownIcon, SquarePenIcon } from "lucide-react";
 import { SidebarHermesIcon } from "./SidebarHermesIcon";
-import { useGT } from "gt-react";
+import { useGT, plural, part } from "gt-react";
 import { memo } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -23,13 +23,13 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
   const canOperate = useEnvironmentScope(props.home.environmentId, AuthOrchestrationOperateScope);
   const status =
     props.availability === "disabled"
-      ? gt("Provider disabled")
+      ? gt`Provider disabled`
       : props.availability === "offline"
-        ? gt("Disconnected")
+        ? gt`Disconnected`
         : props.availability === "checking"
-          ? gt("Not checked")
+          ? gt`Not checked`
           : props.availability === "unavailable"
-            ? gt("Provider unavailable")
+            ? gt`Provider unavailable`
             : null;
   return (
     <li className="relative mt-2 list-none" data-testid="sidebar-hermes-home">
@@ -38,7 +38,7 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
           type="button"
           data-sidebar-row={props.rowId}
           aria-expanded={!props.collapsed}
-          aria-label={gt("{provider} conversations", { provider: props.home.displayName })}
+          aria-label={gt`${{ provider: props.home.displayName }} conversations`}
           onClick={props.onToggle}
           className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
@@ -48,13 +48,13 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
               {props.home.displayName}
             </span>
             <span className="block text-xs text-sidebar-muted-foreground">
-              {gt("Hermes")}
+              {gt`Hermes`}
               {status ? ` · ${status}` : null}
             </span>
           </span>
           <span className="text-xs tabular-nums text-sidebar-muted-foreground">
             {props.loadedCount}
-            <span className="sr-only"> {gt("Loaded active conversations and drafts")}</span>
+            <span className="sr-only"> {gt`Loaded active conversations and drafts`}</span>
           </span>
           <ChevronDownIcon
             aria-hidden
@@ -68,7 +68,7 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
           size="icon"
           variant="ghost-muted"
           data-sidebar-action-for={props.rowId}
-          aria-label={gt("New conversation with {provider}", { provider: props.home.displayName })}
+          aria-label={gt`New conversation with ${{ provider: props.home.displayName }}`}
           disabled={props.availability !== "ready" || !canOperate}
           onClick={props.onNewConversation}
         >
@@ -83,16 +83,12 @@ export const SidebarHermesHome = memo(function SidebarHermesHome(props: {
           {props.attentionCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/30 bg-warning/4 px-1.5 py-0.5 font-medium text-warning-foreground dark:bg-warning/12">
               <span aria-hidden className="size-1.5 rounded-full bg-warning-foreground" />
-              {gt("{count, plural, one {{count} needs you} other {{count} need you}}", {
-                count: props.attentionCount,
-              })}
+              {gt`${plural({ count: props.attentionCount }, { one: part`${{ count: props.attentionCount }} needs you`, other: part`${{ count: props.attentionCount }} need you` })}`}
             </span>
           ) : null}
           {props.unknownCount > 0 ? (
             <span className="text-sidebar-muted-foreground">
-              {gt("{count, plural, one {# not checked} other {# not checked}}", {
-                count: props.unknownCount,
-              })}
+              {gt`${{ count: props.unknownCount }} not checked`}
             </span>
           ) : null}
         </div>

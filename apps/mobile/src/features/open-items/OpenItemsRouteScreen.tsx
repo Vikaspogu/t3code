@@ -140,7 +140,7 @@ function OpenItemRow({
         ) : null}
         {needsReview ? (
           <Text textRole="caption" className="text-warning-foreground">
-            {gt("Needs review")}
+            {gt`Needs review`}
           </Text>
         ) : null}
         <Text textRole="caption" className="text-foreground-muted">
@@ -183,9 +183,7 @@ function OpenItemRow({
           <>
             <Button
               size="compact"
-              label={
-                done ? gt("Reopen") : gt("Done", { $context: "button, mark an open item as done" })
-              }
+              label={done ? gt`Reopen` : gt({ context: "button, mark an open item as done" })`Done`}
               disabled={busy}
               onPress={() => onUpdate({ status: done ? "open" : "done" })}
             />
@@ -193,18 +191,18 @@ function OpenItemRow({
               <Button
                 size="compact"
                 tone="text"
-                label={gt("Wake", { $context: "button, end an open item's snooze" })}
+                label={gt({ context: "button, end an open item's snooze" })`Wake`}
                 disabled={busy}
                 onPress={() => onUpdate({ snoozedUntil: null })}
               />
             ) : (
-              <Button size="compact" label={gt("Snooze")} disabled={busy} onPress={snooze} />
+              <Button size="compact" label={gt`Snooze`} disabled={busy} onPress={snooze} />
             )}
             {needsReview && !done ? (
               <Button
                 size="compact"
                 tone="text"
-                label={gt("Move to Needs you")}
+                label={gt`Move to Needs you`}
                 disabled={busy}
                 onPress={() => onUpdate({ direction: "needs_me" })}
               />
@@ -215,7 +213,7 @@ function OpenItemRow({
           <Button
             size="compact"
             tone="text"
-            label={gt("Dismiss", { $context: "button, remove an open item from the list" })}
+            label={gt({ context: "button, remove an open item from the list" })`Dismiss`}
             disabled={busy}
             onPress={onDismiss}
           />
@@ -224,10 +222,10 @@ function OpenItemRow({
           <Button
             size="compact"
             tone="text"
-            label={gt("Open in {source}", { source: SOURCE_LABEL[source] })}
+            label={gt`Open in ${{ source: SOURCE_LABEL[source] }}`}
             onPress={() =>
               void Linking.openURL(sourceUrl).catch(() =>
-                Dialog.alert(gt("Could not open link"), sourceUrl),
+                Dialog.alert(gt`Could not open link`, sourceUrl),
               )
             }
           />
@@ -248,15 +246,15 @@ function SourceHealthRow({
   const { task } = source;
   const threadId = task.threadId === null ? null : ThreadId.make(task.threadId);
   const status = !task.enabled
-    ? gt("Off")
+    ? gt`Off`
     : task.blockedByPolicy !== undefined
-      ? gt("Blocked: {reason}", { reason: task.blockedByPolicy })
+      ? gt`Blocked: ${{ reason: task.blockedByPolicy }}`
       : task.lastRunStatus === "running"
-        ? gt("Syncing…")
+        ? gt`Syncing…`
         : task.lastRunStatus === "failed"
-          ? gt("Last run failed")
+          ? gt`Last run failed`
           : task.lastRunStatus === "never"
-            ? gt("Not run yet")
+            ? gt`Not run yet`
             : null;
   const unhealthy = task.enabled && (task.lastRunStatus === "failed" || task.blockedByPolicy);
   return (
@@ -268,7 +266,7 @@ function SourceHealthRow({
         textRole="footnote"
         className={unhealthy ? "text-danger-foreground" : "text-foreground-muted"}
       >
-        {status ?? gt("Last run")}
+        {status ?? gt`Last run`}
         {status === null && task.lastRunAt !== null ? (
           <>
             {" "}
@@ -278,7 +276,7 @@ function SourceHealthRow({
         {task.enabled && task.nextRunAt !== null ? (
           <>
             {" · "}
-            {gt("Next run")} <RelativeTime timestamp={task.nextRunAt} />
+            {gt`Next run`} <RelativeTime timestamp={task.nextRunAt} />
           </>
         ) : null}
       </Text>
@@ -289,7 +287,7 @@ function SourceHealthRow({
       ) : null}
       {unhealthy ? (
         <Text textRole="footnote" className="text-foreground-muted">
-          {gt("Check that the source CLIs are installed and signed in.")}
+          {gt`Check that the source CLIs are installed and signed in.`}
         </Text>
       ) : null}
       {threadId !== null ? (
@@ -297,7 +295,7 @@ function SourceHealthRow({
           <Button
             size="compact"
             tone="text"
-            label={gt("Open thread")}
+            label={gt`Open thread`}
             onPress={() => onOpenThread({ environmentId: source.environmentId, threadId })}
           />
         </View>
@@ -325,14 +323,14 @@ function SourcesSection() {
       ),
     );
     setRefreshing(false);
-    for (const result of results) reportFailure(gt("Could not refresh open items"), result);
+    for (const result of results) reportFailure(gt`Could not refresh open items`, result);
   };
 
   return (
-    <ListSection title={gt("Sources")}>
+    <ListSection title={gt`Sources`}>
       {sources.length === 0 ? (
         <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
-          {gt("No sources. Turn on Send to Open items in a scheduled task.")}
+          {gt`No sources. Turn on Send to Open items in a scheduled task.`}
         </Text>
       ) : (
         sources.map((source, index) => (
@@ -347,14 +345,14 @@ function SourcesSection() {
       <View className="flex-row flex-wrap gap-2 border-t border-border px-4 py-3">
         <Button
           size="compact"
-          label={gt("Refresh")}
+          label={gt`Refresh`}
           disabled={refreshing || enabledSources.length === 0}
           onPress={() => void refresh()}
         />
         <Button
           size="compact"
           tone="text"
-          label={gt("Settings")}
+          label={gt`Settings`}
           onPress={() => openSettings(navigation, "SettingsScheduledTasks")}
         />
       </View>
@@ -383,12 +381,12 @@ function ThisWeekSection({
   );
   if (history.length === 0) return null;
   const kindLabel = {
-    closed: gt("Closed", { $context: "open item history entry" }),
-    reopened: gt("Reopened", { $context: "open item history entry" }),
-    dismissed: gt("Dismissed", { $context: "open item history entry" }),
+    closed: gt({ context: "open item history entry" })`Closed`,
+    reopened: gt({ context: "open item history entry" })`Reopened`,
+    dismissed: gt({ context: "open item history entry" })`Dismissed`,
   };
   return (
-    <ListSection title={gt("This week")}>
+    <ListSection title={gt`This week`}>
       {history.map((transition, index) => (
         <View
           key={transition.id}
@@ -431,7 +429,7 @@ function HistoryReopenButton({
   if (!canUpdate) return null;
   return (
     <View className="flex-row pt-1">
-      <Button size="compact" label={gt("Reopen")} onPress={onPress} />
+      <Button size="compact" label={gt`Reopen`} onPress={onPress} />
     </View>
   );
 }
@@ -460,11 +458,11 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
   const waiting =
     variant === "sheet" || filter === "all" || filter === "t3" ? agentsWaiting(threads, now) : [];
   const sections = [
-    { key: "needs-me", title: gt("Needs you"), items: groups.needsMe },
-    { key: "waiting", title: gt("Waiting on others"), items: groups.waitingOnOther },
-    { key: "later", title: gt("Later", { $context: "snoozed open items" }), items: groups.later },
+    { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
+    { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
+    { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
     ...(variant === "page"
-      ? [{ key: "done-today", title: gt("Done today"), items: groups.doneToday }]
+      ? [{ key: "done-today", title: gt`Done today`, items: groups.doneToday }]
       : []),
   ];
   const formatCount = (count: number) => count.toLocaleString(locale);
@@ -482,15 +480,15 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
     const result = await action();
     pendingKeys.current.delete(key);
     setBusyKeys(new Set(pendingKeys.current));
-    reportFailure(gt("Could not update open item"), result);
+    reportFailure(gt`Could not update open item`, result);
   };
 
   if (!enabled) {
     return (
       <EmptyState
         variant="plain"
-        title={gt("Open items unavailable")}
-        detail={gt("Connect to an environment with Open items enabled.")}
+        title={gt`Open items unavailable`}
+        detail={gt`Connect to an environment with Open items enabled.`}
       />
     );
   }
@@ -504,7 +502,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
               <Chip
                 key={value}
                 size="small"
-                label={value === "all" ? gt("All") : SOURCE_LABEL[value]}
+                label={value === "all" ? gt`All` : SOURCE_LABEL[value]}
                 selected={filter === value}
                 onPress={() => setFilter(value)}
               />
@@ -514,7 +512,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
       ) : null}
       {waiting.length > 0 ? (
         <ListSection
-          title={gt("Agents waiting")}
+          title={gt`Agents waiting`}
           trailing={
             <Text className="px-4 text-foreground-muted">{formatCount(waiting.length)}</Text>
           }
@@ -523,7 +521,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
             <ListRow
               key={scopedThreadKey(thread.environmentId, thread.id)}
               label={thread.title}
-              description={reason === "approval" ? gt("Needs approval") : gt("Needs an answer")}
+              description={reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
               onPress={() =>
                 openThread({ environmentId: thread.environmentId, threadId: thread.id })
               }
@@ -569,16 +567,12 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
                     }
                     overdue={overdue}
                     dueLabel={
-                      date === null
-                        ? null
-                        : overdue
-                          ? gt("Overdue {date}", { date })
-                          : gt("Due {date}", { date })
+                      date === null ? null : overdue ? gt`Overdue ${{ date }}` : gt`Due ${{ date }}`
                     }
                     snoozedUntilLabel={
                       snoozedUntil === null
                         ? null
-                        : gt("Until {time}", { time: formatTime(snoozedUntil, now.getTime()) })
+                        : gt`Until ${{ time: formatTime(snoozedUntil, now.getTime()) }}`
                     }
                     onOpenThread={
                       threadId === null ? null : () => openThread({ environmentId, threadId })
@@ -596,20 +590,20 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
         </Text>
       ) : null}
       {isPending ? (
-        <Text className="px-4 text-foreground-muted">{gt("Loading open items…")}</Text>
+        <Text className="px-4 text-foreground-muted">{gt`Loading open items…`}</Text>
       ) : failure === null &&
         waiting.length === 0 &&
         sections.every((section) => section.items.length === 0) ? (
         <EmptyState
           variant="plain"
-          title={gt("Nothing open")}
-          detail={gt("Items that need follow-up appear here.")}
+          title={gt`Nothing open`}
+          detail={gt`Items that need follow-up appear here.`}
         />
       ) : null}
       {variant === "sheet" ? (
         <Button
           tone="secondary"
-          label={gt("See all open items")}
+          label={gt`See all open items`}
           onPress={() => navigation.dispatch(StackActions.replace("OpenItems"))}
         />
       ) : (
@@ -637,7 +631,7 @@ export function OpenItemsRouteScreen() {
   const insets = useSafeAreaInsets();
   return (
     <View className="flex-1 bg-screen">
-      <AppBar title={gt("Open items")} onBack={() => navigation.goBack()} />
+      <AppBar title={gt`Open items`} onBack={() => navigation.goBack()} />
       <ScreenContent surface="screen">
         <ScreenScrollView
           contentInsetAdjustmentBehavior="automatic"
@@ -657,7 +651,7 @@ export function OpenItemsSheet() {
   const insets = useSafeAreaInsets();
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
-      <SheetHeader title={gt("Open items")} onClose={() => navigation.goBack()} />
+      <SheetHeader title={gt`Open items`} onClose={() => navigation.goBack()} />
       <ScreenContent>
         <ScrollView
           nestedScrollEnabled

@@ -29,7 +29,7 @@ export function WorkspaceOpenItemsRow() {
   return (
     <View className="overflow-hidden rounded-xl">
       <ListRow
-        label={gt("Open items")}
+        label={gt`Open items`}
         detail={count.toLocaleString(locale)}
         onPress={() => navigation.dispatch(StackActions.push("OpenItemsSheet"))}
       />

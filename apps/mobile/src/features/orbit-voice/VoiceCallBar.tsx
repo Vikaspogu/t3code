@@ -36,7 +36,7 @@ export function VoiceCallBar({
     <Pressable
       onPress={onOpenSheet}
       accessibilityRole="button"
-      accessibilityLabel={gt("Open voice call")}
+      accessibilityLabel={gt`Open voice call`}
       className="mx-3 mb-2 flex-row items-center gap-2 rounded-2xl bg-subtle-strong px-3 py-2"
     >
       <View
@@ -69,14 +69,14 @@ export function VoiceCallBar({
       <View className="flex-1" />
       <ComposerToolbarButton
         icon={view.muted ? "mic.slash.fill" : "mic.fill"}
-        accessibilityLabel={view.muted ? gt("Unmute microphone") : gt("Mute microphone")}
+        accessibilityLabel={view.muted ? gt`Unmute microphone` : gt`Mute microphone`}
         active={view.muted}
         showChevron={false}
         onPress={controller.toggleMute}
       />
       <ComposerToolbarButton
         icon="phone.down.fill"
-        accessibilityLabel={gt("End call")}
+        accessibilityLabel={gt`End call`}
         variant="danger"
         showChevron={false}
         onPress={() => void controller.end()}

@@ -170,14 +170,14 @@ export function useOpenItemActions(environmentId: EnvironmentId | null) {
     add: (input: OpenItemAddInput) =>
       environmentId === null
         ? Promise.resolve(false)
-        : settle(addCommand({ environmentId, input }), gt("Could not add open item")),
+        : settle(addCommand({ environmentId, input }), gt`Could not add open item`),
     update: (input: OpenItemUpdateInput) =>
       environmentId === null
         ? Promise.resolve(false)
-        : settle(updateCommand({ environmentId, input }), gt("Could not update open item")),
+        : settle(updateCommand({ environmentId, input }), gt`Could not update open item`),
     remove: (id: OpenItemId) =>
       environmentId === null
         ? Promise.resolve(false)
-        : settle(deleteCommand({ environmentId, input: { id } }), gt("Could not delete open item")),
+        : settle(deleteCommand({ environmentId, input: { id } }), gt`Could not delete open item`),
   };
 }

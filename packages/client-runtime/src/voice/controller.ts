@@ -1,5 +1,5 @@
 import { msg, mFallback } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 // @effect-diagnostics globalTimers:off globalDate:off - WebRTC call controller, runs outside an Effect runtime.
 import type {
   OrbitVoiceSnapshot,
@@ -139,7 +139,7 @@ export interface VoiceCallView {
   connectedAt: string | null;
 }
 
-export function voiceCallStatus(view: VoiceCallView, resolve: MFunctionType = mFallback) {
+export function voiceCallStatus(view: VoiceCallView, resolve: M = mFallback) {
   switch (view.state) {
     case "starting":
       return view.microphone
@@ -176,7 +176,7 @@ export function selectVoiceTask(tasks: readonly OrbitVoiceTask[]): OrbitVoiceTas
 
 export function voiceTaskStatusLabel(
   state: OrbitVoiceTask["state"],
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): string {
   switch (state) {
     case "queued":

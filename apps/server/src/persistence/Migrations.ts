@@ -136,6 +136,19 @@ import Migration0122 from "./Migrations/122_SlackOpenItems.ts";
 import Migration0123 from "./Migrations/123_OpenItemSourcesAndHistory.ts";
 import Migration0124 from "./Migrations/124_OpenItemsEnabled.ts";
 import Migration0125 from "./Migrations/125_OpenItemSourceHealth.ts";
+import Migration0126 from "./Migrations/121_AgentFeedbackErrorCode.ts";
+import Migration0127 from "./Migrations/122_WorkflowOpenedRunReceipts.ts";
+import Migration0128 from "./Migrations/123_WorkflowRunTagIndex.ts";
+import Migration0129 from "./Migrations/124_PullRequestThreadIndex.ts";
+import Migration0130 from "./Migrations/125_WorkflowRunReferenceLookup.ts";
+import Migration0131 from "./Migrations/126_ScheduledTaskPendingOutcome.ts";
+import Migration0132 from "./Migrations/127_ScheduledRunPromptIndex.ts";
+import Migration0133 from "./Migrations/128_RunRestartContinuationIndex.ts";
+import Migration0134 from "./Migrations/129_PendingSettleScripts.ts";
+import Migration0135 from "./Migrations/130_CleanMessageSearchIndex.ts";
+import Migration0136 from "./Migrations/131_WorkflowRunResultPreviews.ts";
+import Migration0137 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
+import Migration0138 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -264,6 +277,19 @@ const migrationEntries = [
   [123, "OpenItemSourcesAndHistory", Migration0123],
   [124, "OpenItemsEnabled", Migration0124],
   [125, "OpenItemSourceHealth", Migration0125],
+  [126, "AgentFeedbackErrorCode", Migration0126],
+  [127, "WorkflowOpenedRunReceipts", Migration0127],
+  [128, "WorkflowRunTagIndex", Migration0128],
+  [129, "PullRequestThreadIndex", Migration0129],
+  [130, "WorkflowRunReferenceLookup", Migration0130],
+  [131, "ScheduledTaskPendingOutcome", Migration0131],
+  [132, "ScheduledRunPromptIndex", Migration0132],
+  [133, "RunRestartContinuationIndex", Migration0133],
+  [134, "PendingSettleScripts", Migration0134],
+  [135, "CleanMessageSearchIndex", Migration0135],
+  [136, "WorkflowRunResultPreviews", Migration0136],
+  [137, "DropCommandReceiptSequenceIndex", Migration0137],
+  [138, "StripStoredToolOutputImageBytes", Migration0138],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

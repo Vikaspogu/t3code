@@ -440,7 +440,7 @@ export function createNewThreadHandler(router: AnyRouter) {
               replaceOptions: true,
             });
           }
-        } else if (!storedDraftHasExplicitModelPick) {
+        } else if (!isDraftAlreadyOpen || !storedDraftHasExplicitModelPick) {
           applyStickyState(emptyStoredDraftThread.draftId);
           const modelSelectionOverride = resolveModelSelectionOverride(
             emptyStoredDraftThread.draftId,

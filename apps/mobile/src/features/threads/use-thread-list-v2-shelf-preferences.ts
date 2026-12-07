@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
+import { useMemo } from "react";
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -19,6 +20,14 @@ export function useThreadListV2ShelfPreferences() {
     !loaded || preferencesResult.value.threadListPinnedShelfExpanded !== false;
   const idleShelfExpanded =
     !loaded || preferencesResult.value.threadListIdleShelfExpanded !== false;
+  const boringSidebarEnabled = loaded && preferencesResult.value.boringSidebarEnabled === true;
+  const collapsedFolders = loaded
+    ? preferencesResult.value.threadListCollapsedProjectFolders
+    : null;
+  const collapsedProjectFolderKeys = useMemo(
+    () => new Set(collapsedFolders ?? []),
+    [collapsedFolders],
+  );
 
   // Transforms read optimistic state so same-frame presses toggle twice.
   const toggleSnoozedShelf = () => {
@@ -47,7 +56,7 @@ export function useThreadListV2ShelfPreferences() {
   };
   const togglePinnedShelf = () => {
     if (!loaded) return;
-    savePreferences({
+    void savePreferences({
       transform: (current) => ({
         threadListPinnedShelfExpanded: current.threadListPinnedShelfExpanded === false,
       }),
@@ -55,10 +64,20 @@ export function useThreadListV2ShelfPreferences() {
   };
   const toggleIdleShelf = () => {
     if (!loaded) return;
-    savePreferences({
+    void savePreferences({
       transform: (current) => ({
         threadListIdleShelfExpanded: current.threadListIdleShelfExpanded === false,
       }),
+    });
+  };
+  const toggleProjectFolder = (folderKey: string) => {
+    if (!loaded) return;
+    void savePreferences({
+      transform: (current) => {
+        const next = new Set(current.threadListCollapsedProjectFolders ?? []);
+        if (!next.delete(folderKey)) next.add(folderKey);
+        return { threadListCollapsedProjectFolders: [...next] };
+      },
     });
   };
 
@@ -72,10 +91,13 @@ export function useThreadListV2ShelfPreferences() {
     workingShelfExpanded,
     pinnedShelfExpanded,
     idleShelfExpanded,
+    boringSidebarEnabled,
+    collapsedProjectFolderKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     togglePinnedShelf,
     toggleIdleShelf,
+    toggleProjectFolder,
   } as const;
 }

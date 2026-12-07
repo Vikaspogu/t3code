@@ -390,6 +390,11 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
     resolvedSnoozePresets: undefined,
     rowLayout: DEFAULT_SIDEBAR_ROW_LAYOUT,
     project: null,
+    projectIconFallbacks: undefined,
+    canOperateThread: true,
+    triageOnly: false,
+    canShareWithGuest: false,
+    canMoveThreads: false,
     providers: undefined,
     providerInstance: null,
     environmentLabel: null,
@@ -761,6 +766,11 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     snoozePresetMinute: "2026-06-02T00:00:00.000Z",
     resolvedSnoozePresets: undefined,
     rowLayout: mobileLayout,
+    projectIconFallbacks: undefined,
+    canOperateThread: true,
+    triageOnly: false,
+    canShareWithGuest: false,
+    canMoveThreads: false,
     project: {
       id: ProjectId.make("scratch-local"),
       environmentId: thread.environmentId,
@@ -948,6 +958,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       <ThreadListV2PendingRow
         pendingTask={pendingTask}
         project={baseProps.project!}
+        projectIconFallbacks={undefined}
         environmentLabel={null}
         hermesHome
         showPendingDivider={false}
@@ -964,6 +975,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       <ThreadListV2PendingRow
         pendingTask={pendingTask}
         project={baseProps.project!}
+        projectIconFallbacks={undefined}
         environmentLabel={null}
         hermesHome={false}
         showPendingDivider={false}

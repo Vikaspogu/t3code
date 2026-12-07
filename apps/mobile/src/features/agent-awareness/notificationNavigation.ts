@@ -2,6 +2,8 @@ import * as Notifications from "expo-notifications";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { subscribeAppActive } from "../../lib/appState";
+import { whenRootNavigationReady } from "../../lib/rootNavigation";
+import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   reconcileSelfHostedPushEnvironments,
@@ -28,6 +30,7 @@ export function setAgentNotificationPathname(pathname: string): void {
  */
 export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
   const stopReconciling = supportsSelfHostedPush() ? installSelfHostedPushReconciliation() : null;
+  let disposed = false;
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
@@ -40,12 +43,23 @@ export function installAgentNotificationNavigation(navigate: (href: string) => v
   const subscription = Notifications.addNotificationResponseReceivedListener(handleResponse);
   void consumeLastAgentNotificationResponse({
     getLastResponse: () => Notifications.getLastNotificationResponseAsync(),
-    clearLastResponse: () => Notifications.clearLastNotificationResponseAsync(),
+    clearLastResponse: async () => {
+      await Notifications.clearLastNotificationResponseAsync();
+      if (disposed) return;
+      // Wait for root navigation readiness so Android's ReactContext has an attached currentActivity.
+      whenRootNavigationReady(() => {
+        if (disposed) return;
+        void consumeAndroidLaunchIntent("notification").catch((error: unknown) => {
+          console.warn("[notifications] failed to consume launch notification intent", error);
+        });
+      });
+    },
     handleResponse,
   });
 
   return () => {
     stopReconciling?.();
+    disposed = true;
     subscription.remove();
     Notifications.setNotificationHandler(null);
   };

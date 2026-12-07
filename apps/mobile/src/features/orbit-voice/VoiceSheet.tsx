@@ -40,10 +40,8 @@ export function VoiceSheet({
   const completedSeconds = task ? voiceTaskCompletedSeconds(task) : null;
   const notice = view.message ?? (active ? snapshot?.message : null);
   const status =
-    view.state === "idle" && unavailable
-      ? gt("Voice unavailable")
-      : voiceCallStatus(view, messages);
-  const title = snapshot?.threadTitle || gt("This thread");
+    view.state === "idle" && unavailable ? gt`Voice unavailable` : voiceCallStatus(view, messages);
+  const title = snapshot?.threadTitle || gt`This thread`;
 
   return (
     <View className="flex-1 bg-screen">
@@ -119,7 +117,7 @@ export function VoiceSheet({
               </Text>
               {pendingCount > 1 ? (
                 <Text className="shrink-0 text-xs text-foreground-tertiary">
-                  {gt("+{count} queued", { count: pendingCount - 1 })}
+                  {gt`+${{ count: pendingCount - 1 }} queued`}
                 </Text>
               ) : null}
             </View>
@@ -183,7 +181,7 @@ export function VoiceSheet({
             {captions.map((caption) => (
               <View key={caption.sequence} className="gap-0.5">
                 <Text className="text-xs text-foreground-tertiary">
-                  {caption.role === "user" ? gt("You") : "Codex"}
+                  {caption.role === "user" ? gt`You` : "Codex"}
                 </Text>
                 <Text
                   className={
@@ -205,7 +203,7 @@ export function VoiceSheet({
           <>
             <ComposerToolbarButton
               icon={view.muted ? "mic.slash.fill" : "mic.fill"}
-              label={view.muted ? gt("Unmute") : gt("Mute")}
+              label={view.muted ? gt`Unmute` : gt`Mute`}
               active={view.muted}
               showChevron={false}
               minWidth={120}
@@ -213,7 +211,7 @@ export function VoiceSheet({
             />
             <ComposerToolbarButton
               icon="phone.down.fill"
-              label={gt("End")}
+              label={gt`End`}
               variant="danger"
               showChevron={false}
               minWidth={120}
@@ -225,10 +223,10 @@ export function VoiceSheet({
             icon="mic.fill"
             label={
               view.state === "starting"
-                ? gt("Connecting…")
+                ? gt`Connecting…`
                 : view.state === "ended" || view.state === "error"
-                  ? gt("Start again")
-                  : gt("Start voice call")
+                  ? gt`Start again`
+                  : gt`Start voice call`
             }
             variant="primary"
             showChevron={false}
