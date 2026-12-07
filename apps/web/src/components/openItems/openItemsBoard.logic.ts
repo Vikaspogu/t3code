@@ -73,6 +73,18 @@ export function openItemOrigins(items: ReadonlyArray<OpenItem>): ReadonlyArray<O
   return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
 }
 
+/** Origins present in items or configured in source health, in a stable order. */
+export function openItemsFilterOrigins(
+  items: ReadonlyArray<OpenItem>,
+  sourceHealth: ReadonlyArray<Pick<OpenItemSourceHealth, "source">>,
+): ReadonlyArray<OpenItemOrigin> {
+  const present = new Set<OpenItemOrigin>(items.map(openItemOrigin));
+  for (const entry of sourceHealth) {
+    present.add(entry.source);
+  }
+  return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
+}
+
 /** Transitions from the last 7 local days, today included, newest first. */
 export function openItemsWeekHistory(
   transitions: ReadonlyArray<OpenItemTransition>,

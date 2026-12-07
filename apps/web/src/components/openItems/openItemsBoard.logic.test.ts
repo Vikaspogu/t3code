@@ -13,6 +13,7 @@ import {
   groupOpenItemsBoard,
   nextSourceHealthWake,
   openItemOrigins,
+  openItemsFilterOrigins,
   openItemsBoardBadge,
   openItemsWeekHistory,
   retryDurationParts,
@@ -103,6 +104,15 @@ describe("source filters", () => {
 
   it("offers only the sources that have items", () => {
     expect(openItemOrigins(items)).toEqual(["t3", "slack"]);
+  });
+
+  it("merges item origins with configured source health in canonical order", () => {
+    expect(
+      openItemsFilterOrigins(
+        [item("outlook", { source: { ...slack, kind: "outlook" } })],
+        [{ source: "jira" }, { source: "slack" }],
+      ),
+    ).toEqual(["slack", "jira", "outlook"]);
   });
 });
 
