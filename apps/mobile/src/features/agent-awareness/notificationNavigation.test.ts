@@ -27,7 +27,23 @@ vi.mock("../../lib/rootNavigation", () => ({
 vi.mock("../../native/androidLaunchIntent", () => ({
   consumeAndroidLaunchIntent: vi.fn(),
 }));
-vi.mock("./androidNotifications", () => ({ setAndroidThreadOnScreen: vi.fn() }));
+vi.mock("../../connection/catalog", () => ({
+  environmentCatalog: { catalogValueAtom: {} },
+}));
+vi.mock("../../lib/appState", () => ({
+  subscribeAppActive: vi.fn(() => vi.fn()),
+}));
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: { get: vi.fn(() => []), subscribe: vi.fn(() => vi.fn()) },
+}));
+vi.mock("./androidNotifications", () => ({
+  reconcileSelfHostedPushEnvironments: vi.fn(),
+  setAndroidThreadOnScreen: vi.fn(),
+  supportsSelfHostedPush: vi.fn(() => false),
+}));
+vi.mock("./remoteRegistration", () => ({
+  selectSelfHostedAgentNotifications: vi.fn(),
+}));
 
 function responseWithData(data: Record<string, unknown>, identifier = "notification-1") {
   return {
