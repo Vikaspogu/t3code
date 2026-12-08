@@ -1,169 +1,114 @@
-import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentsWaiting,
-  groupOpenItems,
   openItemDueAtFromLocalDate,
-  openItemDueState,
-  openItemLinkHost,
   openItemsWeek,
 } from "@t3tools/client-runtime/state/open-items";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
   type OpenItemDirection,
-  type OpenItemSourceHealth,
-  type OpenItemsSourceKind,
-  type OpenItemTransition,
-  type ScheduledTask,
-  type ScheduledTaskId,
-  scheduledTaskOpenItemsSources,
   type ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
-import { useNavigate, useRouter } from "@tanstack/react-router";
-import {
-  CheckIcon,
-  ExternalLinkIcon,
-  MoreHorizontalIcon,
-  RefreshCwIcon,
-  RotateCcwIcon,
-  TriangleAlertIcon,
-  XIcon,
-} from "lucide-react";
+import { useRouter } from "@tanstack/react-router";
+import { Schema } from "effect";
+import { PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
-import {
-  type CSSProperties,
-  type Dispatch,
-  type FormEvent,
-  type ReactNode,
-  type SetStateAction,
-  useRef,
-  useState,
-} from "react";
+import { type FormEvent, useRef, useState } from "react";
 
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
 import { isElectron } from "~/env";
-import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { cn } from "~/lib/utils";
 
-import { getFormattingLocale } from "../../i18n/runtime";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { useClientSettings } from "../../hooks/useSettings";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
-import { useEnvironmentIdentities } from "../../state/environments";
 import {
   useOpenItemActions,
   useOpenItems,
   useOpenItemsClock,
   useOpenItemsSourceHealthClock,
 } from "../../state/openItems";
-import { scheduledTasksListAtom } from "../../state/scheduledTasks";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../threadRoutes";
-import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
+import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
-  describeOpenItemSourceHealth,
+  buildDoneItemsProjection,
   filterOpenItemsBySource,
+  groupNeedsYouByPriority,
   groupOpenItemsBoard,
+  OPEN_ITEM_PRIORITY_ORDER,
+  OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
   OPEN_ITEM_SOURCE_NAMES,
+  type OpenItemPriority,
+  type OpenItemPriorityOverrides,
+  openItemSelectionKey,
   openItemsFilterOrigins,
+  classifyOpenItemPriority,
   type OpenItemsSourceFilter,
-  openItemsWeekHistory,
-  retryDurationParts,
+  pickNextSelectionKey,
+  resolveOpenItemPriority,
+  setOpenItemPriorityOverride,
+  summarizeFailingSources,
 } from "./openItemsBoard.logic";
+import {
+  formatRetryDuration,
+  type OpenItemActions,
+  OpenItemRow,
+  OpenItemsSectionHeader,
+  OpenItemsSourceHealth,
+  OpenItemThreadLink,
+  type OpenItemTitleEdit,
+} from "./OpenItemsShared";
+import {
+  type OpenItemSnoozeMenuTarget,
+  type OpenItemsTab,
+  OpenItemsWorkbench,
+} from "./OpenItemsWorkbench";
 
-const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
-type OpenItemActions = ReturnType<typeof useOpenItemActions>;
-
-const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind, string> = {
-  outlook: "#3b82f6",
-  slack: "#a855f7",
-  jira: "#14b8a6",
+export {
+  OpenItemRow,
+  OpenItemsSectionHeader,
+  OpenItemsSourceHealth,
+  OpenItemThreadLink,
+  type OpenItemTitleEdit,
 };
 
-type OpenItemsSectionTone = "urgent" | "neutral" | "muted";
+const OpenItemPriorityOverridesSchema = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    priority: Schema.Literals(["now", "today", "low"]),
+    updatedAt: Schema.Number,
+  }),
+);
 
-export function OpenItemsSectionHeader({
-  title,
-  count,
-  tone = "neutral",
-  heading = "h2",
-  trailing,
-}: {
-  readonly title: string;
-  readonly count?: number;
-  readonly tone?: OpenItemsSectionTone;
-  readonly heading?: "h2" | "h3";
-  readonly trailing?: ReactNode;
-}) {
-  const Heading = heading;
-  return (
-    <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          tone === "urgent"
-            ? "bg-destructive"
-            : tone === "neutral"
-              ? "bg-muted-foreground/55"
-              : "bg-muted-foreground/35",
-        )}
-      />
-      <span>{title}</span>
-      {count !== undefined ? (
-        <Badge
-          size="sm"
-          variant={tone === "urgent" ? "error" : tone === "neutral" ? "secondary" : "outline"}
-        >
-          <span className="tabular-nums">{count}</span>
-        </Badge>
-      ) : null}
-      {trailing}
-    </Heading>
-  );
+const EMPTY_PRIORITY_OVERRIDES: OpenItemPriorityOverrides = {};
+
+const TAB_ORDER: ReadonlyArray<OpenItemsTab> = ["needs-you", "waiting", "done"];
+
+interface RemovalIntent {
+  readonly token: number;
+  readonly key: string;
+  readonly previousOrder: ReadonlyArray<string>;
+  readonly confirmed: boolean;
 }
 
-function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSourceKind | null }) {
-  const gt = useGT();
-  if (source === null) {
-    return (
-      <Badge size="sm" variant="secondary" className="shrink-0">
-        {gt`T3 agent`}
-      </Badge>
-    );
-  }
-  return (
-    <Badge
-      size="sm"
-      variant="label"
-      className="shrink-0"
-      style={{ "--label": OPEN_ITEM_SOURCE_COLORS[source] } as CSSProperties}
-    >
-      {OPEN_ITEM_SOURCE_NAMES[source]}
-    </Badge>
-  );
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.closest("input, textarea, select, [contenteditable='true']")) return true;
+  if (target.closest("[role='menu'], [role='dialog'], [role='alertdialog']")) return true;
+  return false;
 }
 
 export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
@@ -185,44 +130,603 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
-  const now = useOpenItemsClock(items, threads);
+  const [priorityOverrides, setPriorityOverrides] = useLocalStorage<
+    OpenItemPriorityOverrides,
+    OpenItemPriorityOverrides
+  >(
+    OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+    EMPTY_PRIORITY_OVERRIDES,
+    OpenItemPriorityOverridesSchema,
+  );
+  const now = useOpenItemsClock(items, threads, priorityOverrides);
+  const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
-  const [pickedSourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
-  const origins = openItemsFilterOrigins(items, sourceHealth);
-  // A source whose last item was closed or dismissed falls back to All, so the filter never strands the list.
-  const sourceFilter =
-    pickedSourceFilter !== "all" && origins.length > 1 && origins.includes(pickedSourceFilter)
-      ? pickedSourceFilter
-      : "all";
-  const visibleItems = filterOpenItemsBySource(items, sourceFilter);
-  const groups = groupOpenItems(visibleItems, now);
-  const waitingThreads =
-    sourceFilter === "all" || sourceFilter === "t3" ? agentsWaiting(threads, now) : [];
-  // Kept here so a title edit survives its row moving to another section, such as a snooze ending.
+
+  const [activeTab, setActiveTab] = useState<OpenItemsTab>("needs-you");
+  const [sourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemPriority>>(
+    () => new Set(),
+  );
+  const [snoozeMenuTarget, setSnoozeMenuTarget] = useState<OpenItemSnoozeMenuTarget | null>(null);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
-  const sections = [
-    {
-      key: "needs-me",
-      title: gt`Needs you`,
-      items: groupOpenItemsBoard(visibleItems, now).needsYou,
-      tone: "urgent" as const,
-    },
-    {
-      key: "waiting",
-      title: gt`Waiting on others`,
-      items: groups.waitingOnOther,
-      tone: "neutral" as const,
-    },
-    { key: "snoozed", title: gt`Snoozed`, items: groups.snoozed, tone: "muted" as const },
-    { key: "done-today", title: gt`Done today`, items: groups.doneToday, tone: "muted" as const },
-  ];
+  const [removalIntent, setRemovalIntent] = useState<RemovalIntent | null>(null);
+
+  const [addOpen, setAddOpen] = useState(draftThreadId !== null);
+  const [seenDraftThreadId, setSeenDraftThreadId] = useState<ThreadId | null>(draftThreadId);
+  if (draftThreadId !== seenDraftThreadId) {
+    setSeenDraftThreadId(draftThreadId);
+    if (draftThreadId !== null) setAddOpen(true);
+  }
+
+  const sourcesHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const detailContainerRef = useRef<HTMLDivElement | null>(null);
+  const rowButtonsRef = useRef(new Map<string, HTMLButtonElement>());
+  const tabButtonsRef = useRef<Partial<Record<OpenItemsTab, HTMLButtonElement | null>>>({});
+  const removalTokenRef = useRef(0);
+  const pendingRemovalsRef = useRef(
+    new Map<
+      number,
+      {
+        readonly token: number;
+        readonly navVersion: number;
+        readonly key: string;
+        readonly element: Element | null;
+        readonly inDetail: boolean;
+      }
+    >(),
+  );
+  const navigationVersionRef = useRef(0);
+
+  const resolveEnvironmentId = (item: OpenItem): EnvironmentId | null =>
+    itemEnvironmentById?.get(item.id) ?? environmentId;
+
+  const origins = openItemsFilterOrigins(items, sourceHealth);
+  const effectiveFilter =
+    sourceFilter === "all" || origins.includes(sourceFilter) ? sourceFilter : "all";
+  const filteredItems = filterOpenItemsBySource(items, effectiveFilter);
+  const board = groupOpenItemsBoard(filteredItems, now);
+  const waitingThreads =
+    effectiveFilter === "all" || effectiveFilter === "t3" ? agentsWaiting(threads, now) : [];
+
+  const needsYouByPriority = groupNeedsYouByPriority(
+    board.needsYou,
+    now,
+    priorityOverrides,
+    resolveEnvironmentId,
+  );
+  const doneProjection = buildDoneItemsProjection({
+    items,
+    transitions,
+    now,
+    sourceFilter: effectiveFilter,
+    resolveEnvironmentId,
+  });
+  const failingSources = summarizeFailingSources(sourceHealth, sourceHealthNow);
+
+  // Visible order in the active tab excludes collapsed priority bands.
+  const visibleItems: OpenItem[] =
+    activeTab === "needs-you"
+      ? OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
+          collapsedBands.has(band) ? [] : [...needsYouByPriority[band]],
+        )
+      : activeTab === "waiting"
+        ? [...board.waiting]
+        : doneProjection.entries.map((entry) => entry.item);
+
+  const visibleKeys = visibleItems.map((item) =>
+    openItemSelectionKey(resolveEnvironmentId(item), item.id),
+  );
+  const visibleKeySet = new Set(visibleKeys);
+
+  const allInspectableByKey = new Map<string, OpenItem>();
+  for (const item of [...board.needsYou, ...board.waiting, ...board.later]) {
+    allInspectableByKey.set(openItemSelectionKey(resolveEnvironmentId(item), item.id), item);
+  }
+  for (const entry of doneProjection.entries) {
+    allInspectableByKey.set(entry.key, entry.item);
+  }
+  const doneEntryByKey = new Map(doneProjection.entries.map((entry) => [entry.key, entry]));
+
+  // Pure render-time resolution of selection: never copies derived state back in an effect.
+  const snoozedKeySet = new Set(
+    board.later.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
+  );
+  let effectiveSelectedKey: string | null = null;
+  if (selectedKey !== null && (visibleKeySet.has(selectedKey) || snoozedKeySet.has(selectedKey))) {
+    effectiveSelectedKey = selectedKey;
+  } else if (removalIntent !== null && removalIntent.confirmed) {
+    effectiveSelectedKey = pickNextSelectionKey(
+      removalIntent.previousOrder,
+      removalIntent.key,
+      visibleKeys,
+    );
+  } else {
+    effectiveSelectedKey = visibleKeys[0] ?? null;
+  }
+
+  const effectiveDetailOpen = detailOpen && effectiveSelectedKey !== null;
+  const selectedItem =
+    effectiveSelectedKey === null ? null : (allInspectableByKey.get(effectiveSelectedKey) ?? null);
+  const selectedEnvironmentId = selectedItem === null ? null : resolveEnvironmentId(selectedItem);
+  const selectedDoneMeta =
+    effectiveSelectedKey === null ? null : (doneEntryByKey.get(effectiveSelectedKey) ?? null);
+  const selectedPriorityInfo =
+    selectedItem !== null && effectiveSelectedKey !== null
+      ? resolveOpenItemPriority(selectedItem, now, priorityOverrides[effectiveSelectedKey])
+      : null;
+
+  const isEmpty =
+    !isPending &&
+    error === null &&
+    items.length === 0 &&
+    transitions.length === 0 &&
+    waitingThreads.length === 0;
+
+  const registerRowButton = (key: string, element: HTMLButtonElement | null) => {
+    if (element === null) {
+      rowButtonsRef.current.delete(key);
+    } else {
+      rowButtonsRef.current.set(key, element);
+    }
+  };
+
+  const focusRow = (key: string | null) => {
+    if (key === null) return;
+    requestAnimationFrame(() => {
+      rowButtonsRef.current.get(key)?.focus();
+    });
+  };
+
+  const selectTab = (nextTab: OpenItemsTab) => {
+    pendingRemovalsRef.current.clear();
+    navigationVersionRef.current += 1;
+    setActiveTab(nextTab);
+    setSelectedKey(null);
+    setDetailOpen(false);
+    setSnoozeMenuTarget(null);
+    setRemovalIntent(null);
+  };
+
+  const isTypingElement = (element: Element | null): boolean =>
+    element instanceof HTMLElement &&
+    (element.isContentEditable ||
+      element.closest("input, textarea, select, [contenteditable='true']") !== null);
+
+  const shouldRestoreFocusAfterRemoval = (
+    expectedDetailKey: string | null,
+    initiator: Element | null,
+    initiatorWasInDetail: boolean,
+  ) => {
+    const active = document.activeElement;
+    if (isTypingElement(active) && active !== initiator) {
+      return false;
+    }
+    if (active === null || active === document.body || active === document.documentElement) {
+      return true;
+    }
+    if (initiator !== null && active === initiator) {
+      return true;
+    }
+    if (
+      initiatorWasInDetail &&
+      detailContainerRef.current !== null &&
+      detailContainerRef.current.contains(active) &&
+      (expectedDetailKey === null ||
+        detailContainerRef.current.dataset.openItemDetailKey === expectedDetailKey)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const focusVisibleAfterRemoval = (
+    nextKey: string | null,
+    expectedNavVersion: number,
+    initiator: Element | null,
+    initiatorWasInDetail: boolean,
+  ) => {
+    if (navigationVersionRef.current !== expectedNavVersion) return;
+    if (!shouldRestoreFocusAfterRemoval(null, initiator, initiatorWasInDetail)) return;
+    requestAnimationFrame(() => {
+      if (navigationVersionRef.current !== expectedNavVersion) return;
+      if (!shouldRestoreFocusAfterRemoval(nextKey, initiator, initiatorWasInDetail)) return;
+      if (nextKey !== null) {
+        const row = rowButtonsRef.current.get(nextKey);
+        if (row && row.getClientRects().length > 0) {
+          row.focus();
+          return;
+        }
+        const backButton =
+          detailContainerRef.current?.querySelector<HTMLButtonElement>("[data-open-item-back]");
+        if (backButton && backButton.getClientRects().length > 0) {
+          backButton.focus();
+          return;
+        }
+      }
+      tabButtonsRef.current[activeTab]?.focus();
+    });
+  };
+
+  const handleSelectItem = (key: string, openDetail: boolean) => {
+    pendingRemovalsRef.current.clear();
+    navigationVersionRef.current += 1;
+    setSelectedKey(key);
+    setDetailOpen(openDetail);
+    setSnoozeMenuTarget(null);
+    setRemovalIntent(null);
+    if (openDetail) {
+      requestAnimationFrame(() => {
+        const backButton =
+          detailContainerRef.current?.querySelector<HTMLButtonElement>("[data-open-item-back]");
+        if (backButton && backButton.getClientRects().length > 0) {
+          backButton.focus();
+        }
+      });
+    }
+  };
+
+  const handleBackToList = () => {
+    pendingRemovalsRef.current.clear();
+    navigationVersionRef.current += 1;
+    const keyToFocus = effectiveSelectedKey;
+    setDetailOpen(false);
+    setSnoozeMenuTarget(null);
+    focusRow(keyToFocus);
+  };
+
+  const handleBeforeRemoveSelected = (key: string): number => {
+    const token = ++removalTokenRef.current;
+    setSnoozeMenuTarget(null);
+    const active = document.activeElement;
+    const inDetail =
+      active !== null &&
+      ((detailContainerRef.current !== null && detailContainerRef.current.contains(active)) ||
+        active.closest("[role='menu']") !== null);
+    pendingRemovalsRef.current.set(token, {
+      token,
+      navVersion: navigationVersionRef.current,
+      key,
+      element: active,
+      inDetail,
+    });
+    setRemovalIntent((current) =>
+      current?.key === key && current.confirmed
+        ? current
+        : { token, key, previousOrder: visibleKeys, confirmed: false },
+    );
+    return token;
+  };
+
+  const handleAfterRemoveSelected = (key: string, ok: boolean, token: number) => {
+    const record = pendingRemovalsRef.current.get(token) ?? null;
+    pendingRemovalsRef.current.delete(token);
+    if (!ok) {
+      const hasOtherPendingForKey = [...pendingRemovalsRef.current.values()].some(
+        (entry) => entry.key === key,
+      );
+      if (!hasOtherPendingForKey) {
+        setRemovalIntent((current) =>
+          current?.key === key && !current.confirmed ? null : current,
+        );
+      }
+      return;
+    }
+    const nextKey = pickNextSelectionKey(
+      visibleKeys,
+      key,
+      visibleKeys.filter((entry) => entry !== key),
+    );
+    const staleNavigation =
+      record === null || record.key !== key || navigationVersionRef.current !== record.navVersion;
+    if (staleNavigation) {
+      return;
+    }
+    let focusElement = record.element;
+    let focusInDetail = record.inDetail;
+    for (const [pendingToken, entry] of pendingRemovalsRef.current) {
+      if (entry.key === key) {
+        if (pendingToken > token) {
+          focusElement = entry.element;
+          focusInDetail = focusInDetail || entry.inDetail;
+        }
+        pendingRemovalsRef.current.delete(pendingToken);
+      }
+    }
+    setRemovalIntent((current) => ({
+      token,
+      key,
+      previousOrder: current?.key === key ? current.previousOrder : visibleKeys,
+      confirmed: true,
+    }));
+    setSelectedKey((current) => (current === key ? nextKey : current));
+    if (nextKey === null) {
+      setDetailOpen(false);
+    }
+    focusVisibleAfterRemoval(nextKey, record.navVersion, focusElement, focusInDetail);
+  };
+
+  const handleSetPriority = (priority: OpenItemPriority | null, targetKey?: string) => {
+    const key = targetKey ?? effectiveSelectedKey;
+    if (key === null) return;
+    if (key !== effectiveSelectedKey) {
+      pendingRemovalsRef.current.clear();
+      navigationVersionRef.current += 1;
+    }
+    setSelectedKey(key);
+    setPriorityOverrides((current) =>
+      setOpenItemPriorityOverride(current, key, priority, Date.now()),
+    );
+    const targetItem = allInspectableByKey.get(key) ?? null;
+    const destinationBand =
+      priority ?? (targetItem !== null ? classifyOpenItemPriority(targetItem, now) : null);
+    if (destinationBand !== null && collapsedBands.has(destinationBand)) {
+      setCollapsedBands((current) => {
+        if (!current.has(destinationBand)) return current;
+        const next = new Set(current);
+        next.delete(destinationBand);
+        return next;
+      });
+    }
+    focusRow(key);
+  };
+
+  const handleToggleBand = (band: OpenItemPriority) => {
+    setCollapsedBands((current) => {
+      const next = new Set(current);
+      if (next.has(band)) {
+        next.delete(band);
+      } else {
+        next.add(band);
+      }
+      return next;
+    });
+  };
+
+  const handleExpandBand = (band: OpenItemPriority) => {
+    setCollapsedBands((current) => {
+      if (!current.has(band)) return current;
+      const next = new Set(current);
+      next.delete(band);
+      return next;
+    });
+  };
+
+  const handleListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      isEditableKeyboardTarget(event.target)
+    ) {
+      return;
+    }
+    if (
+      event.key === "Escape" &&
+      detailOpen &&
+      !(
+        event.target instanceof HTMLElement &&
+        event.target.closest("[role='menu'], [role='dialog']") !== null
+      )
+    ) {
+      const backButton =
+        detailContainerRef.current?.querySelector<HTMLButtonElement>("[data-open-item-back]");
+      if (backButton && backButton.getClientRects().length > 0) {
+        event.preventDefault();
+        handleBackToList();
+        return;
+      }
+    }
+
+    const focusedRowKey =
+      event.target instanceof HTMLElement
+        ? (event.target.closest<HTMLElement>("[data-open-item-key]")?.dataset.openItemKey ?? null)
+        : null;
+    const actionKey =
+      focusedRowKey !== null && allInspectableByKey.has(focusedRowKey)
+        ? focusedRowKey
+        : effectiveSelectedKey;
+
+    if (event.key === "ArrowDown" || event.key === "j") {
+      if (visibleKeys.length === 0) return;
+      event.preventDefault();
+      const anchorKey =
+        focusedRowKey !== null && visibleKeySet.has(focusedRowKey)
+          ? focusedRowKey
+          : effectiveSelectedKey;
+      const currentIndex = anchorKey === null ? -1 : visibleKeys.indexOf(anchorKey);
+      const nextKey = visibleKeys[Math.min(visibleKeys.length - 1, currentIndex + 1)] ?? null;
+      if (nextKey !== null) {
+        if (nextKey !== effectiveSelectedKey) {
+          pendingRemovalsRef.current.clear();
+          navigationVersionRef.current += 1;
+          setSelectedKey(nextKey);
+          setSnoozeMenuTarget(null);
+          setRemovalIntent(null);
+        }
+        if (nextKey !== effectiveSelectedKey || focusedRowKey !== null) {
+          focusRow(nextKey);
+        }
+      }
+      return;
+    }
+
+    if (event.key === "ArrowUp" || event.key === "k") {
+      if (visibleKeys.length === 0) return;
+      event.preventDefault();
+      const anchorKey =
+        focusedRowKey !== null && visibleKeySet.has(focusedRowKey)
+          ? focusedRowKey
+          : effectiveSelectedKey;
+      const currentIndex = anchorKey === null ? 0 : visibleKeys.indexOf(anchorKey);
+      const nextKey = visibleKeys[Math.max(0, currentIndex - 1)] ?? null;
+      if (nextKey !== null) {
+        if (nextKey !== effectiveSelectedKey) {
+          pendingRemovalsRef.current.clear();
+          navigationVersionRef.current += 1;
+          setSelectedKey(nextKey);
+          setSnoozeMenuTarget(null);
+          setRemovalIntent(null);
+        }
+        if (nextKey !== effectiveSelectedKey || focusedRowKey !== null) {
+          focusRow(nextKey);
+        }
+      }
+      return;
+    }
+
+    const inDetailPane =
+      event.target instanceof Node &&
+      detailContainerRef.current !== null &&
+      detailContainerRef.current.contains(event.target);
+    if (focusedRowKey === null && !inDetailPane) return;
+
+    const actionItem = actionKey === null ? null : (allInspectableByKey.get(actionKey) ?? null);
+    if (actionItem === null || actionKey === null) return;
+    const isDone = actionItem.status === "done";
+    const snoozed =
+      actionItem.snoozedUntil !== null && Date.parse(actionItem.snoozedUntil) > now.getTime();
+    const canWrite = actions.canWriteItem ? actions.canWriteItem(actionItem.id) : actions.canWrite;
+
+    if (event.repeat) return;
+
+    if (event.key === "e" && !isDone && canWrite) {
+      event.preventDefault();
+      const initiator = document.activeElement;
+      const nextFocusKey = pickNextSelectionKey(
+        visibleKeys,
+        actionKey,
+        visibleKeys.filter((entry) => entry !== actionKey),
+      );
+      const targetsSelected = actionKey === effectiveSelectedKey;
+      let nonSelectedNavVersion: number | null = null;
+      let token: number;
+      if (targetsSelected) {
+        token = handleBeforeRemoveSelected(actionKey);
+      } else {
+        token = ++removalTokenRef.current;
+        setSnoozeMenuTarget(null);
+        nonSelectedNavVersion = navigationVersionRef.current;
+        pendingRemovalsRef.current.set(token, {
+          token,
+          navVersion: nonSelectedNavVersion,
+          key: actionKey,
+          element: initiator,
+          inDetail: inDetailPane,
+        });
+      }
+      void actions.update({ id: actionItem.id, status: "done" }).then((ok) => {
+        if (targetsSelected) {
+          handleAfterRemoveSelected(actionKey, ok, token);
+        } else {
+          const record = pendingRemovalsRef.current.get(token) ?? null;
+          pendingRemovalsRef.current.delete(token);
+          if (
+            nonSelectedNavVersion !== null &&
+            record !== null &&
+            record.key === actionKey &&
+            record.navVersion === nonSelectedNavVersion
+          ) {
+            if (ok) {
+              for (const [pendingToken, entry] of pendingRemovalsRef.current) {
+                if (entry.key === actionKey) {
+                  pendingRemovalsRef.current.delete(pendingToken);
+                }
+              }
+              focusVisibleAfterRemoval(
+                nextFocusKey,
+                nonSelectedNavVersion,
+                initiator,
+                inDetailPane,
+              );
+            }
+          }
+        }
+      });
+      return;
+    }
+
+    if (event.key === "s" && !isDone && !snoozed && canWrite) {
+      event.preventDefault();
+      const detailVisible =
+        detailContainerRef.current !== null &&
+        detailContainerRef.current.getClientRects().length > 0;
+      if (detailVisible && actionKey === effectiveSelectedKey) {
+        setSnoozeMenuTarget({ kind: "detail" });
+      } else {
+        setSnoozeMenuTarget({ kind: "row", key: actionKey });
+      }
+      return;
+    }
+
+    if (
+      activeTab === "needs-you" &&
+      !isDone &&
+      !snoozed &&
+      (event.key === "1" || event.key === "2" || event.key === "3")
+    ) {
+      event.preventDefault();
+      const targetPriority: OpenItemPriority =
+        event.key === "1" ? "now" : event.key === "2" ? "today" : "low";
+      handleSetPriority(targetPriority, actionKey);
+    }
+  };
+
+  const handleTabListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = TAB_ORDER.indexOf(activeTab);
+    let nextTab: OpenItemsTab | undefined;
+    if (event.key === "ArrowRight") {
+      nextTab = TAB_ORDER[(currentIndex + 1) % TAB_ORDER.length];
+    } else if (event.key === "ArrowLeft") {
+      nextTab = TAB_ORDER[(currentIndex - 1 + TAB_ORDER.length) % TAB_ORDER.length];
+    } else if (event.key === "Home") {
+      nextTab = TAB_ORDER[0];
+    } else if (event.key === "End") {
+      nextTab = TAB_ORDER[TAB_ORDER.length - 1];
+    }
+    if (nextTab !== undefined) {
+      event.preventDefault();
+      selectTab(nextTab);
+      tabButtonsRef.current[nextTab]?.focus();
+    }
+  };
+
+  const scrollToSources = () => {
+    const heading = sourcesHeadingRef.current;
+    if (heading === null) return;
+    heading.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    heading.focus({ preventScroll: true });
+  };
+
+  const sourceAlertLabel = (() => {
+    if (failingSources.length === 0) return null;
+    if (failingSources.length > 1) {
+      return gt`${{ count: failingSources.length }} sources failing`;
+    }
+    const failing = failingSources[0]!;
+    const sourceName = OPEN_ITEM_SOURCE_NAMES[failing.source];
+    if (failing.retryInMs !== null) {
+      const duration = formatRetryDuration(failing.retryInMs, gt);
+      return gt`${{ source: sourceName }} may be missing items · retry in ${{ duration }}`;
+    }
+    return gt`${{ source: sourceName }} may be missing items`;
+  })();
+
+  const tabLabels: Record<OpenItemsTab, { readonly label: string; readonly count: number }> = {
+    "needs-you": { label: gt`Needs you`, count: board.needsYou.length },
+    waiting: { label: gt`Waiting on others`, count: board.waiting.length },
+    done: { label: gt`Done`, count: doneProjection.entries.length },
+  };
 
   return (
     <SidebarInset
       {...workspaceAreaProps("open-items", 1)}
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
         <WorkspacePageHeader electron={isElectron} className="relative bg-background">
           <WorkspaceBreadcrumb ariaLabel={gt`Open items breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
@@ -232,8 +736,12 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
+
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <WorkspacePageContainer width="readable" className="min-h-full gap-6">
+          <WorkspacePageContainer
+            width="expanded"
+            className="@container/open-items min-h-full gap-4"
+          >
             {!enabled ? (
               <Empty>
                 <EmptyHeader>
@@ -245,26 +753,108 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
               </Empty>
             ) : (
               <>
-                {environmentId !== null && actions.canWrite ? (
-                  <OpenItemAddForm
-                    key={`thread:${draftThreadId ?? ""}`}
-                    environmentId={environmentId}
-                    draftThreadId={draftThreadId}
-                    actions={actions}
-                  />
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <div
+                    role="tablist"
+                    aria-label={gt`Item status`}
+                    onKeyDown={handleTabListKeyDown}
+                    className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-card/45 p-1"
+                  >
+                    {TAB_ORDER.map((tabId) => {
+                      const selected = activeTab === tabId;
+                      const meta = tabLabels[tabId];
+                      return (
+                        <button
+                          key={tabId}
+                          ref={(element) => {
+                            tabButtonsRef.current[tabId] = element;
+                          }}
+                          id={`open-items-tab-${tabId}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          aria-controls={`open-items-panel-${tabId}`}
+                          tabIndex={selected ? 0 : -1}
+                          onClick={() => selectTab(tabId)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            selected
+                              ? "bg-accent text-foreground"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          <span>{meta.label}</span>
+                          <Badge
+                            size="sm"
+                            variant={
+                              tabId === "needs-you" && meta.count > 0
+                                ? "error"
+                                : selected
+                                  ? "secondary"
+                                  : "outline"
+                            }
+                          >
+                            <span className="tabular-nums">{meta.count}</span>
+                          </Badge>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+                    {sourceAlertLabel !== null ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="warning-outline"
+                        onClick={scrollToSources}
+                      >
+                        <TriangleAlertIcon aria-hidden />
+                        <span className="truncate">{sourceAlertLabel}</span>
+                      </Button>
+                    ) : null}
+
+                    {actions.canWrite && environmentId !== null ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={addOpen ? "outline" : "default"}
+                        aria-expanded={addOpen}
+                        onClick={() => setAddOpen((open) => !open)}
+                      >
+                        {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
+                        {addOpen ? gt`Close` : gt`Add item`}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {actions.canWrite && environmentId !== null ? (
+                  <div hidden={!addOpen}>
+                    <OpenItemAddForm
+                      key={draftThreadId ?? "manual"}
+                      environmentId={environmentId}
+                      draftThreadId={draftThreadId}
+                      actions={actions}
+                    />
+                  </div>
                 ) : null}
-                {origins.length > 1 ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-muted-foreground text-xs">{gt`Filter`}</span>
+
+                {origins.length > 1 || effectiveFilter !== "all" ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="text-muted-foreground text-xs">{gt`Filter`}</span>
                     <ToggleGroup
                       aria-label={gt`Filter by source`}
                       variant="segmented"
-                      value={[sourceFilter]}
+                      value={[effectiveFilter]}
                       onValueChange={(next) => {
-                        const value = next[0];
-                        if (value === "all" || origins.some((origin) => origin === value)) {
-                          setSourceFilter(value as OpenItemsSourceFilter);
-                        }
+                        const value = next[0] as OpenItemsSourceFilter | undefined;
+                        pendingRemovalsRef.current.clear();
+                        navigationVersionRef.current += 1;
+                        setSourceFilter(value ?? "all");
+                        setSelectedKey(null);
+                        setDetailOpen(false);
+                        setRemovalIntent(null);
                       }}
                     >
                       <Toggle value="all">{gt`All`}</Toggle>
@@ -274,103 +864,155 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                         </Toggle>
                       ))}
                     </ToggleGroup>
+                    <span className="ml-auto hidden text-muted-foreground/80 text-xs @min-[48rem]/open-items:inline">
+                      {gt`Keys: ↑/↓ navigate · e done · s snooze · 1–3 priority`}
+                    </span>
                   </div>
                 ) : null}
-                {error ? (
-                  <p
-                    className="rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-destructive-foreground text-sm"
+
+                {error !== null ? (
+                  <div
                     role="alert"
+                    className="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-destructive-foreground text-sm"
                   >
                     {error}
-                  </p>
+                  </div>
                 ) : null}
+
                 {waitingThreads.length > 0 ? (
-                  <section aria-label={gt`Agents waiting`} className="grid gap-2">
+                  <section
+                    aria-label={gt`Agents waiting`}
+                    className="grid grid-cols-1 gap-2 rounded-xl border border-warning/30 bg-warning/8 px-3.5 py-2.5"
+                  >
                     <OpenItemsSectionHeader
                       title={gt`Agents waiting`}
                       count={waitingThreads.length}
                       tone="urgent"
                     />
-                    <ul className="grid gap-2">
+                    <ul className="grid grid-cols-1 gap-1.5">
                       {waitingThreads.map(({ thread, reason }) => (
                         <li
                           key={`${thread.environmentId}:${thread.id}`}
-                          className="flex min-w-0 items-center gap-2.5 rounded-lg border border-destructive/25 bg-destructive/6 px-3.5 py-2.5 text-sm transition-colors hover:bg-destructive/10"
+                          className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border/60 bg-background/60 px-3 py-1.5 text-xs"
                         >
                           <OpenItemThreadLink
                             environmentId={thread.environmentId}
                             threadId={thread.id}
-                            className="font-medium text-foreground"
+                            label={thread.title}
+                            className="min-w-0 flex-1 font-medium text-foreground text-sm"
                           />
-                          <Badge variant="error" size="sm" className="shrink-0">
+                          <Badge size="sm" variant="error" className="shrink-0">
                             {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
                           </Badge>
-                          <span className="ml-auto shrink-0 text-muted-foreground text-xs tabular-nums">
-                            {formatWhen(thread.updatedAt)}
+                          <span className="shrink-0 text-muted-foreground tabular-nums">
+                            {formatRelativeTimeLabel(thread.updatedAt, now.getTime())}
                           </span>
                         </li>
                       ))}
                     </ul>
                   </section>
                 ) : null}
-                {!isPending &&
-                waitingThreads.length === 0 &&
-                sections.every((section) => section.items.length === 0) &&
-                !error ? (
-                  <p className="rounded-lg border border-border/60 border-dashed px-4 py-6 text-center text-muted-foreground text-sm">
-                    {sourceFilter === "all"
-                      ? gt`Nothing open. Add what you need to follow up on.`
-                      : gt`No open items from ${{
-                          source:
-                            sourceFilter === "t3"
-                              ? gt`T3 agent`
-                              : OPEN_ITEM_SOURCE_NAMES[sourceFilter],
-                        }}.`}
-                  </p>
-                ) : null}
-                {sections.map((section) =>
-                  section.items.length === 0 ? null : (
-                    <section key={section.key} aria-label={section.title} className="grid gap-2">
-                      <OpenItemsSectionHeader
-                        title={section.title}
-                        count={section.items.length}
-                        tone={section.tone}
-                      />
-                      <ul className="grid gap-2">
-                        {section.items.map((item) => {
-                          const itemEnvironmentId =
-                            itemEnvironmentById?.get(item.id) ?? environmentId;
-                          return (
-                            <OpenItemRow
-                              key={`${itemEnvironmentId ?? ""}:${item.id}`}
-                              item={item}
-                              now={now}
-                              environmentId={itemEnvironmentId}
-                              actions={actions}
-                              edit={edit?.id === item.id ? edit : null}
-                              setEdit={setEdit}
-                              layout="page"
-                            />
-                          );
-                        })}
-                      </ul>
-                    </section>
-                  ),
+
+                {isPending && items.length === 0 ? (
+                  <div className="rounded-xl border border-border/60 bg-card/20 px-4 py-8 text-center text-muted-foreground text-sm">
+                    {gt`Loading open items…`}
+                  </div>
+                ) : isEmpty ? (
+                  <Empty>
+                    <EmptyHeader>
+                      <EmptyTitle>{gt`Nothing open right now.`}</EmptyTitle>
+                      <EmptyDescription>
+                        {gt`Add what you need to follow up on, or connect a scheduled source below.`}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <div
+                    id={`open-items-panel-${activeTab}`}
+                    role="tabpanel"
+                    aria-labelledby={`open-items-tab-${activeTab}`}
+                  >
+                    <OpenItemsWorkbench
+                      tab={activeTab}
+                      sourceFilter={effectiveFilter}
+                      needsYouByPriority={needsYouByPriority}
+                      waitingItems={board.waiting}
+                      doneProjection={doneProjection}
+                      snoozedItems={board.later}
+                      selectedItem={selectedItem}
+                      selectedKey={effectiveSelectedKey}
+                      selectedEnvironmentId={selectedEnvironmentId}
+                      selectedPriority={selectedPriorityInfo?.priority ?? null}
+                      selectedIsManualPriority={selectedPriorityInfo?.isManual ?? false}
+                      selectedDoneMeta={selectedDoneMeta}
+                      detailOpen={effectiveDetailOpen}
+                      collapsedBands={collapsedBands}
+                      onToggleBand={handleToggleBand}
+                      onExpandBand={handleExpandBand}
+                      onSelect={handleSelectItem}
+                      onBackToList={handleBackToList}
+                      onSetPriority={handleSetPriority}
+                      onResetSourceFilter={() => {
+                        pendingRemovalsRef.current.clear();
+                        navigationVersionRef.current += 1;
+                        setSourceFilter("all");
+                        setSelectedKey(null);
+                        setDetailOpen(false);
+                        setRemovalIntent(null);
+                      }}
+                      now={now}
+                      actions={actions}
+                      edit={edit}
+                      setEdit={setEdit}
+                      snoozeMenuTarget={snoozeMenuTarget}
+                      onSnoozeMenuTargetChange={setSnoozeMenuTarget}
+                      detailContainerRef={detailContainerRef}
+                      resolveEnvironmentId={resolveEnvironmentId}
+                      onBeforeRemoveSelected={handleBeforeRemoveSelected}
+                      onAfterRemoveSelected={handleAfterRemoveSelected}
+                      registerRowButton={registerRowButton}
+                      onListKeyDown={handleListKeyDown}
+                    />
+                  </div>
                 )}
-                <OpenItemsWeekSummary items={items} now={now} />
-                <OpenItemsHistory
-                  transitions={transitions}
-                  items={items}
-                  actions={actions}
-                  now={now}
-                />
-                <OpenItemsSourceHealth
-                  environmentId={environmentId}
-                  environmentIds={scopeEnvironmentIds}
-                  sourceHealth={sourceHealth}
-                  sourceHealthByEnvironment={sourceHealthByEnvironment}
-                  heading="h2"
-                />
+
+                <div className="grid min-w-0 grid-cols-1 gap-4 pt-2 @min-[42rem]/open-items:grid-cols-2 @min-[42rem]/open-items:items-start">
+                  {items.length > 0 || transitions.length > 0 ? (
+                    <OpenItemsWeekSummary
+                      items={items}
+                      now={now}
+                      onViewDone={() => {
+                        setSourceFilter("all");
+                        selectTab("done");
+                        requestAnimationFrame(() => {
+                          const doneTab = tabButtonsRef.current.done;
+                          if (!doneTab) return;
+                          doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                          doneTab.focus();
+                        });
+                      }}
+                    />
+                  ) : null}
+
+                  <div
+                    className={
+                      items.length === 0 && transitions.length === 0
+                        ? "@min-[42rem]/open-items:col-span-2"
+                        : undefined
+                    }
+                  >
+                    <OpenItemsSourceHealth
+                      environmentId={environmentId}
+                      environmentIds={scopeEnvironmentIds}
+                      sourceHealth={sourceHealth}
+                      sourceHealthByEnvironment={sourceHealthByEnvironment}
+                      heading="h2"
+                      headingRef={sourcesHeadingRef}
+                      compactCard
+                      now={sourceHealthNow}
+                    />
+                  </div>
+                </div>
               </>
             )}
           </WorkspacePageContainer>
@@ -383,13 +1025,18 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
 function OpenItemsWeekSummary({
   items,
   now,
+  onViewDone,
 }: {
   readonly items: ReadonlyArray<OpenItem>;
   readonly now: Date;
+  readonly onViewDone: () => void;
 }) {
   const gt = useGT();
-  const { copyToClipboard, isCopied } = useCopyToClipboard();
   const week = openItemsWeek(items, now);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onError: () =>
+      toastManager.add(stackedThreadToast({ type: "error", title: gt`Could not copy Markdown` })),
+  });
   const tiles = [
     { key: "closed", label: gt`Closed`, items: week.closed },
     { key: "needs-me", label: gt`Still need you`, items: week.needsMe },
@@ -409,29 +1056,34 @@ function OpenItemsWeekSummary({
             ],
     ),
   ].join("\n");
+
+  const longestList = week.openLongest.map((item) => item.title).join(", ");
+
   return (
-    <section aria-label={gt`Last 7 days`} className="grid gap-2.5 border-t border-border/60 pt-5">
-      <div className="flex items-center gap-2">
+    <section
+      aria-label={gt`Last 7 days`}
+      className="grid grid-cols-1 gap-3 rounded-xl border border-border/65 bg-card/35 p-3.5"
+    >
+      <div className="flex items-center justify-between gap-2">
         <h2 className="font-medium text-muted-foreground text-xs">{gt`Last 7 days`}</h2>
         <Button
           size="xs"
           variant="ghost-muted"
-          className="ml-auto"
           onClick={() => copyToClipboard(markdown, undefined)}
         >
           {isCopied ? gt`Copied` : gt`Copy as Markdown`}
         </Button>
       </div>
-      <dl className="grid grid-cols-3 gap-2.5">
+      <dl className="grid grid-cols-3 gap-2">
         {tiles.map((tile) => (
           <div
             key={tile.key}
-            className="rounded-lg border border-border/65 bg-card/40 px-3.5 py-2.5"
+            className="grid gap-1 rounded-lg border border-border/60 bg-background/60 px-3 py-2"
           >
-            <dt className="text-muted-foreground text-xs">{tile.label}</dt>
+            <dt className="truncate text-muted-foreground text-xs">{tile.label}</dt>
             <dd
               className={cn(
-                "mt-0.5 font-semibold text-xl tabular-nums tracking-tight",
+                "font-semibold text-xl tabular-nums tracking-tight",
                 tile.key === "needs-me" && tile.items.length > 0
                   ? "text-destructive-foreground"
                   : tile.key === "closed" && tile.items.length > 0
@@ -448,590 +1100,25 @@ function OpenItemsWeekSummary({
         <Tooltip>
           <TooltipTrigger
             render={
-              <p className="truncate rounded-md bg-muted/35 px-3 py-1.5 text-muted-foreground text-xs">
-                {gt`Open the longest`}: {week.openLongest.map((item) => item.title).join(", ")}
+              <p className="truncate rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
+                {gt`Open the longest: ${{ items: longestList }}`}
               </p>
             }
           />
-          <TooltipPopup>{week.openLongest.map((item) => item.title).join(", ")}</TooltipPopup>
+          <TooltipPopup>{longestList}</TooltipPopup>
         </Tooltip>
       ) : null}
-    </section>
-  );
-}
-
-function OpenItemsHistory({
-  transitions,
-  items,
-  actions,
-  now,
-}: {
-  readonly transitions: ReadonlyArray<OpenItemTransition>;
-  readonly items: ReadonlyArray<OpenItem>;
-  readonly actions: OpenItemActions;
-  readonly now: Date;
-}) {
-  const gt = useGT();
-  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const history = openItemsWeekHistory(transitions, now);
-  // Done today already offers Reopen; older closes are only reachable here.
-  const reopenable = new Set(
-    items.filter((item) => item.status === "done").map((item) => item.id as string),
-  );
-  if (history.length === 0) return null;
-  const kindLabels = {
-    closed: gt`Done`,
-    reopened: gt`Reopened`,
-    dismissed: gt`Dismissed`,
-  } satisfies Record<OpenItemTransition["kind"], string>;
-  const toggleExpanded = (id: string) => {
-    setExpandedIds((current) => {
-      const next = new Set(current);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-  return (
-    <section aria-label={gt`This week`} className="grid gap-2">
-      <OpenItemsSectionHeader title={gt`This week`} count={history.length} tone="muted" />
-      <ul className="grid divide-y divide-border/50 rounded-lg border border-border/65 bg-card/30">
-        {history.map((transition) => {
-          const closedByAgent = transition.kind === "closed" && transition.closedBy === "agent";
-          const evidence = transition.evidence?.trim() ?? "";
-          const hasEvidence = evidence.length > 0;
-          const expanded = expandedIds.has(transition.id);
-          const statusSummary = `${closedByAgent ? gt`Closed by agent` : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
-          return (
-            <li key={transition.id} className="grid gap-1.5 px-3.5 py-2.5 text-sm">
-              <div className="flex min-w-0 items-center gap-2">
-                {transition.kind === "closed" ? (
-                  <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
-                ) : transition.kind === "reopened" ? (
-                  <RotateCcwIcon aria-hidden className="size-3.5 shrink-0 text-info-foreground" />
-                ) : (
-                  <XIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                  {transition.title}
-                </span>
-                {closedByAgent ? (
-                  <Badge size="sm" variant="info" className="shrink-0">
-                    {statusSummary}
-                  </Badge>
-                ) : (
-                  <span className="shrink-0 text-muted-foreground text-xs">{statusSummary}</span>
-                )}
-                {(actions.canWriteItem
-                  ? actions.canWriteItem(transition.itemId)
-                  : actions.canWrite) &&
-                transition.kind === "closed" &&
-                reopenable.delete(transition.itemId) ? (
-                  <Button
-                    size="compact"
-                    variant="outline"
-                    onClick={() => void actions.update({ id: transition.itemId, status: "open" })}
-                  >
-                    {gt`Reopen`}
-                  </Button>
-                ) : null}
-              </div>
-              {hasEvidence ? (
-                <div className="ml-5.5 flex min-w-0 items-start gap-2 rounded-md border-l-2 border-info/50 bg-muted/35 px-2.5 py-1.5 text-muted-foreground text-xs">
-                  <span
-                    className={
-                      expanded
-                        ? "min-w-0 flex-1 whitespace-pre-wrap break-words"
-                        : "min-w-0 flex-1 truncate"
-                    }
-                  >
-                    {gt`Evidence: "${{ quote: evidence }}"`}
-                  </span>
-                  <InlineButton
-                    tone="muted"
-                    aria-expanded={expanded}
-                    onClick={() => toggleExpanded(transition.id)}
-                  >
-                    {expanded ? gt`Collapse` : gt`Expand`}
-                  </InlineButton>
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
-const failureMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const runScheduledTaskPermissionsAtom = environmentAtomList(
-  "web-open-items-run-task-permissions",
-  serverEnvironment.runScheduledTaskNow.permissionAtom,
-);
-const retryOpenItemSourcePermissionsAtom = environmentAtomList(
-  "web-open-items-retry-source-permissions",
-  serverEnvironment.retryOpenItemSource.permissionAtom,
-);
-
-export function OpenItemsSourceHealth({
-  environmentId,
-  environmentIds,
-  sourceHealth,
-  sourceHealthByEnvironment,
-  heading = "h3",
-  layout = "page",
-  onNavigate,
-}: {
-  readonly environmentId: EnvironmentId | null;
-  readonly environmentIds?: ReadonlyArray<EnvironmentId> | undefined;
-  readonly sourceHealth: ReadonlyArray<OpenItemSourceHealth>;
-  readonly sourceHealthByEnvironment?:
-    | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
-    | undefined;
-  readonly heading?: "h2" | "h3";
-  readonly layout?: "page" | "popover";
-  readonly onNavigate?: () => void;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const now = useOpenItemsSourceHealthClock(sourceHealth);
-  const environments = useEnvironmentIdentities();
-  const targetEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
-  const targetKey = environmentIdsKey(targetEnvironmentIds);
-  const queries = useAtomValue(scheduledTasksListAtom(targetKey));
-  const runPermissions = useAtomValue(runScheduledTaskPermissionsAtom(targetKey));
-  const retryPermissions = useAtomValue(retryOpenItemSourcePermissionsAtom(targetKey));
-  const run = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
-    label: "open items source refresh",
-  });
-  const retryCommand = useAtomCommand(serverEnvironment.retryOpenItemSource, {
-    label: "open items source retry",
-    reportFailure: false,
-  });
-  const [refreshing, setRefreshing] = useState(false);
-  const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  if (targetEnvironmentIds.length === 0) return null;
-
-  const entries: Array<{ readonly environmentId: EnvironmentId; readonly task: ScheduledTask }> =
-    [];
-  let anyLoaded = false;
-  for (let index = 0; index < targetEnvironmentIds.length; index += 1) {
-    const envId = targetEnvironmentIds[index]!;
-    const query = queries[index];
-    const taskList = query === undefined ? null : AsyncResult.getOrElse(query, () => null);
-    if (taskList !== null) anyLoaded = true;
-    for (const task of taskList?.tasks ?? NO_TASKS) {
-      if (task.openItemsEnabled === true) entries.push({ environmentId: envId, task });
-    }
-  }
-
-  const canRunByEnv = new Map(
-    targetEnvironmentIds.map((id, index) => [id, runPermissions[index] === true]),
-  );
-  const canRetryByEnv = new Map(
-    targetEnvironmentIds.map((id, index) => [id, retryPermissions[index] === true]),
-  );
-  const environmentLabelById = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label]),
-  );
-  const showEnvironmentLabel = targetEnvironmentIds.length > 1;
-  const runnable = entries.filter(
-    ({ environmentId: envId, task }) =>
-      task.enabled && task.lastRunStatus !== "running" && canRunByEnv.get(envId) === true,
-  );
-  const healthByKey = new Map<string, OpenItemSourceHealth>();
-  if (sourceHealthByEnvironment !== undefined && sourceHealthByEnvironment.size > 0) {
-    for (const [envId, list] of sourceHealthByEnvironment) {
-      for (const entry of list) {
-        healthByKey.set(`${envId}:${entry.scheduledTaskId}:${entry.source}`, entry);
-      }
-    }
-  } else {
-    for (const entry of sourceHealth) {
-      healthByKey.set(`${entry.scheduledTaskId}:${entry.source}`, entry);
-    }
-  }
-  const lookupHealth = (
-    envId: EnvironmentId,
-    scheduledTaskId: ScheduledTaskId,
-    source: OpenItemsSourceKind,
-  ) =>
-    healthByKey.get(`${envId}:${scheduledTaskId}:${source}`) ??
-    healthByKey.get(`${scheduledTaskId}:${source}`);
-
-  const refresh = async () => {
-    setRefreshing(true);
-    const results = await Promise.all(
-      runnable.map(({ environmentId: envId, task }) =>
-        run({ environmentId: envId, input: { id: task.id } }),
-      ),
-    );
-    setRefreshing(false);
-    for (const result of results) {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) continue;
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not refresh Open items`,
-          description: failureMessage(squashAtomCommandFailure(result)),
-        }),
-      );
-      return;
-    }
-  };
-  const retrySource = async (
-    envId: EnvironmentId,
-    scheduledTaskId: ScheduledTaskId,
-    source: OpenItemsSourceKind,
-  ) => {
-    const key = `${envId}:${scheduledTaskId}:${source}`;
-    setRetryingKeys((current) => {
-      const next = new Set(current);
-      next.add(key);
-      return next;
-    });
-    const result = await retryCommand({
-      environmentId: envId,
-      input: { scheduledTaskId, source },
-    });
-    setRetryingKeys((current) => {
-      const next = new Set(current);
-      next.delete(key);
-      return next;
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not retry ${{ source: OPEN_ITEM_SOURCE_NAMES[source] }}`,
-          description: failureMessage(squashAtomCommandFailure(result)),
-        }),
-      );
-    }
-  };
-  const Heading = heading;
-  const setupEnvironmentId = environmentId ?? targetEnvironmentIds[0] ?? null;
-  return (
-    <section
-      aria-label={gt`Sources`}
-      className={cn(
-        "grid grid-cols-1 gap-2 border-t border-border/60",
-        layout === "popover" ? "pt-3" : "pt-5",
-      )}
-    >
-      <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-        {gt`Sources`}
-        {entries.length > 0 ? (
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            className="ml-auto"
-            disabled={refreshing || runnable.length === 0}
-            onClick={() => void refresh()}
-          >
-            <RefreshCwIcon />
-            {gt`Refresh`}
-          </Button>
-        ) : null}
-      </Heading>
-      {!anyLoaded ? null : entries.length === 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 border-dashed px-3 py-2.5">
-          <p className="text-muted-foreground text-xs">
-            {gt`No sources. Turn on Send to Open items in a scheduled task.`}
-          </p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              onNavigate?.();
-              void navigate({
-                to: "/settings/scheduled-tasks",
-                ...(setupEnvironmentId !== null
-                  ? { search: { environmentId: setupEnvironmentId } }
-                  : {}),
-              });
-            }}
-          >
-            {gt`Set up source`}
-          </Button>
+      {week.closed.length > 0 ? (
+        <div className="flex items-center justify-end text-xs">
+          <InlineButton tone="muted" onClick={onViewDone}>
+            {gt`View in Done`}
+          </InlineButton>
         </div>
-      ) : (
-        <ul className="grid grid-cols-1 gap-2.5">
-          {entries.map(({ environmentId: envId, task }) => {
-            const sources = scheduledTaskOpenItemsSources(task);
-            const envLabel = showEnvironmentLabel ? environmentLabelById.get(envId) : undefined;
-            const canRetry = canRetryByEnv.get(envId) === true;
-            const runScheduleText = (
-              <>
-                {task.lastRunAt === null
-                  ? gt`Never run`
-                  : gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`}
-                {task.enabled && task.nextRunAt
-                  ? ` · ${gt`next ${{ time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) }}`}`
-                  : null}
-              </>
-            );
-            return (
-              <li
-                key={`${envId}:${task.id}`}
-                className="grid grid-cols-1 gap-2 rounded-lg border border-border/65 bg-card/30 p-3 text-xs"
-              >
-                <div className="grid grid-cols-1 gap-0.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {task.threadId !== null ? (
-                      <OpenItemThreadLink
-                        environmentId={envId}
-                        threadId={task.threadId}
-                        label={task.title}
-                        className="font-medium text-foreground"
-                      />
-                    ) : (
-                      <span className="min-w-0 truncate font-medium text-foreground">
-                        {task.title}
-                      </span>
-                    )}
-                    {envLabel ? (
-                      <Badge size="sm" variant="outline" className="shrink-0">
-                        {envLabel}
-                      </Badge>
-                    ) : null}
-                    {!task.enabled ? (
-                      <Badge size="sm" variant="outline" className="shrink-0">
-                        {gt`Paused`}
-                      </Badge>
-                    ) : task.lastRunStatus === "failed" ? (
-                      <Badge size="sm" variant="error" className="shrink-0">
-                        {gt`Failed`}
-                      </Badge>
-                    ) : task.lastRunStatus === "running" ? (
-                      <Badge size="sm" variant="info" className="shrink-0">
-                        {gt`Running`}
-                      </Badge>
-                    ) : null}
-                    {layout === "page" ? (
-                      <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
-                        {runScheduleText}
-                      </span>
-                    ) : null}
-                  </div>
-                  {layout === "popover" ? (
-                    <span className="text-2xs text-muted-foreground tabular-nums">
-                      {runScheduleText}
-                    </span>
-                  ) : null}
-                </div>
-                {task.lastRunStatus === "failed" ? (
-                  <p className="rounded-md border border-destructive/25 bg-destructive/8 px-2.5 py-1.5 text-destructive-foreground">
-                    {task.lastRunError ??
-                      gt`Check that the source CLIs are installed and signed in.`}
-                  </p>
-                ) : null}
-                <ul className="grid grid-cols-1 gap-1.5">
-                  {sources.map((source) => {
-                    const key = `${envId}:${task.id}:${source}`;
-                    return (
-                      <OpenItemSourceRow
-                        key={source}
-                        source={source}
-                        health={lookupHealth(envId, task.id, source)}
-                        now={now}
-                        canRetry={canRetry}
-                        isRetrying={retryingKeys.has(key)}
-                        taskRunning={task.lastRunStatus === "running"}
-                        onRetry={() => void retrySource(envId, task.id, source)}
-                      />
-                    );
-                  })}
-                </ul>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      ) : null}
     </section>
   );
 }
 
-function OpenItemSourceRow({
-  source,
-  health,
-  now,
-  canRetry,
-  isRetrying,
-  taskRunning,
-  onRetry,
-}: {
-  readonly source: OpenItemsSourceKind;
-  readonly health: OpenItemSourceHealth | undefined;
-  readonly now: Date;
-  readonly canRetry: boolean;
-  readonly isRetrying: boolean;
-  readonly taskRunning: boolean;
-  readonly onRetry: () => void;
-}) {
-  const gt = useGT();
-  const summary = describeOpenItemSourceHealth(health, now);
-  const sourceName = OPEN_ITEM_SOURCE_NAMES[source];
-
-  let statusText: string;
-  if (summary.state === "ok") {
-    statusText = gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`;
-  } else if (summary.state === "pending") {
-    statusText = gt`Not checked yet`;
-  } else if (summary.state === "ready") {
-    statusText = gt`Ready to retry`;
-  } else {
-    const durationParts = summary.retryInMs === null ? null : retryDurationParts(summary.retryInMs);
-    const retryDuration =
-      durationParts === null
-        ? null
-        : durationParts.kind === "minutes"
-          ? gt({ context: "minutes, abbreviated" })`${{ count: durationParts.minutes }}m`
-          : durationParts.kind === "hours"
-            ? gt({ context: "hours, abbreviated" })`${{ count: durationParts.hours }}h`
-            : gt({
-                context: "hours and minutes, abbreviated",
-              })`${{ hours: durationParts.hours }}h ${{ minutes: durationParts.minutes }}m`;
-    const count = summary.consecutiveFailures;
-    if (summary.failureKind === "auth_failed") {
-      statusText =
-        retryDuration !== null
-          ? gt`auth failed ×${{ count }} · retry in ${{ duration: retryDuration }}`
-          : gt`auth failed ×${{ count }}`;
-    } else if (summary.failureKind === "rate_limited") {
-      statusText =
-        retryDuration !== null
-          ? gt`rate limited ×${{ count }} · retry in ${{ duration: retryDuration }}`
-          : gt`rate limited ×${{ count }}`;
-    } else {
-      statusText =
-        retryDuration !== null
-          ? gt`failed ×${{ count }} · retry in ${{ duration: retryDuration }}`
-          : gt`failed ×${{ count }}`;
-    }
-  }
-
-  const isRateLimited = summary.state === "error" && summary.failureKind === "rate_limited";
-
-  return (
-    <li
-      className={cn(
-        "grid grid-cols-1 gap-1",
-        summary.state === "error"
-          ? cn(
-              "rounded-md border px-2.5 py-2",
-              isRateLimited
-                ? "border-warning/25 bg-warning/8"
-                : "border-destructive/25 bg-destructive/8",
-            )
-          : "px-1 py-0.5",
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        {summary.state === "ok" ? (
-          <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
-            <span className="size-1.5 rounded-full bg-success" />
-          </span>
-        ) : summary.state === "error" ? (
-          <TriangleAlertIcon
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0",
-              isRateLimited ? "text-warning-foreground" : "text-destructive-foreground",
-            )}
-          />
-        ) : (
-          <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
-            <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-          </span>
-        )}
-        <span className="w-14 shrink-0 font-medium text-foreground">{sourceName}</span>
-        {summary.state === "ok" ? (
-          <>
-            <Badge size="sm" variant="success" className="shrink-0">
-              {gt`ok`}
-            </Badge>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground tabular-nums">
-                    {statusText}
-                  </span>
-                }
-              />
-              <TooltipPopup>{statusText}</TooltipPopup>
-            </Tooltip>
-          </>
-        ) : summary.state === "error" ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="min-w-0 flex-1">
-                  <Badge
-                    size="sm"
-                    variant={isRateLimited ? "warning" : "error"}
-                    className="max-w-full"
-                  >
-                    <span className="truncate">{statusText}</span>
-                  </Badge>
-                </span>
-              }
-            />
-            <TooltipPopup>{statusText}</TooltipPopup>
-          </Tooltip>
-        ) : (
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{statusText}</span>
-        )}
-        {summary.canRetry ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="micro"
-                  variant={isRateLimited ? "warning-outline" : "destructive-outline"}
-                  aria-label={gt`Retry ${{ source: sourceName }}`}
-                  disabled={!canRetry || isRetrying || taskRunning}
-                  onClick={onRetry}
-                >
-                  {gt`Retry`}
-                </Button>
-              }
-            />
-            <TooltipPopup>
-              {gt`Clear backoff so ${{ source: sourceName }} runs on the next check`}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-      </div>
-      {summary.state === "error" && summary.errorDetail !== null ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <p
-                className={cn(
-                  "line-clamp-2 break-words pl-5.5 text-2xs leading-snug",
-                  isRateLimited ? "text-warning-foreground" : "text-destructive-foreground",
-                )}
-              >
-                {`"${summary.errorDetail}"`}
-              </p>
-            }
-          />
-          <TooltipPopup>{summary.errorDetail}</TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {summary.state === "error" && summary.lastSuccessAt !== null ? (
-        <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
-          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
-        </p>
-      ) : null}
-    </li>
-  );
-}
 function OpenItemAddForm({
   environmentId,
   draftThreadId,
@@ -1088,13 +1175,14 @@ function OpenItemAddForm({
   return (
     <form
       ref={form}
-      className="grid gap-2.5 rounded-xl border border-border/70 bg-card/40 p-3.5"
-      onSubmit={submit}
+      onSubmit={(event) => void submit(event)}
+      className="grid grid-cols-1 gap-2.5 rounded-xl border border-border/70 bg-card/45 p-3"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="min-w-48 flex-1">
           <Input
             autoFocus
+            size="sm"
             aria-label={gt`New open item`}
             placeholder={gt`Add an open item`}
             value={title}
@@ -1103,21 +1191,26 @@ function OpenItemAddForm({
             onChange={(event) => setTitle(event.currentTarget.value)}
           />
         </div>
-        <div className="w-40">
+        <div className="w-40 shrink-0">
           <Input
+            size="sm"
             type="date"
             aria-label={gt`Due date`}
+            aria-invalid={dueDateInvalid}
             value={dueDate}
             readOnly={pending}
-            aria-invalid={dueDateInvalid}
             onChange={(event) => setDueDate(event.currentTarget.value)}
           />
         </div>
-        <Button type="submit" disabled={pending || dueDateInvalid || title.trim().length === 0}>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={pending || dueDateInvalid || title.trim().length === 0}
+        >
           {gt`Add`}
         </Button>
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-muted-foreground text-xs">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
         <ToggleGroup
           aria-label={gt`Who owes the next step`}
           variant="segmented"
@@ -1149,371 +1242,4 @@ function OpenItemAddForm({
       </div>
     </form>
   );
-}
-
-export function OpenItemRow({
-  item,
-  now,
-  environmentId,
-  actions,
-  edit,
-  setEdit,
-  layout = "page",
-}: {
-  readonly item: OpenItem;
-  readonly now: Date;
-  readonly environmentId: EnvironmentId | null;
-  readonly actions: OpenItemActions;
-  readonly edit: OpenItemTitleEdit | null;
-  readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly layout?: "page" | "popover";
-}) {
-  const gt = useGT();
-  const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
-  const sourceName = item.source ? OPEN_ITEM_SOURCE_NAMES[item.source.kind] : null;
-  const externalUrl = item.source?.url ?? null;
-  const linkHost = openItemLinkHost(item);
-  const externalExcerpt = item.source?.excerpt ?? null;
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const isDone = item.status === "done";
-  const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
-  const isNeedsAttention =
-    !isDone && !snoozed && (item.direction === "needs_me" || item.direction === "maybe");
-  const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
-  const [snoozeOpen, setSnoozeOpen] = useState(false);
-  const snoozePresets =
-    snoozeOpen && environmentId !== null
-      ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
-        resolveSnoozePresets(new Date(), timestampFormat, environmentId)
-      : [];
-
-  const openExternal = () => {
-    if (externalUrl === null) return;
-    void openInSystemBrowser(externalUrl).catch(() => {
-      toastManager.add(stackedThreadToast({ type: "error", title: gt`Could not open link` }));
-    });
-  };
-
-  const actionControls = canWrite ? (
-    <div className="flex shrink-0 items-center gap-1">
-      {isDone ? (
-        <Button
-          size="compact"
-          variant="outline"
-          onClick={() => void actions.update({ id: item.id, status: "open" })}
-        >
-          {gt`Reopen`}
-        </Button>
-      ) : (
-        <>
-          {snoozed ? (
-            <Button
-              size="compact"
-              variant="ghost-muted"
-              onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
-            >
-              {gt`Wake`}
-            </Button>
-          ) : (
-            <Menu open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-              <MenuTrigger render={<Button size="compact" variant="ghost-muted" />}>
-                {gt`Snooze`}
-              </MenuTrigger>
-              <MenuPopup align="end">
-                {snoozePresets.map((preset) => (
-                  <MenuItem
-                    key={preset.id}
-                    onClick={() => {
-                      if (environmentId === null) return;
-                      const picked = pickSnoozePreset(
-                        snoozePresets,
-                        preset.id,
-                        timestampFormat,
-                        environmentId,
-                      );
-                      if (picked) {
-                        void actions.update({ id: item.id, snoozedUntil: picked.snoozedUntil });
-                      }
-                    }}
-                  >
-                    {preset.label}
-                    <span className="ms-auto ps-4 text-muted-foreground text-xs">
-                      {preset.whenLabel}
-                    </span>
-                  </MenuItem>
-                ))}
-              </MenuPopup>
-            </Menu>
-          )}
-          <Button
-            size="compact"
-            variant="outline"
-            onClick={() => void actions.update({ id: item.id, status: "done" })}
-          >
-            {gt`Done`}
-          </Button>
-          {layout === "page" ? (
-            <Button
-              size="compact"
-              variant="ghost-muted"
-              onClick={() => void actions.remove(item.id)}
-            >
-              {gt`Dismiss`}
-            </Button>
-          ) : null}
-        </>
-      )}
-      <Menu>
-        <MenuTrigger
-          render={<Button size="icon-tiny" variant="ghost-muted" aria-label={gt`More actions`} />}
-        >
-          <MoreHorizontalIcon aria-hidden />
-        </MenuTrigger>
-        <MenuPopup align="end">
-          <MenuItem
-            onClick={() =>
-              setEdit((current) =>
-                current?.id === item.id
-                  ? current
-                  : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
-              )
-            }
-          >
-            {gt`Edit`}
-          </MenuItem>
-          {isDone ? null : (
-            <MenuItem
-              onClick={() =>
-                void actions.update({
-                  id: item.id,
-                  direction: item.direction === "needs_me" ? "waiting_on_other" : "needs_me",
-                })
-              }
-            >
-              {item.direction === "needs_me"
-                ? gt`Move to Waiting on others`
-                : gt`Move to Needs you`}
-            </MenuItem>
-          )}
-          {item.dueAt !== null && !isDone ? (
-            <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
-              {gt`Clear due date`}
-            </MenuItem>
-          ) : null}
-          {layout === "popover" && !isDone ? (
-            <MenuItem variant="destructive" onClick={() => void actions.remove(item.id)}>
-              {gt`Dismiss`}
-            </MenuItem>
-          ) : null}
-        </MenuPopup>
-      </Menu>
-    </div>
-  ) : null;
-
-  return (
-    <li
-      className={cn(
-        "grid min-w-0 grid-cols-1 gap-2 rounded-lg border transition-colors hover:bg-accent/30",
-        layout === "popover" ? "p-3" : "px-3.5 py-3",
-        isNeedsAttention
-          ? "border-border/80 border-l-2 border-l-destructive/75 bg-card/50"
-          : isDone
-            ? "border-border/50 bg-card/20 opacity-80"
-            : "border-border/65 bg-card/35",
-      )}
-    >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
-        <div className="grid min-w-0 flex-1 basis-56 grid-cols-1 gap-1.5">
-          {edit ? (
-            <OpenItemTitleEditor
-              item={item}
-              edit={edit}
-              setEdit={setEdit}
-              onSave={(title) => actions.update({ id: item.id, title })}
-            />
-          ) : (
-            <p
-              className={cn(
-                "line-clamp-2 min-w-0 break-words font-medium text-sm leading-snug",
-                isDone ? "text-muted-foreground line-through" : "text-foreground",
-              )}
-            >
-              {item.title}
-            </p>
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-            <OpenItemSourceBadge source={item.source?.kind ?? null} />
-            {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
-            {item.direction === "maybe" && !isDone ? (
-              <Badge size="sm" variant="warning" className="shrink-0">
-                {gt`Needs review`}
-              </Badge>
-            ) : null}
-            {isDone ? null : (
-              <span className="shrink-0 tabular-nums">
-                {formatRelativeTimeLabel(item.createdAt, now.getTime())}
-              </span>
-            )}
-            {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
-            {snoozed && item.snoozedUntil !== null ? (
-              <Badge size="sm" variant="outline" className="shrink-0">
-                {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-              </Badge>
-            ) : null}
-            {item.threadId !== null && environmentId !== null ? (
-              <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
-            ) : null}
-          </div>
-        </div>
-        {layout === "page" ? actionControls : null}
-      </div>
-      {externalExcerpt !== null ? (
-        <p className="line-clamp-2 min-w-0 break-words text-muted-foreground text-xs leading-relaxed">
-          {externalExcerpt}
-        </p>
-      ) : null}
-      {layout === "popover" ? (
-        externalUrl !== null || actionControls !== null ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/45 pt-2 text-xs">
-            {externalUrl !== null ? (
-              <InlineButton tone="default" onClick={openExternal}>
-                {gt`Open in ${{ source: sourceName ?? "" }}`}
-                <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
-              </InlineButton>
-            ) : null}
-            {actionControls !== null ? <div className="ml-auto">{actionControls}</div> : null}
-          </div>
-        ) : null
-      ) : externalUrl !== null ? (
-        <div className="flex min-w-0 items-center text-xs">
-          <InlineButton tone="default" onClick={openExternal}>
-            {gt`Open in ${{ source: sourceName ?? "" }}`}
-            <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
-          </InlineButton>
-        </div>
-      ) : null}
-    </li>
-  );
-}
-
-export type OpenItemTitleEdit = {
-  readonly id: OpenItem["id"];
-  readonly title: string;
-  readonly saving: boolean;
-  // Each opened editor gets its own session, so a late save can only close the editor that sent it.
-  readonly session: symbol;
-};
-
-function OpenItemTitleEditor({
-  item,
-  edit,
-  setEdit,
-  onSave,
-}: {
-  readonly item: OpenItem;
-  readonly edit: OpenItemTitleEdit;
-  readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly onSave: (title: string) => Promise<boolean>;
-}) {
-  const gt = useGT();
-  const patch = (next: Partial<OpenItemTitleEdit> | null) =>
-    setEdit((current) =>
-      current?.session !== edit.session ? current : next === null ? null : { ...current, ...next },
-    );
-  const save = async () => {
-    const trimmed = edit.title.trim();
-    if (edit.saving) return;
-    if (trimmed.length === 0 || trimmed === item.title) return patch(null);
-    patch({ saving: true });
-    patch((await onSave(trimmed)) ? null : { saving: false });
-  };
-  return (
-    <Input
-      autoFocus
-      size="sm"
-      aria-label={gt`Open item title`}
-      value={edit.title}
-      maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
-      readOnly={edit.saving}
-      onChange={(event) => patch({ title: event.currentTarget.value })}
-      onBlur={() => void save()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") void save();
-        // Closing mid-save would let the late result close a reopened editor.
-        if (event.key === "Escape" && !edit.saving) patch(null);
-      }}
-    />
-  );
-}
-
-function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; readonly now: Date }) {
-  const gt = useGT();
-  const state = openItemDueState(item, now);
-  const date = item.dueAt === null ? "" : formatDueDate(item.dueAt);
-  return (
-    <Badge
-      size="sm"
-      variant={state === "overdue" ? "error" : state === "due_soon" ? "warning" : "outline"}
-    >
-      {state === "overdue" ? gt`Overdue ${{ date }}` : gt`Due ${{ date }}`}
-    </Badge>
-  );
-}
-
-export function OpenItemThreadLink({
-  environmentId,
-  threadId,
-  label,
-  className,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly label?: string;
-  readonly className?: string;
-}) {
-  const gt = useGT();
-  const navigate = useNavigate();
-  const threadRef = scopeThreadRef(environmentId, threadId);
-  const thread = useQuietThreadShell(threadRef);
-  if (thread === null) {
-    if (label !== undefined) {
-      return <span className={cn("min-w-0 truncate", className)}>{label}</span>;
-    }
-    return <span className="italic">{gt`Linked thread not found`}</span>;
-  }
-  return (
-    <button
-      type="button"
-      className={cn(
-        "min-w-0 truncate underline-offset-2 hover:text-foreground hover:underline",
-        className,
-      )}
-      onClick={() =>
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(threadRef),
-        })
-      }
-    >
-      {label ?? thread.title}
-    </button>
-  );
-}
-
-function formatDueDate(iso: string): string {
-  return new Intl.DateTimeFormat(getFormattingLocale(), { month: "short", day: "numeric" }).format(
-    new Date(iso),
-  );
-}
-
-function formatWhen(iso: string): string {
-  return new Intl.DateTimeFormat(getFormattingLocale(), {
-    weekday: "short",
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(new Date(iso));
-}
-
-function formatHistoryDay(iso: string): string {
-  return new Intl.DateTimeFormat(getFormattingLocale(), { weekday: "short" }).format(new Date(iso));
 }

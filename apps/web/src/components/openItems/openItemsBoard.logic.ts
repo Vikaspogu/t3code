@@ -1,4 +1,4 @@
-import { compareOpen } from "@t3tools/client-runtime/state/open-items";
+import { compareOpen, openItemDueState } from "@t3tools/client-runtime/state/open-items";
 import type {
   OpenItem,
   OpenItemSourceHealth,
@@ -181,4 +181,299 @@ export function retryDurationParts(retryInMs: number): RetryDurationParts {
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   return minutes === 0 ? { kind: "hours", hours } : { kind: "hours_minutes", hours, minutes };
+}
+
+export type OpenItemPriority = "now" | "today" | "low";
+
+export const OPEN_ITEM_PRIORITY_ORDER: ReadonlyArray<OpenItemPriority> = ["now", "today", "low"];
+
+export interface OpenItemPriorityOverrideEntry {
+  readonly priority: OpenItemPriority;
+  readonly updatedAt: number;
+}
+
+export type OpenItemPriorityOverrides = Readonly<Record<string, OpenItemPriorityOverrideEntry>>;
+
+export const OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY = "t3code:open-items:priority-overrides:v1";
+const OPEN_ITEM_PRIORITY_OVERRIDES_CAP = 200;
+
+export function openItemSelectionKey(
+  environmentId: string | null | undefined,
+  itemId: OpenItem["id"],
+): string {
+  return `${environmentId ?? ""}:${itemId}`;
+}
+
+/** Due-date priority rule: overdue or due soon -> now, later deadline -> low, none -> today. */
+export function classifyOpenItemPriority(item: OpenItem, now: Date): OpenItemPriority {
+  const dueState = openItemDueState(item, now);
+  if (dueState === "overdue" || dueState === "due_soon") return "now";
+  if (dueState === "later") return "low";
+  return "today";
+}
+
+const OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+function isFreshPriorityOverride(
+  entry: OpenItemPriorityOverrideEntry | undefined,
+  nowMs: number,
+): entry is OpenItemPriorityOverrideEntry {
+  return entry !== undefined && nowMs - entry.updatedAt < OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS;
+}
+
+export function resolveOpenItemPriority(
+  item: OpenItem,
+  now: Date,
+  override: OpenItemPriorityOverrideEntry | undefined,
+): { readonly priority: OpenItemPriority; readonly isManual: boolean } {
+  if (isFreshPriorityOverride(override, now.getTime())) {
+    return { priority: override.priority, isManual: true };
+  }
+  return { priority: classifyOpenItemPriority(item, now), isManual: false };
+}
+
+/** Updates a manual priority override, pruning expired entries and capping total size. */
+export function setOpenItemPriorityOverride(
+  current: OpenItemPriorityOverrides,
+  key: string,
+  priority: OpenItemPriority | null,
+  nowMs: number,
+  cap: number = OPEN_ITEM_PRIORITY_OVERRIDES_CAP,
+): OpenItemPriorityOverrides {
+  const next: Record<string, OpenItemPriorityOverrideEntry> = {};
+  let changed = false;
+  for (const [entryKey, entry] of Object.entries(current)) {
+    if (isFreshPriorityOverride(entry, nowMs)) {
+      next[entryKey] = entry;
+    } else {
+      changed = true;
+    }
+  }
+  if (priority === null) {
+    if (key in next) {
+      delete next[key];
+      changed = true;
+    }
+    return changed ? next : current;
+  }
+  if (cap <= 0) return {};
+  next[key] = { priority, updatedAt: nowMs };
+  const otherKeys = Object.keys(next).filter((entryKey) => entryKey !== key);
+  const dropCount = otherKeys.length + 1 - cap;
+  if (dropCount > 0) {
+    otherKeys.sort((a, b) => (next[a]?.updatedAt ?? 0) - (next[b]?.updatedAt ?? 0));
+    for (let index = 0; index < dropCount; index += 1) {
+      const oldestKey = otherKeys[index];
+      if (oldestKey !== undefined) {
+        delete next[oldestKey];
+      }
+    }
+  }
+  return next;
+}
+
+export function nextPriorityOverrideExpiryMs(
+  overrides: OpenItemPriorityOverrides,
+  nowMs: number,
+): number {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const entry of Object.values(overrides)) {
+    if (!isFreshPriorityOverride(entry, nowMs)) continue;
+    const expiry = entry.updatedAt + OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS;
+    if (expiry < earliest) {
+      earliest = expiry;
+    }
+  }
+  return earliest;
+}
+
+export interface PriorityGroupedNeedsYou {
+  readonly now: ReadonlyArray<OpenItem>;
+  readonly today: ReadonlyArray<OpenItem>;
+  readonly low: ReadonlyArray<OpenItem>;
+}
+
+export function groupNeedsYouByPriority(
+  items: ReadonlyArray<OpenItem>,
+  now: Date,
+  overrides: OpenItemPriorityOverrides,
+  resolveEnvironmentId: (item: OpenItem) => string | null | undefined,
+): PriorityGroupedNeedsYou {
+  const nowItems: OpenItem[] = [];
+  const todayItems: OpenItem[] = [];
+  const lowItems: OpenItem[] = [];
+  for (const item of items) {
+    const key = openItemSelectionKey(resolveEnvironmentId(item), item.id);
+    const { priority } = resolveOpenItemPriority(item, now, overrides[key]);
+    if (priority === "now") {
+      nowItems.push(item);
+    } else if (priority === "low") {
+      lowItems.push(item);
+    } else {
+      todayItems.push(item);
+    }
+  }
+  return { now: nowItems, today: todayItems, low: lowItems };
+}
+
+export interface DoneItemEntry {
+  readonly item: OpenItem;
+  readonly key: string;
+  readonly closedAt: string;
+  readonly closedBy: "agent" | undefined;
+  readonly evidence: string | undefined;
+}
+
+export interface DoneItemsProjection {
+  readonly entries: ReadonlyArray<DoneItemEntry>;
+  readonly activity: ReadonlyArray<OpenItemTransition>;
+  readonly filteredOutUnattributedActivityCount: number;
+}
+
+const COMPLETION_MATCH_WINDOW_MS = 60_000;
+
+/**
+ * Deduplicates live done items in the 7-day window against close transitions.
+ * Current done items are canonical; transitions enrich their matching completion
+ * without duplicating rows, and remaining transitions stay in Activity.
+ */
+export function buildDoneItemsProjection(input: {
+  readonly items: ReadonlyArray<OpenItem>;
+  readonly transitions: ReadonlyArray<OpenItemTransition>;
+  readonly now: Date;
+  readonly sourceFilter: OpenItemsSourceFilter;
+  readonly resolveEnvironmentId: (item: OpenItem) => string | null | undefined;
+}): DoneItemsProjection {
+  const { items, transitions, now, sourceFilter, resolveEnvironmentId } = input;
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+  const weekTransitions = openItemsWeekHistory(transitions, now);
+
+  const itemById = new Map<OpenItem["id"], OpenItem>();
+  for (const item of items) {
+    itemById.set(item.id, item);
+  }
+
+  const transitionsByItemId = new Map<OpenItem["id"], OpenItemTransition[]>();
+  for (const transition of weekTransitions) {
+    const list = transitionsByItemId.get(transition.itemId);
+    if (list === undefined) {
+      transitionsByItemId.set(transition.itemId, [transition]);
+    } else {
+      list.push(transition);
+    }
+  }
+
+  const filteredItems = filterOpenItemsBySource(items, sourceFilter);
+  const doneItems = filteredItems
+    .filter(
+      (item) => item.status === "done" && item.closedAt !== null && at(item.closedAt) >= since,
+    )
+    .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? ""));
+
+  const consumedTransitionIds = new Set<string>();
+  const entries: DoneItemEntry[] = [];
+
+  for (const item of doneItems) {
+    const closedAt = item.closedAt!;
+    const closedMs = at(closedAt);
+    const itemTransitions = transitionsByItemId.get(item.id) ?? [];
+    // Transitions are newest-first; stop at any reopen so prior close cycles never attach.
+    let matched: OpenItemTransition | undefined;
+    for (const transition of itemTransitions) {
+      if (transition.kind === "reopened") break;
+      if (
+        transition.kind === "closed" &&
+        Math.abs(at(transition.createdAt) - closedMs) <= COMPLETION_MATCH_WINDOW_MS
+      ) {
+        matched = transition;
+        break;
+      }
+    }
+    if (matched !== undefined) {
+      consumedTransitionIds.add(matched.id);
+    }
+    const evidence = matched?.evidence?.trim();
+    entries.push({
+      item,
+      key: openItemSelectionKey(resolveEnvironmentId(item), item.id),
+      closedAt,
+      closedBy: matched?.closedBy,
+      evidence: evidence && evidence.length > 0 ? evidence : undefined,
+    });
+  }
+
+  const activity: OpenItemTransition[] = [];
+  let filteredOutUnattributedActivityCount = 0;
+
+  for (const transition of weekTransitions) {
+    if (consumedTransitionIds.has(transition.id)) continue;
+    if (sourceFilter === "all") {
+      activity.push(transition);
+      continue;
+    }
+    const liveItem = itemById.get(transition.itemId);
+    if (liveItem === undefined) {
+      filteredOutUnattributedActivityCount += 1;
+      continue;
+    }
+    if (openItemOrigin(liveItem) === sourceFilter) {
+      activity.push(transition);
+    }
+  }
+
+  return { entries, activity, filteredOutUnattributedActivityCount };
+}
+
+/** Picks the next surviving neighbor after a removed row, or previous if last. */
+export function pickNextSelectionKey(
+  previousOrder: ReadonlyArray<string>,
+  removedKey: string,
+  currentOrder: ReadonlyArray<string>,
+): string | null {
+  if (currentOrder.length === 0) return null;
+  const surviving = new Set(currentOrder);
+  const removedIndex = previousOrder.indexOf(removedKey);
+  if (removedIndex === -1) return currentOrder[0] ?? null;
+  for (let index = removedIndex + 1; index < previousOrder.length; index += 1) {
+    const candidate = previousOrder[index];
+    if (candidate !== undefined && surviving.has(candidate)) return candidate;
+  }
+  for (let index = removedIndex - 1; index >= 0; index -= 1) {
+    const candidate = previousOrder[index];
+    if (candidate !== undefined && surviving.has(candidate)) return candidate;
+  }
+  return currentOrder[0] ?? null;
+}
+
+export interface FailingSourceSummary {
+  readonly source: OpenItemsSourceKind;
+  readonly failureKind: OpenItemSourceFailureKind;
+  readonly consecutiveFailures: number;
+  readonly lastSuccessAt: string | null;
+  readonly retryInMs: number | null;
+}
+
+/** Summarizes failing sources via describeOpenItemSourceHealth for the top alert pill. */
+export function summarizeFailingSources(
+  sourceHealth: ReadonlyArray<OpenItemSourceHealth>,
+  now: Date,
+): ReadonlyArray<FailingSourceSummary> {
+  const bySource = new Map<OpenItemsSourceKind, FailingSourceSummary>();
+  for (const entry of sourceHealth) {
+    const summary = describeOpenItemSourceHealth(entry, now);
+    if (summary.state !== "error") continue;
+    const existing = bySource.get(entry.source);
+    if (existing === undefined || summary.consecutiveFailures > existing.consecutiveFailures) {
+      bySource.set(entry.source, {
+        source: entry.source,
+        failureKind: summary.failureKind,
+        consecutiveFailures: summary.consecutiveFailures,
+        lastSuccessAt: summary.lastSuccessAt,
+        retryInMs: summary.retryInMs,
+      });
+    }
+  }
+  return (["slack", "jira", "outlook"] as const)
+    .map((source) => bySource.get(source))
+    .filter((entry): entry is FailingSourceSummary => entry !== undefined);
 }

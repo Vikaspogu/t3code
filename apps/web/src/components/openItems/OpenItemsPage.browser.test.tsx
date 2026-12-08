@@ -1,3 +1,4 @@
+import "~/index.css";
 import {
   EnvironmentId,
   OpenItemId,
@@ -13,9 +14,9 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useEffect, useState } from "react";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
@@ -28,6 +29,7 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   // Set to hold the next store write open, so a test can act while the request is pending.
   hold: null as Promise<void> | null,
+  failNextWrite: false,
   lastWrite: null as Promise<boolean> | null,
   threads: [] as Array<Record<string, unknown>>,
   copy: vi.fn(),
@@ -41,8 +43,16 @@ vi.mock(import("../../state/openItems"), async () => {
     return () => state.listeners.delete(listener);
   };
   const commit = (items: Array<OpenItem>) => {
+    const hold = state.hold;
+    const shouldFail = state.failNextWrite;
+    if (shouldFail) {
+      state.failNextWrite = false;
+    }
     state.lastWrite = (async () => {
-      await state.hold;
+      await hold;
+      if (shouldFail) {
+        return false;
+      }
       state.items = items;
       for (const listener of state.listeners) listener();
       return true;
@@ -164,10 +174,50 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 import { OpenItemsPage } from "./OpenItemsPage";
 
+const makeItem = (id: string, patch: Partial<OpenItem> = {}): OpenItem => ({
+  id: OpenItemId.make(id),
+  title: id,
+  direction: "needs_me",
+  status: "open",
+  dueAt: null,
+  snoozedUntil: null,
+  threadId: null,
+  createdAt: state.now.toISOString(),
+  updatedAt: state.now.toISOString(),
+  closedAt: null,
+  ...patch,
+});
+
 describe("OpenItemsPage", () => {
-  it("lists threads whose agent waits on you and opens them", async () => {
+  const resetState = () => {
+    window.localStorage.clear();
     state.items = [];
+    state.transitions = [];
+    state.sourceHealth = [];
+    state.tasks = [];
+    state.tasksLoaded = true;
+    state.threads = [];
+    state.hold = null;
+    state.failNextWrite = false;
+    state.lastWrite = null;
     state.navigate.mockClear();
+    state.copy.mockClear();
+  };
+
+  async function openTestEnv(width = 1280, height = 800): Promise<AsyncDisposable> {
+    const previous = { width: window.innerWidth, height: window.innerHeight };
+    resetState();
+    await page.viewport(width, height);
+    return {
+      [Symbol.asyncDispose]: async () => {
+        resetState();
+        await page.viewport(previous.width, previous.height);
+      },
+    };
+  }
+
+  it("lists threads whose agent waits on you and opens them", async () => {
+    await using _env = await openTestEnv();
     const waiting = {
       environmentId: EnvironmentId.make("primary"),
       id: ThreadId.make("thread-1"),
@@ -183,7 +233,6 @@ describe("OpenItemsPage", () => {
     state.threads = [
       waiting,
       { ...waiting, id: ThreadId.make("thread-2"), hasPendingApprovals: false },
-      // Open items live on the primary server, so another environment's thread never lists here.
       { ...waiting, environmentId: EnvironmentId.make("secondary"), title: "Secondary wait" },
     ];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
@@ -191,9 +240,7 @@ describe("OpenItemsPage", () => {
     const section = screen.getByRole("region", { name: "Agents waiting" });
     await expect.element(section.getByText("Needs approval")).toBeVisible();
     expect(section.getByRole("listitem").all()).toHaveLength(1);
-    await expect
-      .element(screen.getByText("Nothing open.", { exact: false }))
-      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Nothing open right now.")).not.toBeInTheDocument();
 
     await userEvent.click(section.getByRole("button", { name: "Relay timeout" }));
     expect(state.navigate).toHaveBeenCalledWith({
@@ -202,51 +249,56 @@ describe("OpenItemsPage", () => {
     });
   });
 
-  it("adds an item, marks it done, and reopens it", async () => {
-    state.threads = [];
-    state.items = [];
+  it("adds an item, marks it done, and reopens it from the Done tab", async () => {
+    await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
     await userEvent.fill(screen.getByLabelText("New open item"), "Reply to Ana");
     await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
 
-    const needsYou = screen.getByRole("region", { name: "Needs you" });
-    await expect.element(needsYou.getByText("Reply to Ana")).toBeVisible();
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Reply to Ana" })).toBeVisible();
 
-    await userEvent.click(needsYou.getByRole("button", { name: "Done", exact: true }));
-    const doneToday = screen.getByRole("region", { name: "Done today" });
-    await expect.element(doneToday.getByText("Reply to Ana")).toBeVisible();
-    await expect.element(needsYou).not.toBeInTheDocument();
-
-    await userEvent.click(doneToday.getByRole("button", { name: "Reopen" }));
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
     await expect
-      .element(screen.getByRole("region", { name: "Needs you" }).getByText("Reply to Ana"))
+      .element(screen.getByText("Nothing needs you right now. Add what you need to follow up on."))
       .toBeVisible();
-    await expect.element(doneToday).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
+    const doneDetail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(doneDetail.getByRole("heading", { name: "Reply to Ana" })).toBeVisible();
+
+    await userEvent.click(doneDetail.getByRole("button", { name: "Reopen" }));
+    await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+    await expect
+      .element(
+        screen.getByRole("complementary", { name: "Item details" }).getByRole("heading", {
+          name: "Reply to Ana",
+        }),
+      )
+      .toBeVisible();
   });
 
-  it("sums up the last 7 days and copies them as Markdown", async () => {
-    state.threads = [];
-    const item = (id: string, patch: Partial<OpenItem>): OpenItem => ({
-      id: OpenItemId.make(id),
-      title: id,
-      direction: "needs_me",
-      status: "open",
-      dueAt: null,
-      snoozedUntil: null,
-      threadId: null,
-      createdAt: new Date(2026, 10, 20).toISOString(),
-      updatedAt: new Date(2026, 10, 20).toISOString(),
-      closedAt: null,
-      ...patch,
-    });
+  it("sums up the last 7 days and copies them as Markdown byte-for-byte", async () => {
+    await using _env = await openTestEnv();
     state.items = [
-      item("Ship relay fix", { status: "done", closedAt: new Date(2026, 11, 1).toISOString() }),
-      item("Old close", { status: "done", closedAt: new Date(2026, 10, 25).toISOString() }),
-      item("Reply to Ana", {}),
-      item("Review from Bo", { direction: "waiting_on_other" }),
+      makeItem("Ship relay fix", {
+        status: "done",
+        closedAt: new Date(2026, 11, 1).toISOString(),
+        createdAt: new Date(2026, 10, 20).toISOString(),
+      }),
+      makeItem("Old close", {
+        status: "done",
+        closedAt: new Date(2026, 10, 25).toISOString(),
+        createdAt: new Date(2026, 10, 20).toISOString(),
+      }),
+      makeItem("Reply to Ana", { createdAt: new Date(2026, 10, 20).toISOString() }),
+      makeItem("Review from Bo", {
+        direction: "waiting_on_other",
+        createdAt: new Date(2026, 10, 20).toISOString(),
+      }),
     ];
-    state.copy.mockClear();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
     const week = screen.getByRole("region", { name: "Last 7 days" });
@@ -273,28 +325,37 @@ describe("OpenItemsPage", () => {
     );
   });
 
-  it("adds an item from a thread with its title and link, then clears the thread from the URL", async () => {
-    state.threads = [];
-    state.items = [];
-    state.navigate.mockClear();
+  it("opens prefilled on draftThreadId, allows collapsing, and clears the thread from the URL on submit", async () => {
+    await using _env = await openTestEnv();
     const threadId = ThreadId.make("thread-1");
     await using screen = await render(<OpenItemsPage draftThreadId={threadId} />);
 
     await expect.element(screen.getByLabelText("New open item")).toHaveValue("Relay timeout");
     await expect.element(screen.getByText("Linked to Relay timeout")).toBeVisible();
+
+    // User can collapse the prefilled form while the same draftThreadId remains in the URL.
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await expect.element(screen.getByLabelText("New open item")).not.toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    await expect.element(screen.getByLabelText("New open item")).toHaveValue("Relay timeout");
     await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
 
     await expect
-      .element(screen.getByRole("region", { name: "Needs you" }).getByText("Relay timeout").first())
+      .element(
+        screen
+          .getByRole("complementary", { name: "Item details" })
+          .getByRole("heading", { name: "Relay timeout" }),
+      )
       .toBeVisible();
     expect(state.items[0]?.threadId).toBe(threadId);
     expect(state.navigate).toHaveBeenCalledWith({ to: "/open-items", search: {}, replace: true });
   });
 
   it("locks the add form and the title editor while their requests are pending", async () => {
-    state.threads = [];
-    state.items = [];
+    await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
     const newItem = screen.getByLabelText("New open item");
 
     let release = () => {};
@@ -306,27 +367,22 @@ describe("OpenItemsPage", () => {
     await expect.element(newItem).toHaveValue("");
     await expect.element(newItem).not.toHaveAttribute("readonly");
 
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    const editor = screen.getByLabelText("Open item title");
+    const editor = detail.getByLabelText("Open item title");
     state.hold = new Promise((resolve) => (release = resolve));
     await userEvent.fill(editor, "Reply to Ana today");
     await userEvent.keyboard("{Enter}");
     await expect.element(editor).toHaveAttribute("readonly");
     await userEvent.keyboard("{Escape}");
     await expect.element(editor).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    await expect.element(editor).toHaveAttribute("readonly");
     release();
-    await expect.element(screen.getByText("Reply to Ana today")).toBeVisible();
-    state.hold = null;
+    await expect.element(detail.getByRole("heading", { name: "Reply to Ana today" })).toBeVisible();
   });
 
   it("leaves the URL alone when an add from a thread finishes after the page closed", async () => {
-    state.threads = [];
-    state.items = [];
-    state.navigate.mockClear();
+    await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={ThreadId.make("thread-1")} />);
     await expect.element(screen.getByLabelText("New open item")).toHaveValue("Relay timeout");
 
@@ -339,64 +395,70 @@ describe("OpenItemsPage", () => {
 
     expect(state.items).toHaveLength(1);
     expect(state.navigate).not.toHaveBeenCalled();
-    state.hold = null;
   });
 
-  it("keeps an unsaved title edit when the item moves to another section", async () => {
-    state.threads = [];
-    state.items = [];
+  it("keeps an unsaved title edit when the item moves to Waiting on others", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("item-1", { title: "Reply to Ana" })];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    await userEvent.fill(screen.getByLabelText("New open item"), "Reply to Ana");
-    await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    await userEvent.fill(screen.getByLabelText("Open item title"), "Reply to Ana today");
 
-    // Another device, or a snooze ending, moves the item while it is being edited.
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    await userEvent.fill(detail.getByLabelText("Open item title"), "Reply to Ana today");
+
+    // Another device moves the item while it is being edited.
     state.items = state.items.map((item) => ({ ...item, direction: "waiting_on_other" }));
     for (const listener of state.listeners) listener();
 
-    const waiting = screen.getByRole("region", { name: "Waiting on others" });
+    await userEvent.click(screen.getByRole("tab", { name: /Waiting on others/ }));
     await expect
-      .element(waiting.getByLabelText("Open item title"))
+      .element(
+        screen
+          .getByRole("complementary", { name: "Item details" })
+          .getByLabelText("Open item title"),
+      )
       .toHaveValue("Reply to Ana today");
   });
 
   it("keeps a reopened title edit when an earlier save finishes", async () => {
-    state.threads = [];
-    state.items = [];
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("item-1", { title: "Reply to Ana" }),
+      makeItem("item-2", { title: "Ping Bo" }),
+    ];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    for (const title of ["Reply to Ana", "Ping Bo"]) {
-      await userEvent.fill(screen.getByLabelText("New open item"), title);
-      await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
-      await expect.element(screen.getByText(title)).toBeVisible();
-    }
-    const openEditor = async (row: number) => {
-      await userEvent.click(screen.getByRole("button", { name: "More actions" }).nth(row));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+
+    const openEditor = async () => {
+      await userEvent.click(detail.getByRole("button", { name: "More actions" }));
       await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     };
 
-    await openEditor(0);
+    await openEditor();
     let release = () => {};
     state.hold = new Promise((resolve) => (release = resolve));
-    await userEvent.fill(screen.getByLabelText("Open item title"), "Reply to Ana today");
+    await userEvent.fill(detail.getByLabelText("Open item title"), "Reply to Ana today");
     await userEvent.keyboard("{Enter}");
-    await openEditor(1);
-    await openEditor(0);
-    await userEvent.fill(screen.getByLabelText("Open item title"), "Reply to Ana tomorrow");
+
+    // Switch to second item and start editing, then switch back to first and reopen editor.
+    await userEvent.click(screen.getByRole("button", { name: /Ping Bo/ }));
+    await openEditor();
+    await userEvent.click(screen.getByRole("button", { name: /Reply to Ana/ }));
+    await openEditor();
+    await userEvent.fill(detail.getByLabelText("Open item title"), "Reply to Ana tomorrow");
     release();
     await state.lastWrite;
 
     await expect
-      .element(screen.getByLabelText("Open item title"))
+      .element(detail.getByLabelText("Open item title"))
       .toHaveValue("Reply to Ana tomorrow");
-    state.hold = null;
   });
 
   it("refuses to add an item with a due date it cannot read", async () => {
-    state.threads = [];
-    state.items = [];
+    await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
     await userEvent.fill(screen.getByLabelText("New open item"), "Reply to Ana");
     const dueDate = screen.getByLabelText("Due date");
     await userEvent.fill(dueDate, "10000-01-01");
@@ -405,24 +467,12 @@ describe("OpenItemsPage", () => {
     await expect.element(screen.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
   });
 
-  it("filters by source, dismisses an item, and lists this week's history", async () => {
-    const stamp = state.now.toISOString();
-    const base = {
-      direction: "needs_me",
-      status: "open",
-      dueAt: null,
-      snoozedUntil: null,
-      threadId: null,
-      createdAt: stamp,
-      updatedAt: stamp,
-      closedAt: null,
-    } as const;
-    state.threads = [];
+  it("filters by source, dismisses an item, deduplicates Done rows, and expands Activity evidence", async () => {
+    await using _env = await openTestEnv();
+    const doneTime = new Date(2026, 11, 2, 11, 0).toISOString();
     state.items = [
-      { ...base, id: OpenItemId.make("local"), title: "Write the release notes" },
-      {
-        ...base,
-        id: OpenItemId.make("jira"),
+      makeItem("local", { title: "Write the release notes" }),
+      makeItem("jira", {
         title: "Answer the PLAT-12 question",
         direction: "maybe",
         source: {
@@ -433,15 +483,20 @@ describe("OpenItemsPage", () => {
           url: "https://jira.example.com/browse/PLAT-12",
           excerpt: "Can you confirm the rollout date?",
         },
-      },
+      }),
+      makeItem("agent-done", {
+        title: "Reply to Priya about rollout",
+        status: "done",
+        closedAt: doneTime,
+      }),
     ];
     state.transitions = [
       {
-        id: "t-2",
+        id: "t-done-match",
         itemId: OpenItemId.make("agent-done"),
         title: "Reply to Priya about rollout",
         kind: "closed",
-        createdAt: new Date(2026, 11, 2, 11, 0).toISOString(),
+        createdAt: doneTime,
         closedBy: "agent",
         evidence: "Priya: reviewed, thanks — shipping today.",
       },
@@ -453,63 +508,165 @@ describe("OpenItemsPage", () => {
         createdAt: new Date(2026, 11, 1, 14, 0).toISOString(),
       },
       {
-        id: "t-1",
-        itemId: OpenItemId.make("old"),
+        id: "t-deleted-close",
+        itemId: OpenItemId.make("deleted-1"),
         title: "Merged the docs fix",
         kind: "closed",
         createdAt: new Date(2026, 11, 2, 9, 0).toISOString(),
+        closedBy: "agent",
+        evidence: "Merged #410 into main.",
       },
       {
-        id: "t-0",
+        id: "t-old",
         itemId: OpenItemId.make("older"),
         title: "Too old to show",
         kind: "dismissed",
         createdAt: new Date(2026, 10, 20, 9, 0).toISOString(),
       },
     ];
-    try {
-      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-      const needsYou = screen.getByRole("region", { name: "Needs you" });
-      await expect.element(needsYou.getByText("Needs review")).toBeInTheDocument();
-      await expect
-        .element(needsYou.getByRole("button", { name: "Open in Jira" }))
-        .toBeInTheDocument();
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
-      await userEvent.click(screen.getByRole("button", { name: "Jira", exact: true }));
-      await expect.element(needsYou.getByText("Write the release notes")).not.toBeInTheDocument();
-      await expect.element(needsYou.getByText("Answer the PLAT-12 question")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Jira", exact: true }));
+    await expect.element(screen.getByText("Write the release notes")).not.toBeInTheDocument();
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText("Needs review")).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Open in Jira" })).toBeVisible();
 
-      await userEvent.click(needsYou.getByRole("button", { name: "Dismiss" }));
-      await expect.poll(() => state.items.map((item) => item.id)).toEqual(["local"]);
+    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await vi.waitFor(() => {
+      expect(state.items.map((item) => item.id)).toEqual(["local", "agent-done"]);
+    });
 
-      const history = screen.getByRole("region", { name: "This week" });
-      await expect.element(history.getByText("Reply to Priya about rollout")).toBeInTheDocument();
-      await expect.element(history.getByText("Closed by agent · Wed")).toBeInTheDocument();
-      await expect
-        .element(history.getByText('Evidence: "Priya: reviewed, thanks — shipping today."'))
-        .toBeInTheDocument();
-      await expect.element(history.getByText("Review Jira PLAT-123")).toBeInTheDocument();
-      await expect.element(history.getByText("Reopened · Tue")).toBeInTheDocument();
-      const expandButton = history.getByRole("button", { name: "Expand" });
-      await expect.element(expandButton).toHaveAttribute("aria-expanded", "false");
-      await userEvent.click(expandButton);
-      const collapseButton = history.getByRole("button", { name: "Collapse" });
-      await expect.element(collapseButton).toHaveAttribute("aria-expanded", "true");
-      await userEvent.click(collapseButton);
-      await expect
-        .element(history.getByRole("button", { name: "Expand" }))
-        .toHaveAttribute("aria-expanded", "false");
-      await expect.element(history.getByText("Merged the docs fix")).toBeInTheDocument();
-      expect(history.getByText("Too old to show").elements()).toHaveLength(0);
-    } finally {
-      state.transitions = [];
-    }
+    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
+    const doneDetail = screen.getByRole("complementary", { name: "Item details" });
+    await expect
+      .element(doneDetail.getByText('Evidence: "Priya: reviewed, thanks — shipping today."'))
+      .toBeVisible();
+
+    const activityRegion = screen.getByRole("region", { name: "Activity" });
+    await userEvent.click(activityRegion.getByRole("button", { name: /Activity/ }));
+    await expect.element(activityRegion.getByText("Review Jira PLAT-123")).toBeVisible();
+    await expect.element(activityRegion.getByText("Merged the docs fix")).toBeVisible();
+    expect(activityRegion.getByText("Reply to Priya about rollout").elements()).toHaveLength(0);
+    expect(activityRegion.getByText("Too old to show").elements()).toHaveLength(0);
+
+    const expandButton = activityRegion.getByRole("button", { name: "Expand" });
+    await expect.element(expandButton).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(expandButton);
+    const collapseButton = activityRegion.getByRole("button", { name: "Collapse" });
+    await expect.element(collapseButton).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(collapseButton);
+    await expect
+      .element(activityRegion.getByRole("button", { name: "Expand" }))
+      .toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("supports keyboard triage, priority overrides, and keeps selection when a mutation fails", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("first", { title: "First item" }),
+      makeItem("second", { title: "Second item" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const firstRow = screen.getByRole("button", { name: /First item/ });
+    await userEvent.click(firstRow);
+    await userEvent.keyboard("{ArrowDown}");
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Second item" })).toBeVisible();
+
+    // Move Second item to Now via keyboard '1' and verify it stays selected in Now band.
+    await userEvent.keyboard("1");
+    await expect.element(screen.getByRole("region", { name: "Now" })).toBeVisible();
+    await expect.element(detail.getByRole("heading", { name: "Second item" })).toBeVisible();
+
+    // Failed Done mutation must not advance selection.
+    state.failNextWrite = true;
+    await userEvent.keyboard("e");
+    await state.lastWrite;
+    await expect.element(detail.getByRole("heading", { name: "Second item" })).toBeVisible();
+
+    // Successful Done mutation advances selection to the surviving item.
+    await userEvent.keyboard("e");
+    await expect.element(detail.getByRole("heading", { name: "First item" })).toBeVisible();
+  });
+
+  it("shows a failing source alert pill that focuses Sources and collapses raw diagnostics", async () => {
+    await using _env = await openTestEnv();
+    const stamp = state.now.toISOString();
+    state.items = [
+      makeItem("outlook-1", {
+        title: "Review PSIRT bug",
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "conv-1",
+          messageId: "msg-1",
+          url: "https://outlook.office.com/mail/id/1",
+          excerpt: "Please review the S3 bucket findings.",
+        },
+      }),
+    ];
+    state.tasks = [
+      {
+        id: ScheduledTaskId.make("task-1"),
+        title: "Work follow-ups",
+        prompt: "Check follow-ups",
+        enabled: true,
+        openItemsEnabled: true,
+        lastRunStatus: "succeeded",
+        lastRunAt: new Date(2026, 11, 3, 9, 48).toISOString(),
+        nextRunAt: null,
+        lastRunError: null,
+        threadId: null,
+      } as ScheduledTask,
+    ];
+    state.sourceHealth = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "slack",
+        lastSuccessAt: new Date(2026, 11, 3, 3, 0).toISOString(),
+        consecutiveFailures: 2,
+        nextAllowedAt: new Date(2026, 11, 3, 10, 35).toISOString(),
+        lastError: "rate_limited: HTTP 429 on slack-cli",
+      },
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "outlook",
+        lastSuccessAt: stamp,
+        consecutiveFailures: 0,
+        nextAllowedAt: null,
+        lastError: null,
+      },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const alertButton = screen.getByRole("button", { name: /Slack may be missing items/ });
+    await expect.element(alertButton).toBeVisible();
+    await userEvent.click(alertButton);
+
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect
+      .element(sources.getByText("rate_limited: HTTP 429 on slack-cli"))
+      .not.toBeInTheDocument();
+    const diagButton = sources.getByRole("button", { name: "Diagnostics" });
+    await userEvent.click(diagButton);
+    await expect.element(sources.getByText(/HTTP 429 on slack-cli/)).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Slack", exact: true }));
+    await expect.element(screen.getByText("No items from Slack here.")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show all sources" }));
+    await expect
+      .element(
+        screen
+          .getByRole("complementary", { name: "Item details" })
+          .getByRole("heading", { name: "Review PSIRT bug" }),
+      )
+      .toBeVisible();
   });
 
   it("shows the empty state and Sources section on the full page", async () => {
-    state.threads = [];
-    state.items = [];
-    state.transitions = [];
+    await using _env = await openTestEnv();
     state.tasks = [
       {
         id: ScheduledTaskId.make("task-1"),
@@ -534,100 +691,27 @@ describe("OpenItemsPage", () => {
         lastError: null,
       },
     ];
-    try {
-      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-      await expect
-        .element(screen.getByText("Nothing open. Add what you need to follow up on."))
-        .toBeVisible();
-      const sources = screen.getByRole("region", { name: "Sources" });
-      await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
-      await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
-      await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
-    } finally {
-      state.tasks = [];
-      state.sourceHealth = [];
-    }
-  });
-
-  it("shows configured source filter pills even when items come from one source", async () => {
-    const stamp = state.now.toISOString();
-    state.threads = [];
-    state.items = [
-      {
-        id: OpenItemId.make("outlook-1"),
-        title: "Review PSIRT bug",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-        source: {
-          kind: "outlook",
-          scheduledTaskId: ScheduledTaskId.make("task-1"),
-          conversationKey: "conv-1",
-          messageId: "msg-1",
-          url: "https://outlook.office.com/mail/id/1",
-          excerpt: "Please review the S3 bucket findings.",
-        },
-      },
-    ];
-    state.sourceHealth = [
-      {
-        scheduledTaskId: ScheduledTaskId.make("task-1"),
-        source: "slack",
-        lastSuccessAt: null,
-        consecutiveFailures: 1,
-        nextAllowedAt: null,
-        lastError: "rate_limited",
-      },
-      {
-        scheduledTaskId: ScheduledTaskId.make("task-1"),
-        source: "outlook",
-        lastSuccessAt: stamp,
-        consecutiveFailures: 0,
-        nextAllowedAt: null,
-        lastError: null,
-      },
-    ];
-    try {
-      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-      await userEvent.click(screen.getByRole("button", { name: "Slack", exact: true }));
-      await expect.element(screen.getByText("No open items from Slack.")).toBeVisible();
-      await expect.element(screen.getByText("Review PSIRT bug")).not.toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: "Outlook", exact: true }));
-      await expect.element(screen.getByText("Review PSIRT bug")).toBeVisible();
-    } finally {
-      state.sourceHealth = [];
-    }
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await expect.element(screen.getByText("Nothing open right now.")).toBeVisible();
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
+    await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
+    await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
   });
 
   it("hides the empty sources hint until scheduled tasks finish loading", async () => {
-    state.threads = [];
-    state.items = [];
-    state.transitions = [];
-    state.tasks = [];
+    await using _env = await openTestEnv();
     state.tasksLoaded = false;
-    try {
-      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-      const sources = screen.getByRole("region", { name: "Sources" });
-      await expect.element(sources).toBeVisible();
-      expect(
-        sources.getByText("No sources. Turn on Send to Open items in a scheduled task.").elements(),
-      ).toHaveLength(0);
-    } finally {
-      state.tasksLoaded = true;
-    }
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect.element(sources).toBeVisible();
+    expect(
+      sources.getByText("No sources. Turn on Send to Open items in a scheduled task.").elements(),
+    ).toHaveLength(0);
   });
 
   it("hides Refresh and offers Set up source when no Open items tasks exist", async () => {
-    state.threads = [];
-    state.items = [];
-    state.transitions = [];
-    state.tasks = [];
-    state.tasksLoaded = true;
+    await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const sources = screen.getByRole("region", { name: "Sources" });
     expect(sources.getByRole("button", { name: "Refresh" }).elements()).toHaveLength(0);
@@ -635,6 +719,530 @@ describe("OpenItemsPage", () => {
     expect(state.navigate).toHaveBeenCalledWith({
       to: "/settings/scheduled-tasks",
       search: { environmentId: EnvironmentId.make("primary") },
+    });
+  });
+
+  it("switches between list and detail with Back focus restoration inside a narrow container", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [makeItem("narrow-1", { title: "Narrow container item" })];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const rowButton = screen.getByRole("button", { name: /Narrow container item/ });
+    await expect.element(rowButton).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "Item details" }).elements()).toHaveLength(0);
+
+    await userEvent.click(rowButton);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail).toBeVisible();
+    expect(rowButton.elements()).toHaveLength(0);
+    await userEvent.click(detail.getByRole("button", { name: "Back" }));
+    await expect.element(rowButton).toBeVisible();
+    await expect.element(rowButton).toHaveFocus();
+  });
+
+  it("targets the focused row for keyboard triage and keeps a reprioritized default row selected", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("focus-1", { title: "First item" }),
+      makeItem("focus-2", { title: "Second item" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    // S6: moving the default-selected first row to a lower band keeps it selected in detail.
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "First item" })).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "Can wait" }));
+    await expect.element(detail.getByRole("heading", { name: "First item" })).toBeVisible();
+
+    // S1: tabbing/focusing another row and pressing `e` completes that focused row, not the selected one.
+    const secondRow = screen.getByRole("button", { name: /Second item/ });
+    (secondRow.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("e");
+    await expect
+      .poll(() => state.items.find((entry) => entry.id === "focus-2")?.status)
+      .toBe("done");
+    expect(state.items.find((entry) => entry.id === "focus-1")?.status).toBe("open");
+  });
+
+  it("opens snoozed item details even when the active tab is empty, and opens the row snooze menu on narrow layouts", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("snoozed-only", {
+        title: "Snoozed item only",
+        snoozedUntil: new Date(2026, 11, 4, 9, 0).toISOString(),
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await expect
+      .element(screen.getByText("Nothing needs you right now. Add what you need to follow up on."))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Snoozed/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Snoozed item only/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Snoozed item only" })).toBeVisible();
+
+    // Wake it so it appears in Needs you on narrow layout, then press `s` on the list row.
+    await userEvent.click(detail.getByRole("button", { name: "Wake" }));
+    await userEvent.click(detail.getByRole("button", { name: "Back" }));
+    const openRow = screen.getByRole("button", { name: /Snoozed item only/ });
+    (openRow.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("s");
+    const menu = screen.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    const rect = menu.element().getBoundingClientRect();
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+  });
+
+  it("keeps pending Add form submission locked across collapse and hides failed task errors behind Diagnostics", async () => {
+    await using _env = await openTestEnv();
+    state.tasks = [
+      {
+        id: ScheduledTaskId.make("task-1"),
+        title: "Work follow-ups",
+        prompt: "Check follow-ups",
+        enabled: false,
+        openItemsEnabled: true,
+        lastRunStatus: "failed",
+        lastRunAt: new Date(2026, 11, 3, 9, 48).toISOString(),
+        nextRunAt: null,
+        lastRunError: "raw stack trace secret-error-token",
+        threadId: null,
+      } as ScheduledTask,
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={ThreadId.make("thread-1")} />);
+
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect.element(sources.getByText("Paused", { exact: true })).toBeVisible();
+    await expect.element(sources.getByText("Failed", { exact: true })).toBeVisible();
+    expect(sources.getByText(/secret-error-token/).elements()).toHaveLength(0);
+    await userEvent.click(sources.getByRole("button", { name: "Diagnostics" }));
+    await expect.element(sources.getByText(/secret-error-token/)).toBeVisible();
+
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    await expect.element(screen.getByLabelText("New open item")).toHaveAttribute("readonly");
+    release();
+    await state.lastWrite;
+    expect(state.items).toHaveLength(1);
+  });
+
+  it("guards focus across narrow Enter, band disclosures, pending Done, Auto band expand, and View in Done", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("now-item", {
+        title: "Urgent Slack incident",
+        source: {
+          kind: "slack",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "slack-1",
+          messageId: "msg-1",
+          url: "https://slack.com/archives/C1/p1",
+          excerpt: "Alert",
+        },
+        dueAt: new Date(2026, 11, 2, 9, 0).toISOString(),
+      }),
+      makeItem("now-other", {
+        title: "Other urgent item",
+        dueAt: new Date(2026, 11, 2, 10, 0).toISOString(),
+      }),
+      makeItem("today-item", {
+        title: "Outlook follow-up",
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "outlook-2",
+          messageId: "msg-2",
+          url: "https://outlook.office.com/mail/id/2",
+          excerpt: "Check in",
+        },
+      }),
+      makeItem("done-outlook", {
+        title: "Closed Outlook item",
+        status: "done",
+        closedAt: new Date(2026, 11, 3, 9, 0).toISOString(),
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "outlook-3",
+          messageId: "msg-3",
+          url: "https://outlook.office.com/mail/id/3",
+          excerpt: "Closed item",
+        },
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    // S14: pressing `e` while focused on a priority-band disclosure does not complete an item.
+    const bandToggle = screen
+      .getByRole("region", { name: "Now" })
+      .getByRole("button", { name: /^Now\b/ });
+    (bandToggle.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("e");
+    expect(state.items.find((entry) => entry.id === "now-item")?.status).toBe("open");
+
+    // S12: on narrow layout, pressing Enter on a row focuses Back inside the detail pane.
+    const firstRow = screen.getByRole("button", { name: /Urgent Slack incident/ });
+    (firstRow.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    const backButton = screen.getByRole("button", { name: "Back" });
+    await expect.element(backButton).toBeVisible();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(backButton.element());
+    });
+
+    // S15: move item to Can wait, collapse Now, click Auto -> Now expands and item stays selected.
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "Can wait" }));
+    await userEvent.click(backButton);
+    await userEvent.click(
+      screen.getByRole("region", { name: "Now" }).getByRole("button", { name: /^Now\b/ }),
+    );
+    await expect
+      .element(screen.getByRole("region", { name: "Now" }).getByRole("button", { name: /^Now\b/ }))
+      .toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(screen.getByRole("button", { name: /Urgent Slack incident/ }));
+    await userEvent.click(detail.getByRole("button", { name: "Auto" }));
+    await expect
+      .element(detail.getByRole("heading", { name: "Urgent Slack incident" }))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await expect
+      .element(screen.getByRole("region", { name: "Now" }).getByRole("button", { name: /^Now\b/ }))
+      .toHaveAttribute("aria-expanded", "true");
+
+    // S13: pending Done does not steal focus if user starts typing in Add.
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    const urgentRow = screen.getByRole("button", { name: /Urgent Slack incident/ });
+    (urgentRow.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("e");
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    const addInput = screen.getByLabelText("New open item");
+    (addInput.element() as HTMLInputElement).focus();
+    release();
+    await state.lastWrite;
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(addInput.element());
+    });
+
+    // S16: View in Done clears source filter and focuses the Done tab.
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("button", { name: "Slack" }));
+    await userEvent.click(screen.getByRole("button", { name: "View in Done" }));
+    const doneTab = screen.getByRole("tab", { name: /Done/ });
+    await expect.element(doneTab).toHaveAttribute("aria-selected", "true");
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(doneTab.element());
+    });
+    await expect.element(screen.getByRole("button", { name: /Closed Outlook item/ })).toBeVisible();
+  });
+
+  it("confirms Needs review items, ignores repeated e keydown, keeps active source filter clearable, and keeps focus on visible controls", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("maybe-1", {
+        title: "Review triage item",
+        direction: "maybe",
+        source: {
+          kind: "slack",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "slack-m1",
+          messageId: "msg-m1",
+          url: "https://slack.com/archives/C1/pm1",
+          excerpt: "Maybe needs you",
+        },
+      }),
+      makeItem("outlook-1", {
+        title: "Second item for edit",
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "outlook-o1",
+          messageId: "msg-o1",
+          url: "https://outlook.office.com/mail/id/o1",
+          excerpt: "Outlook item",
+        },
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    // S17: Needs review item offers Move to Needs you and confirms direction -> needs_me.
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "Move to Needs you" }));
+    await expect
+      .poll(() => state.items.find((entry) => entry.id === "maybe-1")?.direction)
+      .toBe("needs_me");
+
+    // S18: repeated `e` keydown does not complete the item.
+    const firstRow = screen.getByRole("button", { name: /Review triage item/ });
+    (firstRow.element() as HTMLButtonElement).focus();
+    firstRow
+      .element()
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "e", repeat: true, bubbles: true }));
+    expect(state.items.find((entry) => entry.id === "maybe-1")?.status).toBe("open");
+
+    // S13 (wide): delayed Done on item 1 never steals focus while user edits item 2.
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: /Second item for edit/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    const editInput = detail.getByRole("textbox");
+    await expect.element(editInput).toBeVisible();
+    (editInput.element() as HTMLInputElement).focus();
+    release();
+    await state.lastWrite;
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(editInput.element());
+    });
+
+    await userEvent.keyboard("{Escape}");
+  });
+
+  it("keeps the All filter button available when available sources shrink to the selected source", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("slack-only", {
+        title: "Dismissable Slack item",
+        source: {
+          kind: "slack",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "slack-s1",
+          messageId: "msg-s1",
+          url: "https://slack.com/archives/C1/ps1",
+          excerpt: "Slack",
+        },
+      }),
+      makeItem("outlook-only", {
+        title: "Remaining Outlook item",
+        source: {
+          kind: "outlook",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "outlook-s2",
+          messageId: "msg-s2",
+          url: "https://outlook.office.com/mail/id/s2",
+          excerpt: "Outlook",
+        },
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(screen.getByRole("button", { name: "Outlook" }));
+    release();
+    await state.lastWrite;
+
+    await expect.element(screen.getByRole("button", { name: "All" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Outlook" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Slack" }).elements()).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "All" }));
+    await vi.waitFor(() => {
+      expect(screen.getByRole("button", { name: "All" }).elements()).toHaveLength(0);
+    });
+    expect(screen.getByRole("button", { name: "Outlook" }).elements()).toHaveLength(0);
+  });
+
+  it("focuses the visible Back button after completing an item in narrow detail view", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("narrow-1", { title: "Narrow first" }),
+      makeItem("narrow-2", { title: "Narrow second" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Narrow first/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    await expect.element(detail.getByRole("heading", { name: "Narrow second" })).toBeVisible();
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(detail.getByRole("button", { name: "Back" }).element());
+  });
+
+  it("keeps another tab's detail pane open when a delayed Done settles on the sole Needs you item", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("solo-needs", { title: "Only needs you" }),
+      makeItem("waiting-item", { title: "Waiting detail target", direction: "waiting_on_other" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Only needs you/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    await userEvent.click(detail.getByRole("button", { name: "Back" }));
+    await userEvent.click(screen.getByRole("tab", { name: /Waiting on others/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Waiting detail target/ }));
+    await expect
+      .element(detail.getByRole("heading", { name: "Waiting detail target" }))
+      .toBeVisible();
+    release();
+    await state.lastWrite;
+    await expect
+      .poll(() => state.items.find((entry) => entry.id === "solo-needs")?.status)
+      .toBe("done");
+    await expect
+      .element(detail.getByRole("heading", { name: "Waiting detail target" }))
+      .toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Back" })).toBeVisible();
+  });
+
+  it("does not steal focus when ArrowDown switches narrow detail while Done is pending", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("arrow-1", { title: "Arrow first" }),
+      makeItem("arrow-2", { title: "Arrow second" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Arrow first/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    const doneBtn = detail.getByRole("button", { name: "Done", exact: true });
+    await userEvent.click(doneBtn);
+    doneBtn
+      .element()
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await expect.element(detail.getByRole("heading", { name: "Arrow second" })).toBeVisible();
+    (doneBtn.element() as HTMLButtonElement).focus();
+    using _timers = fakeTimers();
+    release();
+    await state.lastWrite;
+    await act(async () => {
+      vi.runOnlyPendingTimers();
+    });
+    expect(document.activeElement).toBe(doneBtn.element());
+  });
+
+  it("preserves pending removal focus when pressing ArrowDown at the boundary on a sole narrow item", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [makeItem("sole-boundary", { title: "Sole boundary item" })];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Sole boundary item/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    let release = () => {};
+    state.hold = new Promise((resolve) => (release = resolve));
+    const doneBtn = detail.getByRole("button", { name: "Done", exact: true });
+    await userEvent.click(doneBtn);
+    doneBtn
+      .element()
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    release();
+    await state.lastWrite;
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("tab", { name: /Needs you/ }).element());
+    });
+  });
+
+  it("closes narrow detail on Escape and restores focus to the selected row", async () => {
+    await using _env = await openTestEnv(480, 800);
+    state.items = [
+      makeItem("esc-1", { title: "Escape target row" }),
+      makeItem("esc-2", { title: "Escape sibling row" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const row = screen.getByRole("button", { name: /Escape target row/ });
+    await userEvent.click(row);
+    const backButton = screen.getByRole("button", { name: "Back" });
+    await expect.element(backButton).toBeVisible();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(backButton.element());
+    });
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(row).toBeVisible();
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(row.element());
+    });
+  });
+
+  it("advances selection when an earlier overlapping mutation fails before a newer removal succeeds", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("overlap-1", { title: "Overlap first item" }),
+      makeItem("overlap-2", { title: "Overlap second item" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Overlap first item" })).toBeVisible();
+
+    let releaseFirst = () => {};
+    state.hold = new Promise((resolve) => (releaseFirst = resolve));
+    state.failNextWrite = true;
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    const firstWrite = state.lastWrite;
+
+    let releaseSecond = () => {};
+    state.hold = new Promise((resolve) => (releaseSecond = resolve));
+    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    const secondWrite = state.lastWrite;
+
+    releaseFirst();
+    await firstWrite;
+    releaseSecond();
+    await secondWrite;
+
+    await expect
+      .element(detail.getByRole("heading", { name: "Overlap second item" }))
+      .toBeVisible();
+    const secondRow = screen.getByRole("button", { name: /Overlap second item/ });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(secondRow.element());
+    });
+  });
+
+  it("advances to successor when an earlier overlapping mutation succeeds before a newer removal fails", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("seq-1", { title: "Sequence first item" }),
+      makeItem("seq-2", { title: "Sequence middle item" }),
+      makeItem("seq-3", { title: "Sequence third item" }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: /Sequence middle item/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect
+      .element(detail.getByRole("heading", { name: "Sequence middle item" }))
+      .toBeVisible();
+
+    let releaseFirst = () => {};
+    state.hold = new Promise((resolve) => (releaseFirst = resolve));
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    const firstWrite = state.lastWrite;
+
+    let releaseSecond = () => {};
+    state.hold = new Promise((resolve) => (releaseSecond = resolve));
+    state.failNextWrite = true;
+    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    const secondWrite = state.lastWrite;
+
+    releaseFirst();
+    await firstWrite;
+    releaseSecond();
+    await secondWrite;
+
+    await expect
+      .element(detail.getByRole("heading", { name: "Sequence third item" }))
+      .toBeVisible();
+    const thirdRow = screen.getByRole("button", { name: /Sequence third item/ });
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(thirdRow.element());
     });
   });
 });

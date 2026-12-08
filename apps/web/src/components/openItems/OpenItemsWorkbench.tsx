@@ -1,0 +1,640 @@
+import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contracts";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  RotateCcwIcon,
+  XIcon,
+} from "lucide-react";
+import { useGT } from "gt-react";
+import { type Dispatch, type RefObject, type SetStateAction, useRef, useState } from "react";
+
+import { cn } from "~/lib/utils";
+
+import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { Badge } from "../ui/badge";
+import { Button, InlineButton } from "../ui/button";
+import {
+  type DoneItemEntry,
+  type DoneItemsProjection,
+  OPEN_ITEM_PRIORITY_ORDER,
+  OPEN_ITEM_SOURCE_NAMES,
+  type OpenItemPriority,
+  openItemSelectionKey,
+  type OpenItemsSourceFilter,
+  type PriorityGroupedNeedsYou,
+} from "./openItemsBoard.logic";
+import { OpenItemDetailPane } from "./OpenItemDetailPane";
+import {
+  formatHistoryDay,
+  formatWhen,
+  OPEN_ITEM_SOURCE_COLORS,
+  type OpenItemActions,
+  OpenItemDueBadge,
+  OpenItemSnoozeMenu,
+  type OpenItemTitleEdit,
+} from "./OpenItemsShared";
+
+export type OpenItemsTab = "needs-you" | "waiting" | "done";
+export type OpenItemSnoozeMenuTarget =
+  | { readonly kind: "detail" }
+  | { readonly kind: "row"; readonly key: string };
+
+export function OpenItemsWorkbench({
+  tab,
+  sourceFilter,
+  needsYouByPriority,
+  waitingItems,
+  doneProjection,
+  snoozedItems,
+  selectedItem,
+  selectedKey,
+  selectedEnvironmentId,
+  selectedPriority,
+  selectedIsManualPriority,
+  selectedDoneMeta,
+  detailOpen,
+  collapsedBands,
+  onToggleBand,
+  onExpandBand,
+  onSelect,
+  onBackToList,
+  onSetPriority,
+  onResetSourceFilter,
+  now,
+  actions,
+  edit,
+  setEdit,
+  snoozeMenuTarget,
+  onSnoozeMenuTargetChange,
+  detailContainerRef,
+  resolveEnvironmentId,
+  onBeforeRemoveSelected,
+  onAfterRemoveSelected,
+  registerRowButton,
+  onListKeyDown,
+}: {
+  readonly tab: OpenItemsTab;
+  readonly sourceFilter: OpenItemsSourceFilter;
+  readonly needsYouByPriority: PriorityGroupedNeedsYou;
+  readonly waitingItems: ReadonlyArray<OpenItem>;
+  readonly doneProjection: DoneItemsProjection;
+  readonly snoozedItems: ReadonlyArray<OpenItem>;
+  readonly selectedItem: OpenItem | null;
+  readonly selectedKey: string | null;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly selectedPriority: OpenItemPriority | null;
+  readonly selectedIsManualPriority: boolean;
+  readonly selectedDoneMeta: DoneItemEntry | null;
+  readonly detailOpen: boolean;
+  readonly collapsedBands: ReadonlySet<OpenItemPriority>;
+  readonly onToggleBand: (band: OpenItemPriority) => void;
+  readonly onExpandBand: (band: OpenItemPriority) => void;
+  readonly onSelect: (key: string, openDetail: boolean) => void;
+  readonly onBackToList: () => void;
+  readonly onSetPriority: (priority: OpenItemPriority | null) => void;
+  readonly onResetSourceFilter: () => void;
+  readonly now: Date;
+  readonly actions: OpenItemActions;
+  readonly edit: OpenItemTitleEdit | null;
+  readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
+  readonly snoozeMenuTarget: OpenItemSnoozeMenuTarget | null;
+  readonly onSnoozeMenuTargetChange: (target: OpenItemSnoozeMenuTarget | null) => void;
+  readonly detailContainerRef: RefObject<HTMLDivElement | null>;
+  readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
+  readonly onBeforeRemoveSelected: (key: string) => number;
+  readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
+  readonly registerRowButton: (key: string, element: HTMLButtonElement | null) => void;
+  readonly onListKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+}) {
+  const gt = useGT();
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [expandedActivityIds, setExpandedActivityIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const bandRefs = useRef<Partial<Record<OpenItemPriority, HTMLElement | null>>>({});
+
+  const priorityMeta: Record<
+    OpenItemPriority,
+    {
+      readonly label: string;
+      readonly dotClass: string;
+      readonly badgeVariant: "error" | "warning" | "secondary";
+    }
+  > = {
+    now: {
+      label: gt({ context: "priority band, urgent" })`Now`,
+      dotClass: "bg-destructive",
+      badgeVariant: "error",
+    },
+    today: {
+      label: gt({ context: "priority band, normal" })`Today`,
+      dotClass: "bg-warning",
+      badgeVariant: "warning",
+    },
+    low: {
+      label: gt({ context: "priority band, low" })`Can wait`,
+      dotClass: "bg-info",
+      badgeVariant: "secondary",
+    },
+  };
+
+  const nonEmptyBands = OPEN_ITEM_PRIORITY_ORDER.filter(
+    (band) => needsYouByPriority[band].length > 0,
+  );
+
+  const jumpToBand = (band: OpenItemPriority) => {
+    onExpandBand(band);
+    bandRefs.current[band]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  const toggleActivityEvidence = (id: string) => {
+    setExpandedActivityIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const tabHasItems =
+    tab === "needs-you"
+      ? nonEmptyBands.length > 0
+      : tab === "waiting"
+        ? waitingItems.length > 0
+        : doneProjection.entries.length > 0 ||
+          doneProjection.activity.length > 0 ||
+          doneProjection.filteredOutUnattributedActivityCount > 0;
+
+  const sourceFilterLabel =
+    sourceFilter === "all"
+      ? ""
+      : sourceFilter === "t3"
+        ? gt`T3 agent`
+        : OPEN_ITEM_SOURCE_NAMES[sourceFilter];
+
+  const emptyMessage =
+    sourceFilter !== "all"
+      ? gt`No items from ${{ source: sourceFilterLabel }} here.`
+      : tab === "needs-you"
+        ? gt`Nothing needs you right now. Add what you need to follow up on.`
+        : tab === "waiting"
+          ? gt`Nothing waiting on others.`
+          : gt`Nothing completed in the last 7 days.`;
+
+  const renderOpenCompactRow = (item: OpenItem, doneEntry?: DoneItemEntry) => {
+    const itemEnvId = resolveEnvironmentId(item);
+    const key = openItemSelectionKey(itemEnvId, item.id);
+    const isSelected = key === selectedKey;
+    const isDone = item.status === "done";
+    const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
+    const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
+    const sourceKind = item.source?.kind ?? null;
+    const sourceLabel = sourceKind === null ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[sourceKind];
+
+    const runQuickRemoval = (mutation: () => Promise<boolean>) => {
+      const token = isSelected ? onBeforeRemoveSelected(key) : null;
+      void mutation().then((ok) => {
+        if (token !== null) onAfterRemoveSelected(key, ok, token);
+      });
+    };
+
+    return (
+      <li
+        key={key}
+        data-open-item-key={key}
+        className={cn(
+          "group relative flex min-w-0 items-center gap-2 border-b border-border/45 px-3 py-2 transition-colors last:border-b-0",
+          isSelected
+            ? "bg-accent/55 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-primary"
+            : "hover:bg-accent/25",
+        )}
+      >
+        <button
+          ref={(element) => registerRowButton(key, element)}
+          type="button"
+          aria-current={isSelected ? "true" : undefined}
+          onClick={() => onSelect(key, true)}
+          className="grid min-w-0 flex-1 grid-cols-1 gap-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {isDone ? (
+              <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
+            ) : null}
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate font-medium text-sm leading-snug",
+                isDone ? "text-muted-foreground line-through" : "text-foreground",
+              )}
+            >
+              {item.title}
+            </span>
+          </span>
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+            <span className="inline-flex shrink-0 items-center gap-1">
+              <span
+                aria-hidden
+                className="size-1.5 rounded-full"
+                style={
+                  sourceKind !== null
+                    ? { backgroundColor: OPEN_ITEM_SOURCE_COLORS[sourceKind] }
+                    : undefined
+                }
+              />
+              <span>{sourceLabel}</span>
+            </span>
+            {isDone && doneEntry ? (
+              <span className="shrink-0 tabular-nums">
+                {doneEntry.closedBy === "agent"
+                  ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
+                  : gt`Done · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`}
+              </span>
+            ) : (
+              <span className="shrink-0 tabular-nums">
+                {formatRelativeTimeLabel(item.createdAt, now.getTime())}
+              </span>
+            )}
+            {item.direction === "maybe" && !isDone ? (
+              <Badge size="sm" variant="warning" className="shrink-0">
+                {gt`Needs review`}
+              </Badge>
+            ) : null}
+            {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
+            {snoozed && item.snoozedUntil !== null ? (
+              <Badge size="sm" variant="outline" className="shrink-0">
+                {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
+              </Badge>
+            ) : null}
+          </span>
+        </button>
+
+        {canWrite ? (
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-1 transition-opacity",
+              isSelected || (snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key)
+                ? "opacity-100"
+                : "opacity-100 @min-[42rem]/open-items:opacity-0 @min-[42rem]/open-items:group-hover:opacity-100 @min-[42rem]/open-items:group-focus-within:opacity-100",
+            )}
+          >
+            {isDone ? (
+              <Button
+                size="micro"
+                variant="outline"
+                onClick={() =>
+                  runQuickRemoval(() => actions.update({ id: item.id, status: "open" }))
+                }
+              >
+                {gt`Reopen`}
+              </Button>
+            ) : snoozed ? (
+              <Button
+                size="micro"
+                variant="outline"
+                onClick={() =>
+                  runQuickRemoval(() => actions.update({ id: item.id, snoozedUntil: null }))
+                }
+              >
+                {gt`Wake`}
+              </Button>
+            ) : (
+              <>
+                <Button
+                  size="micro"
+                  variant="outline"
+                  onClick={() =>
+                    runQuickRemoval(() => actions.update({ id: item.id, status: "done" }))
+                  }
+                >
+                  {gt`Done`}
+                </Button>
+                <OpenItemSnoozeMenu
+                  itemId={item.id}
+                  environmentId={itemEnvId}
+                  actions={actions}
+                  open={snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key}
+                  onOpenChange={(open) =>
+                    onSnoozeMenuTargetChange(open ? { kind: "row", key } : null)
+                  }
+                  size="micro"
+                  variant="ghost-muted"
+                  onSnoozeRequested={isSelected ? () => onBeforeRemoveSelected(key) : undefined}
+                  onSnoozeSettled={
+                    isSelected
+                      ? (ok, token) => {
+                          if (token !== undefined) {
+                            onAfterRemoveSelected(key, ok, token);
+                          }
+                        }
+                      : undefined
+                  }
+                />
+              </>
+            )}
+          </div>
+        ) : null}
+      </li>
+    );
+  };
+
+  const kindLabels: Record<OpenItemTransition["kind"], string> = {
+    closed: gt`Done`,
+    reopened: gt`Reopened`,
+    dismissed: gt`Dismissed`,
+  };
+
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3">
+      {tab === "needs-you" && nonEmptyBands.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-muted-foreground">{gt`Jump:`}</span>
+          {nonEmptyBands.map((band) => {
+            const meta = priorityMeta[band];
+            return (
+              <Button
+                key={band}
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                onClick={() => jumpToBand(band)}
+              >
+                <span aria-hidden className={cn("size-1.5 rounded-full", meta.dotClass)} />
+                <span>{meta.label}</span>
+                <span className="text-muted-foreground tabular-nums">
+                  {needsYouByPriority[band].length}
+                </span>
+              </Button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {!tabHasItems && selectedItem === null ? (
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-border/60 border-dashed px-4 py-8 text-center text-muted-foreground text-sm">
+          <p>{emptyMessage}</p>
+          {sourceFilter !== "all" ? (
+            <Button type="button" size="xs" variant="outline" onClick={onResetSourceFilter}>
+              {gt`Show all sources`}
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <div
+          className="grid min-w-0 grid-cols-1 gap-3.5 @min-[42rem]/open-items:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] @min-[42rem]/open-items:items-start"
+          onKeyDown={onListKeyDown}
+        >
+          <div
+            className={cn("min-w-0", detailOpen ? "hidden @min-[42rem]/open-items:block" : "block")}
+          >
+            {!tabHasItems ? (
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-border/60 border-dashed px-4 py-8 text-center text-muted-foreground text-sm">
+                <p>{emptyMessage}</p>
+                {sourceFilter !== "all" ? (
+                  <Button type="button" size="xs" variant="outline" onClick={onResetSourceFilter}>
+                    {gt`Show all sources`}
+                  </Button>
+                ) : null}
+              </div>
+            ) : tab === "needs-you" ? (
+              <div className="overflow-hidden rounded-xl border border-border/70 bg-card/30">
+                {nonEmptyBands.map((band) => {
+                  const items = needsYouByPriority[band];
+                  const meta = priorityMeta[band];
+                  const collapsed = collapsedBands.has(band);
+                  return (
+                    <section
+                      key={band}
+                      ref={(element) => {
+                        bandRefs.current[band] = element;
+                      }}
+                      aria-label={meta.label}
+                      className="border-b border-border/60 last:border-b-0"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={!collapsed}
+                        onClick={() => onToggleBand(band)}
+                        className="flex w-full items-center gap-2 bg-muted/25 px-3 py-2 text-left font-medium text-xs transition-colors hover:bg-muted/40"
+                      >
+                        {collapsed ? (
+                          <ChevronRightIcon
+                            aria-hidden
+                            className="size-3.5 text-muted-foreground"
+                          />
+                        ) : (
+                          <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                        )}
+                        <span aria-hidden className={cn("size-1.5 rounded-full", meta.dotClass)} />
+                        <span className="text-foreground">{meta.label}</span>
+                        <Badge size="sm" variant={meta.badgeVariant}>
+                          <span className="tabular-nums">{items.length}</span>
+                        </Badge>
+                      </button>
+                      {!collapsed ? (
+                        <ul className="grid grid-cols-1">
+                          {items.map((item) => renderOpenCompactRow(item))}
+                        </ul>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </div>
+            ) : tab === "waiting" ? (
+              <div className="overflow-hidden rounded-xl border border-border/70 bg-card/30">
+                <ul className="grid grid-cols-1">
+                  {waitingItems.map((item) => renderOpenCompactRow(item))}
+                </ul>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3">
+                {doneProjection.entries.length > 0 ? (
+                  <div className="overflow-hidden rounded-xl border border-border/70 bg-card/30">
+                    <ul className="grid grid-cols-1">
+                      {doneProjection.entries.map((entry) =>
+                        renderOpenCompactRow(entry.item, entry),
+                      )}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {doneProjection.activity.length > 0 ||
+                doneProjection.filteredOutUnattributedActivityCount > 0 ? (
+                  <section
+                    aria-label={gt`Activity`}
+                    className="overflow-hidden rounded-xl border border-border/65 bg-card/25"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={activityOpen}
+                      onClick={() => setActivityOpen((open) => !open)}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
+                    >
+                      {activityOpen ? (
+                        <ChevronDownIcon aria-hidden className="size-3.5" />
+                      ) : (
+                        <ChevronRightIcon aria-hidden className="size-3.5" />
+                      )}
+                      <span>{gt`Activity`}</span>
+                      <Badge size="sm" variant="outline">
+                        <span className="tabular-nums">{doneProjection.activity.length}</span>
+                      </Badge>
+                      <span className="ml-auto text-muted-foreground/80">
+                        {gt`Reopened, dismissed & older closes`}
+                      </span>
+                    </button>
+                    {activityOpen ? (
+                      <div className="border-t border-border/50">
+                        {doneProjection.activity.length > 0 ? (
+                          <ul className="grid divide-y divide-border/45">
+                            {doneProjection.activity.map((transition) => {
+                              const closedByAgent =
+                                transition.kind === "closed" && transition.closedBy === "agent";
+                              const evidence = transition.evidence?.trim() ?? "";
+                              const hasEvidence = evidence.length > 0;
+                              const expanded = expandedActivityIds.has(transition.id);
+                              const statusSummary = `${closedByAgent ? gt`Closed by agent` : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
+                              return (
+                                <li key={transition.id} className="grid gap-1.5 px-3 py-2 text-xs">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    {transition.kind === "closed" ? (
+                                      <CheckIcon
+                                        aria-hidden
+                                        className="size-3.5 shrink-0 text-success-foreground"
+                                      />
+                                    ) : transition.kind === "reopened" ? (
+                                      <RotateCcwIcon
+                                        aria-hidden
+                                        className="size-3.5 shrink-0 text-info-foreground"
+                                      />
+                                    ) : (
+                                      <XIcon
+                                        aria-hidden
+                                        className="size-3.5 shrink-0 text-muted-foreground"
+                                      />
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                      {transition.title}
+                                    </span>
+                                    {closedByAgent ? (
+                                      <Badge size="sm" variant="info" className="shrink-0">
+                                        {statusSummary}
+                                      </Badge>
+                                    ) : (
+                                      <span className="shrink-0 text-muted-foreground">
+                                        {statusSummary}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {hasEvidence ? (
+                                    <div className="ml-5.5 flex min-w-0 items-start gap-2 rounded-md border-l-2 border-info/50 bg-muted/35 px-2.5 py-1.5 text-muted-foreground text-xs">
+                                      <span
+                                        className={
+                                          expanded
+                                            ? "min-w-0 flex-1 whitespace-pre-wrap break-words"
+                                            : "min-w-0 flex-1 truncate"
+                                        }
+                                      >
+                                        {gt`Evidence: "${{ quote: evidence }}"`}
+                                      </span>
+                                      <InlineButton
+                                        tone="muted"
+                                        aria-expanded={expanded}
+                                        onClick={() => toggleActivityEvidence(transition.id)}
+                                      >
+                                        {expanded ? gt`Collapse` : gt`Expand`}
+                                      </InlineButton>
+                                    </div>
+                                  ) : null}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        ) : null}
+                        {doneProjection.filteredOutUnattributedActivityCount > 0 ? (
+                          <p className="border-t border-border/45 px-3 py-2 text-muted-foreground text-xs">
+                            {gt`History entries without a linked item are shown under All.`}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </section>
+                ) : null}
+              </div>
+            )}
+          </div>
+
+          <div
+            ref={detailContainerRef}
+            data-open-item-detail-key={selectedKey ?? ""}
+            className={cn(
+              "min-w-0 @min-[42rem]/open-items:sticky @min-[42rem]/open-items:top-4",
+              detailOpen ? "block" : "hidden @min-[42rem]/open-items:block",
+            )}
+          >
+            <OpenItemDetailPane
+              item={selectedItem}
+              itemKey={selectedKey}
+              environmentId={selectedEnvironmentId}
+              now={now}
+              actions={actions}
+              edit={edit}
+              setEdit={setEdit}
+              priority={selectedPriority}
+              isManualPriority={selectedIsManualPriority}
+              onSetPriority={onSetPriority}
+              doneMeta={selectedDoneMeta}
+              snoozeMenuOpen={snoozeMenuTarget?.kind === "detail"}
+              onSnoozeMenuOpenChange={(open) =>
+                onSnoozeMenuTargetChange(open ? { kind: "detail" } : null)
+              }
+              onBack={detailOpen ? onBackToList : undefined}
+              onBeforeRemoveSelected={onBeforeRemoveSelected}
+              onAfterRemoveSelected={onAfterRemoveSelected}
+            />
+          </div>
+        </div>
+      )}
+
+      {snoozedItems.length > 0 ? (
+        <section
+          aria-label={gt`Snoozed`}
+          className={cn(
+            "overflow-hidden rounded-xl border border-border/65 bg-card/25",
+            detailOpen && "hidden @min-[42rem]/open-items:block",
+          )}
+        >
+          <button
+            type="button"
+            aria-expanded={snoozedOpen}
+            onClick={() => setSnoozedOpen((open) => !open)}
+            className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
+          >
+            {snoozedOpen ? (
+              <ChevronDownIcon aria-hidden className="size-3.5" />
+            ) : (
+              <ChevronRightIcon aria-hidden className="size-3.5" />
+            )}
+            <ClockIcon aria-hidden className="size-3.5" />
+            <span>{gt`Snoozed`}</span>
+            <Badge size="sm" variant="outline">
+              <span className="tabular-nums">{snoozedItems.length}</span>
+            </Badge>
+            <span className="ml-auto text-muted-foreground/80">
+              {gt`Hidden from Needs you until wake time`}
+            </span>
+          </button>
+          {snoozedOpen ? (
+            <ul className="grid grid-cols-1 border-t border-border/50">
+              {snoozedItems.map((item) => renderOpenCompactRow(item))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}
