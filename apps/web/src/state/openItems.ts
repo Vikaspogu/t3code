@@ -19,7 +19,11 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
-import { nextSourceHealthWake } from "../components/openItems/openItemsBoard.logic";
+import {
+  nextPriorityOverrideExpiryMs,
+  nextSourceHealthWake,
+  type OpenItemPriorityOverrides,
+} from "../components/openItems/openItemsBoard.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { usePrimarySettings } from "../hooks/useSettings";
@@ -165,12 +169,16 @@ const sourceHealthKey = (
 export function useOpenItemsClock(
   items: ReadonlyArray<OpenItem>,
   threads: ReadonlyArray<Pick<ThreadSnoozeShell, "snoozedUntil">> = [],
+  priorityOverrides?: OpenItemPriorityOverrides,
 ): Date {
   const [clockMs, setClockMs] = useState(() => Date.now());
   const now = new Date(clockMs);
   const boundaryMs = nextOpenItemsBoundary(items, now).getTime();
   const wakeMs = nextThreadWake(threads, now);
-  const boundaryPassed = useDeadlinePassed(boundaryMs < wakeMs ? boundaryMs : wakeMs);
+  const overrideExpiryMs = priorityOverrides
+    ? nextPriorityOverrideExpiryMs(priorityOverrides, clockMs)
+    : Number.POSITIVE_INFINITY;
+  const boundaryPassed = useDeadlinePassed(Math.min(boundaryMs, wakeMs, overrideExpiryMs));
   if (boundaryPassed) setClockMs(() => Date.now());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a sleeping laptop delays timers; focus re-reads the wall clock
   useEffect(() => {

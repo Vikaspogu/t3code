@@ -8,15 +8,24 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildDoneItemsProjection,
+  classifyOpenItemPriority,
   describeOpenItemSourceHealth,
   filterOpenItemsBySource,
+  groupNeedsYouByPriority,
   groupOpenItemsBoard,
   nextSourceHealthWake,
   openItemOrigins,
-  openItemsFilterOrigins,
+  openItemSelectionKey,
   openItemsBoardBadge,
+  openItemsFilterOrigins,
   openItemsWeekHistory,
+  pickNextSelectionKey,
+  nextPriorityOverrideExpiryMs,
+  resolveOpenItemPriority,
   retryDurationParts,
+  setOpenItemPriorityOverride,
+  summarizeFailingSources,
 } from "./openItemsBoard.logic";
 
 const now = new Date(2026, 11, 3, 10, 0);
@@ -281,5 +290,255 @@ describe("nextSourceHealthWake", () => {
     expect(nextSourceHealthWake([{ nextAllowedAt: null }], now.getTime())).toBe(
       Number.POSITIVE_INFINITY,
     );
+  });
+});
+
+describe("priority classification and overrides", () => {
+  it("classifies overdue and due-soon items as now, later deadlines as low, and undated items as today", () => {
+    const overdue = item("overdue", { dueAt: iso(new Date(2026, 11, 2, 12, 0)) });
+    const dueSoon = item("soon", { dueAt: iso(new Date(2026, 11, 3, 23, 59)) });
+    const later = item("later", { dueAt: iso(new Date(2026, 11, 10, 12, 0)) });
+    const undated = item("undated", { dueAt: null });
+
+    expect(classifyOpenItemPriority(overdue, now)).toBe("now");
+    expect(classifyOpenItemPriority(dueSoon, now)).toBe("now");
+    expect(classifyOpenItemPriority(later, now)).toBe("low");
+    expect(classifyOpenItemPriority(undated, now)).toBe("today");
+  });
+
+  it("applies manual overrides per environment + item id, prunes expired entries, and enforces cap even on backward clock skew", () => {
+    const baseMs = now.getTime();
+    let overrides = {};
+    overrides = setOpenItemPriorityOverride(overrides, "env-a:item-1", "now", baseMs - 1000, 2);
+    overrides = setOpenItemPriorityOverride(overrides, "env-b:item-1", "low", baseMs - 500, 2);
+    overrides = setOpenItemPriorityOverride(overrides, "env-a:item-2", "today", baseMs, 2);
+
+    expect(overrides).toEqual({
+      "env-b:item-1": { priority: "low", updatedAt: baseMs - 500 },
+      "env-a:item-2": { priority: "today", updatedAt: baseMs },
+    });
+
+    // Backward clock skew: inserting with a timestamp older than existing entries still enforces cap.
+    const skewed = setOpenItemPriorityOverride(overrides, "env-c:item-3", "now", baseMs - 2000, 2);
+    expect(Object.keys(skewed)).toHaveLength(2);
+    expect(skewed["env-c:item-3"]).toEqual({ priority: "now", updatedAt: baseMs - 2000 });
+    expect(skewed["env-a:item-2"]).toEqual({ priority: "today", updatedAt: baseMs });
+
+    const cleared = setOpenItemPriorityOverride(overrides, "env-b:item-1", null, baseMs + 100, 2);
+    expect(cleared).toEqual({
+      "env-a:item-2": { priority: "today", updatedAt: baseMs },
+    });
+
+    const fresh = resolveOpenItemPriority(item("item-1"), now, {
+      priority: "now",
+      updatedAt: baseMs - 1000,
+    });
+    expect(fresh).toEqual({ priority: "now", isManual: true });
+
+    const sixteenDaysMs = 16 * 24 * 60 * 60 * 1000;
+    const expiredEntry = { priority: "now" as const, updatedAt: baseMs - sixteenDaysMs };
+    expect(resolveOpenItemPriority(item("item-1"), now, expiredEntry)).toEqual({
+      priority: "today",
+      isManual: false,
+    });
+
+    const groupedWithExpired = groupNeedsYouByPriority(
+      [item("item-1")],
+      now,
+      { "env-a:item-1": expiredEntry },
+      () => "env-a",
+    );
+    expect(groupedWithExpired.now).toEqual([]);
+    expect(groupedWithExpired.today.map((entry) => entry.id)).toEqual(["item-1"]);
+
+    const pruned = setOpenItemPriorityOverride(
+      { "env-a:stale": expiredEntry, "env-a:fresh": { priority: "low", updatedAt: baseMs } },
+      "env-a:other",
+      null,
+      baseMs,
+    );
+    expect(pruned).toEqual({ "env-a:fresh": { priority: "low", updatedAt: baseMs } });
+  });
+
+  it("computes the earliest fresh override expiry boundary for the page clock", () => {
+    const baseMs = now.getTime();
+    const overrides = {
+      "env-a:expired": { priority: "now" as const, updatedAt: baseMs - 15 * 24 * 60 * 60 * 1000 },
+      "env-a:later": { priority: "low" as const, updatedAt: baseMs - 1_000 },
+      "env-a:sooner": { priority: "now" as const, updatedAt: baseMs - 10_000 },
+    };
+    expect(nextPriorityOverrideExpiryMs(overrides, baseMs)).toBe(
+      baseMs - 10_000 + 14 * 24 * 60 * 60 * 1000,
+    );
+    expect(
+      nextPriorityOverrideExpiryMs(
+        { "env-a:expired": { priority: "now", updatedAt: baseMs - 15 * 24 * 60 * 60 * 1000 } },
+        baseMs,
+      ),
+    ).toBe(Number.POSITIVE_INFINITY);
+    const exactBoundaryMs = baseMs - 10_000 + 14 * 24 * 60 * 60 * 1000;
+    expect(
+      resolveOpenItemPriority(item("item-1"), new Date(exactBoundaryMs), overrides["env-a:sooner"]),
+    ).toEqual({ priority: "today", isManual: false });
+    expect(
+      nextPriorityOverrideExpiryMs({ "env-a:sooner": overrides["env-a:sooner"] }, exactBoundaryMs),
+    ).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it("groups Needs you items by priority while respecting cross-environment keys", () => {
+    const itemA = item("shared-id");
+    const itemB = item("other-id");
+    const overrides = setOpenItemPriorityOverride(
+      {},
+      openItemSelectionKey("env-b", itemA.id),
+      "now",
+      now.getTime(),
+    );
+
+    const envAGrouped = groupNeedsYouByPriority([itemA, itemB], now, overrides, () => "env-a");
+    expect(envAGrouped.now).toEqual([]);
+    expect(envAGrouped.today.map((entry) => entry.id)).toEqual(["shared-id", "other-id"]);
+
+    const envBGrouped = groupNeedsYouByPriority([itemA, itemB], now, overrides, () => "env-b");
+    expect(envBGrouped.now.map((entry) => entry.id)).toEqual(["shared-id"]);
+    expect(envBGrouped.today.map((entry) => entry.id)).toEqual(["other-id"]);
+  });
+});
+
+describe("buildDoneItemsProjection", () => {
+  it("deduplicates live done items against matching close transitions without duplicating in activity", () => {
+    const closedTime = new Date(2026, 11, 2, 11, 0);
+    const doneItem = item("pr-1", {
+      status: "done",
+      closedAt: iso(closedTime),
+      source: slack,
+    });
+    const closeTransition: OpenItemTransition = {
+      id: "t-close",
+      itemId: doneItem.id,
+      title: doneItem.title,
+      kind: "closed",
+      createdAt: iso(closedTime),
+      closedBy: "agent",
+      evidence: "Merged #8515 into main.",
+    };
+    const dismissedTransition: OpenItemTransition = {
+      id: "t-dismiss",
+      itemId: OpenItemId.make("gone"),
+      title: "Dismissed item",
+      kind: "dismissed",
+      createdAt: iso(new Date(2026, 11, 2, 9, 0)),
+    };
+
+    const projection = buildDoneItemsProjection({
+      items: [doneItem],
+      transitions: [closeTransition, dismissedTransition],
+      now,
+      sourceFilter: "all",
+      resolveEnvironmentId: () => "env-1",
+    });
+
+    expect(projection.entries).toHaveLength(1);
+    expect(projection.entries[0]?.closedBy).toBe("agent");
+    expect(projection.entries[0]?.evidence).toBe("Merged #8515 into main.");
+    expect(projection.activity.map((entry) => entry.id)).toEqual(["t-dismiss"]);
+  });
+
+  it("does not attach stale agent evidence from an earlier close cycle after reopen and manual reclose", () => {
+    const firstClose = new Date(2026, 11, 1, 9, 0);
+    const reopenTime = new Date(2026, 11, 1, 12, 0);
+    const secondClose = new Date(2026, 11, 2, 15, 0);
+    const doneItem = item("cycle-1", { status: "done", closedAt: iso(secondClose) });
+    const transitions: ReadonlyArray<OpenItemTransition> = [
+      {
+        id: "t-old-close",
+        itemId: doneItem.id,
+        title: doneItem.title,
+        kind: "closed",
+        createdAt: iso(firstClose),
+        closedBy: "agent",
+        evidence: "Old agent evidence",
+      },
+      {
+        id: "t-reopen",
+        itemId: doneItem.id,
+        title: doneItem.title,
+        kind: "reopened",
+        createdAt: iso(reopenTime),
+      },
+    ];
+
+    const projection = buildDoneItemsProjection({
+      items: [doneItem],
+      transitions,
+      now,
+      sourceFilter: "all",
+      resolveEnvironmentId: () => "env-1",
+    });
+
+    expect(projection.entries).toHaveLength(1);
+    expect(projection.entries[0]?.closedBy).toBeUndefined();
+    expect(projection.entries[0]?.evidence).toBeUndefined();
+    expect(projection.activity.map((entry) => entry.id)).toEqual(["t-reopen", "t-old-close"]);
+  });
+
+  it("tracks unattributed activity entries when a source filter is active", () => {
+    const orphan: OpenItemTransition = {
+      id: "t-orphan",
+      itemId: OpenItemId.make("deleted-item"),
+      title: "Old item",
+      kind: "closed",
+      createdAt: iso(new Date(2026, 11, 2, 9, 0)),
+    };
+    const projection = buildDoneItemsProjection({
+      items: [],
+      transitions: [orphan],
+      now,
+      sourceFilter: "slack",
+      resolveEnvironmentId: () => "env-1",
+    });
+
+    expect(projection.entries).toEqual([]);
+    expect(projection.activity).toEqual([]);
+    expect(projection.filteredOutUnattributedActivityCount).toBe(1);
+  });
+});
+
+describe("pickNextSelectionKey", () => {
+  it("picks the next surviving neighbor, or previous if last, or null when empty", () => {
+    expect(pickNextSelectionKey(["a", "b", "c"], "b", ["a", "c"])).toBe("c");
+    expect(pickNextSelectionKey(["a", "b", "c"], "c", ["a", "b"])).toBe("b");
+    expect(pickNextSelectionKey(["a"], "a", [])).toBeNull();
+  });
+});
+
+describe("summarizeFailingSources", () => {
+  it("returns failing sources in canonical order using describeOpenItemSourceHealth", () => {
+    const health: ReadonlyArray<OpenItemSourceHealth> = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "outlook",
+        lastSuccessAt: iso(now),
+        consecutiveFailures: 0,
+        nextAllowedAt: null,
+        lastError: null,
+      },
+      {
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        source: "slack",
+        lastSuccessAt: iso(new Date(now.getTime() - 3_600_000)),
+        consecutiveFailures: 3,
+        nextAllowedAt: iso(new Date(now.getTime() + 1_800_000)),
+        lastError: "rate_limited: HTTP 429",
+      },
+    ];
+
+    const failing = summarizeFailingSources(health, now);
+    expect(failing).toHaveLength(1);
+    expect(failing[0]).toMatchObject({
+      source: "slack",
+      failureKind: "rate_limited",
+      consecutiveFailures: 3,
+    });
   });
 });
