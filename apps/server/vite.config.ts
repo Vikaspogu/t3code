@@ -109,10 +109,13 @@ export default mergeConfig(
                 "Optional kerberos import changed; update the CLI packaging transform.",
               );
             }
-            return code.replace(
-              staticImport,
-              "kerberos = await import(/* @vite-ignore */ ['kerberos'].join());",
-            );
+            return {
+              code: code.replace(
+                staticImport,
+                'kerberos = (await import("node:module")).createRequire(import.meta.url)("kerberos");',
+              ),
+              map: null,
+            };
           },
         },
         {
