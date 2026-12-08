@@ -359,4 +359,29 @@ describe("ScheduledTasksSettings", () => {
     await create.click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
+  it("shows the Slack live events toggle for Open items tasks and saves opt-out", async () => {
+    setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New task" }).click();
+    expect(page.getByRole("switch", { name: "Use Slack live events" }).query()).toBeNull();
+
+    await page.getByRole("switch", { name: "Send to Open items" }).click();
+    const slackToggle = page.getByRole("switch", { name: "Use Slack live events" });
+    await expect.element(slackToggle).toBeVisible();
+    await expect.element(slackToggle).toHaveAttribute("aria-checked", "true");
+
+    await slackToggle.click();
+    await expect.element(slackToggle).toHaveAttribute("aria-checked", "false");
+
+    await page.getByRole("button", { name: "Create task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          openItemsEnabled: true,
+          openItemsSlackSocketEnabled: false,
+        }),
+      }),
+    );
+  });
 });

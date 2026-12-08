@@ -3186,6 +3186,8 @@ export const layerWsRpc = (
             Effect.andThen(openItems.delete(input)),
           ),
         [WS_METHODS.openItemsRetrySource]: (input) => openItems.retrySource(input),
+        [WS_METHODS.openItemsSlackConfigure]: (input) => openItems.configureSlackSocket(input),
+        [WS_METHODS.openItemsSlackDisconnect]: (_input) => openItems.disconnectSlackSocket(),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

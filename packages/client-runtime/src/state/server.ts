@@ -2571,6 +2571,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:open-item:retry-source",
       tag: WS_METHODS.openItemsRetrySource,
     }),
+    configureOpenItemsSlack: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:slack-configure",
+      tag: WS_METHODS.openItemsSlackConfigure,
+    }),
+    disconnectOpenItemsSlack: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:slack-disconnect",
+      tag: WS_METHODS.openItemsSlackDisconnect,
+    }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",
       tag: WS_METHODS.scheduledTasksUpsert,

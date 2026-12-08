@@ -116,12 +116,35 @@ export const OpenItemSourceHealth = Schema.Struct({
 });
 export type OpenItemSourceHealth = typeof OpenItemSourceHealth.Type;
 
+export const OpenItemsSlackSocketState = Schema.Literals([
+  "disabled",
+  "connecting",
+  "connected",
+  "auth_failed",
+  "error",
+]);
+export type OpenItemsSlackSocketState = typeof OpenItemsSlackSocketState.Type;
+
+export const OpenItemsSlackSocketStatus = Schema.Struct({
+  configured: Schema.Boolean,
+  state: OpenItemsSlackSocketState,
+  workspaceUrl: Schema.NullOr(Schema.String),
+  selfUserId: Schema.NullOr(Schema.String),
+  selfUserName: Schema.NullOr(Schema.String),
+  lastConnectedAt: Schema.NullOr(IsoDateTime),
+  lastEventAt: Schema.NullOr(IsoDateTime),
+  pendingEventsCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type OpenItemsSlackSocketStatus = typeof OpenItemsSlackSocketStatus.Type;
+
 export const OpenItemListResult = Schema.Struct({
   /** Every open item, plus items closed within the server's recent window. */
   items: ForwardCompatibleArray(OpenItem),
   /** Close, reopen, and dismiss events in the same recent window. */
   transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
   sourceHealth: Schema.optionalKey(ForwardCompatibleArray(OpenItemSourceHealth)),
+  slackSocket: Schema.optionalKey(OpenItemsSlackSocketStatus),
 });
 export type OpenItemListResult = typeof OpenItemListResult.Type;
 
@@ -210,6 +233,26 @@ export const OpenItemRetrySourceInput = Schema.Struct({
   source: OpenItemsSourceKind,
 });
 export type OpenItemRetrySourceInput = typeof OpenItemRetrySourceInput.Type;
+
+const SlackAppToken = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value: string) => value.startsWith("xapp-") && value.length <= 512, {
+    expected: "a Slack app-level token starting with xapp-",
+  }),
+);
+const SlackUserToken = TrimmedNonEmptyString.check(
+  Schema.makeFilter((value: string) => value.startsWith("xoxp-") && value.length <= 512, {
+    expected: "a Slack user OAuth token starting with xoxp-",
+  }),
+);
+
+export const OpenItemsSlackConfigureInput = Schema.Struct({
+  appToken: SlackAppToken,
+  userToken: SlackUserToken,
+});
+export type OpenItemsSlackConfigureInput = typeof OpenItemsSlackConfigureInput.Type;
+
+export const OpenItemsSlackDisconnectInput = Schema.Struct({});
+export type OpenItemsSlackDisconnectInput = typeof OpenItemsSlackDisconnectInput.Type;
 
 export class OpenItemError extends Schema.TaggedError<OpenItemError>()("OpenItemError", {
   message: Schema.String,

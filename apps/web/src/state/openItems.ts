@@ -14,6 +14,7 @@ import type {
   OpenItem,
   OpenItemSourceHealth,
   OpenItemTransition,
+  OpenItemsSlackSocketStatus,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
@@ -42,6 +43,8 @@ const EMPTY_SOURCE_HEALTH_BY_ENVIRONMENT: ReadonlyMap<
   EnvironmentId,
   ReadonlyArray<OpenItemSourceHealth>
 > = new Map();
+const EMPTY_SLACK_SOCKET_BY_ENVIRONMENT: ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus> =
+  new Map();
 
 const openItemsLiveListAtom = environmentAtomList("web-open-items-live", (environmentId) =>
   serverEnvironment.openItemsLive({ environmentId, input: {} }),
@@ -86,6 +89,8 @@ export function useOpenItems() {
       transitions: NO_OPEN_ITEM_TRANSITIONS,
       sourceHealth: NO_OPEN_ITEM_SOURCE_HEALTH,
       sourceHealthByEnvironment: EMPTY_SOURCE_HEALTH_BY_ENVIRONMENT,
+      slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
+      slackSocketByEnvironment: EMPTY_SLACK_SOCKET_BY_ENVIRONMENT,
       error: null as string | null,
       isPending: true,
     };
@@ -96,6 +101,7 @@ export function useOpenItems() {
   const transitions: OpenItemTransition[] = [];
   const sourceHealth: OpenItemSourceHealth[] = [];
   const sourceHealthByEnvironment = new Map<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>();
+  const slackSocketByEnvironment = new Map<EnvironmentId, OpenItemsSlackSocketStatus>();
   let error: string | null = null;
   let hasSettled = false;
 
@@ -118,6 +124,9 @@ export function useOpenItems() {
     const envHealth = result.value.sourceHealth ?? NO_OPEN_ITEM_SOURCE_HEALTH;
     sourceHealth.push(...envHealth);
     sourceHealthByEnvironment.set(envId, envHealth);
+    if (result.value.slackSocket !== undefined) {
+      slackSocketByEnvironment.set(envId, result.value.slackSocket);
+    }
   }
 
   return {
@@ -133,6 +142,11 @@ export function useOpenItems() {
       sourceHealthByEnvironment.size > 0
         ? sourceHealthByEnvironment
         : EMPTY_SOURCE_HEALTH_BY_ENVIRONMENT,
+    slackSocket: environmentId !== null ? slackSocketByEnvironment.get(environmentId) : undefined,
+    slackSocketByEnvironment:
+      slackSocketByEnvironment.size > 0
+        ? slackSocketByEnvironment
+        : EMPTY_SLACK_SOCKET_BY_ENVIRONMENT,
     error,
     // The live subscription keeps waiting for updates after its first snapshot; disconnected stays pending.
     isPending: !hasSettled,

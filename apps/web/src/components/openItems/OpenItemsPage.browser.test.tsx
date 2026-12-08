@@ -5,6 +5,7 @@ import {
   type OpenItem,
   type OpenItemAddInput,
   type OpenItemSourceHealth,
+  type OpenItemsSlackSocketStatus,
   type OpenItemTransition,
   type OpenItemUpdateInput,
   type ScheduledTask,
@@ -22,6 +23,11 @@ const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
   transitions: [] as Array<OpenItemTransition>,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
+  slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
+  configureSlackCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+  disconnectSlackCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+  configureSlackCmd: Symbol("configureSlackCmd"),
+  disconnectSlackCmd: Symbol("disconnectSlackCmd"),
   tasks: [] as Array<ScheduledTask>,
   tasksLoaded: true,
   listeners: new Set<() => void>(),
@@ -70,6 +76,9 @@ vi.mock(import("../../state/openItems"), async () => {
       transitions: state.transitions,
       sourceHealthByEnvironment: new Map([[environmentId, state.sourceHealth]]),
       sourceHealth: state.sourceHealth,
+      slackSocket: state.slackSocket,
+      slackSocketByEnvironment:
+        state.slackSocket !== undefined ? new Map([[environmentId, state.slackSocket]]) : new Map(),
       error: null,
       isPending: false,
     }),
@@ -165,11 +174,23 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
       retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
+      configureOpenItemsSlack: {
+        __cmd: state.configureSlackCmd,
+        permissionAtom: () => Atom.make(() => true),
+      },
+      disconnectOpenItemsSlack: {
+        __cmd: state.disconnectSlackCmd,
+        permissionAtom: () => Atom.make(() => true),
+      },
     },
   } as never;
 });
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => vi.fn()) as never,
+  useAtomCommand: ((command: { __cmd?: symbol }) => {
+    if (command.__cmd === state.configureSlackCmd) return state.configureSlackCommand;
+    if (command.__cmd === state.disconnectSlackCmd) return state.disconnectSlackCommand;
+    return vi.fn();
+  }) as never,
 }));
 
 import { OpenItemsPage } from "./OpenItemsPage";
@@ -720,6 +741,102 @@ describe("OpenItemsPage", () => {
       to: "/settings/scheduled-tasks",
       search: { environmentId: EnvironmentId.make("primary") },
     });
+  });
+
+  it("connects and disconnects Slack live events from the Sources section", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [];
+    state.tasksLoaded = true;
+    state.slackSocket = {
+      configured: false,
+      state: "disabled",
+      workspaceUrl: null,
+      selfUserId: null,
+      selfUserName: null,
+      lastConnectedAt: null,
+      lastEventAt: null,
+      lastError: null,
+      pendingEventsCount: 0,
+    };
+    state.configureSlackCommand.mockClear();
+    state.disconnectSlackCommand.mockClear();
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources.getByText("Slack live events")).toBeVisible();
+      await userEvent.click(sources.getByRole("button", { name: "Connect Slack" }));
+
+      const dialog = page.getByRole("dialog");
+      await expect.element(dialog).toBeVisible();
+      const appInput = dialog.getByLabelText("App-Level Token");
+      const userInput = dialog.getByLabelText("User OAuth Token");
+      await userEvent.fill(appInput, "bad-app");
+      await userEvent.fill(userInput, "xoxp-valid-user");
+      await dialog.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect
+        .element(dialog.getByText("App-Level Token must start with xapp-."))
+        .toBeVisible();
+      expect(state.configureSlackCommand).not.toHaveBeenCalled();
+
+      await userEvent.clear(appInput);
+      await userEvent.fill(appInput, "xapp-1-valid-app");
+      await dialog.getByRole("button", { name: "Connect", exact: true }).click();
+      expect(state.configureSlackCommand).toHaveBeenCalledWith({
+        environmentId: EnvironmentId.make("primary"),
+        input: { appToken: "xapp-1-valid-app", userToken: "xoxp-valid-user" },
+      });
+    } finally {
+      state.slackSocket = undefined;
+    }
+  });
+
+  it("shows connected Slack live events status, Live badge, and disconnects", async () => {
+    state.threads = [];
+    state.items = [];
+    state.transitions = [];
+    state.tasks = [
+      {
+        id: ScheduledTaskId.make("task-1"),
+        title: "Work follow-ups",
+        prompt: "Check follow-ups",
+        enabled: true,
+        openItemsEnabled: true,
+        lastRunStatus: "succeeded",
+        lastRunAt: new Date(2026, 11, 3, 9, 50).toISOString(),
+        nextRunAt: null,
+        lastRunError: null,
+        threadId: null,
+      } as ScheduledTask,
+    ];
+    state.tasksLoaded = true;
+    state.slackSocket = {
+      configured: true,
+      state: "connected",
+      workspaceUrl: "https://example.slack.com",
+      selfUserId: "U123",
+      selfUserName: "vikas",
+      lastConnectedAt: new Date(2026, 11, 3, 9, 0).toISOString(),
+      lastEventAt: new Date(2026, 11, 3, 9, 58).toISOString(),
+      lastError: null,
+      pendingEventsCount: 2,
+    };
+    state.disconnectSlackCommand.mockClear();
+    try {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources.getByText(/2 queued/)).toBeVisible();
+      await expect.element(sources.getByText("Listening for Slack events")).toBeVisible();
+      await userEvent.click(sources.getByRole("button", { name: "Disconnect" }));
+      expect(state.disconnectSlackCommand).toHaveBeenCalledWith({
+        environmentId: EnvironmentId.make("primary"),
+        input: {},
+      });
+    } finally {
+      state.tasks = [];
+      state.slackSocket = undefined;
+    }
   });
 
   it("switches between list and detail with Back focus restoration inside a narrow container", async () => {

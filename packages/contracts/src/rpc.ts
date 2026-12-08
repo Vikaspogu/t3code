@@ -504,6 +504,9 @@ import {
   OpenItemDeleteResult,
   OpenItemRetrySourceInput,
   OpenItemSourceHealth,
+  OpenItemsSlackConfigureInput,
+  OpenItemsSlackDisconnectInput,
+  OpenItemsSlackSocketStatus,
   OpenItemError,
   OpenItemListInput,
   OpenItemListResult,
@@ -737,6 +740,8 @@ export const WS_METHODS = {
   openItemsUpdate: "openItems.update",
   openItemsDelete: "openItems.delete",
   openItemsRetrySource: "openItems.retrySource",
+  openItemsSlackConfigure: "openItems.slackConfigure",
+  openItemsSlackDisconnect: "openItems.slackDisconnect",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2757,6 +2762,18 @@ const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 
+const WsOpenItemsSlackConfigureRpc = Rpc.make(WS_METHODS.openItemsSlackConfigure, {
+  payload: OpenItemsSlackConfigureInput,
+  success: OpenItemsSlackSocketStatus,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
+const WsOpenItemsSlackDisconnectRpc = Rpc.make(WS_METHODS.openItemsSlackDisconnect, {
+  payload: OpenItemsSlackDisconnectInput,
+  success: OpenItemsSlackSocketStatus,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2893,6 +2910,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenItemsUpdateRpc,
   WsOpenItemsDeleteRpc,
   WsOpenItemsRetrySourceRpc,
+  WsOpenItemsSlackConfigureRpc,
+  WsOpenItemsSlackDisconnectRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

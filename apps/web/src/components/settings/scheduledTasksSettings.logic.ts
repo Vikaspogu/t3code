@@ -135,6 +135,7 @@ export interface DraftState {
   readonly prompt: string;
   readonly enabled: boolean;
   readonly openItemsEnabled: boolean;
+  readonly openItemsSlackSocketEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
   readonly timeOfDay: string;
@@ -343,6 +344,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     prompt: task.prompt,
     enabled: task.enabled,
     openItemsEnabled: task.openItemsEnabled === true,
+    openItemsSlackSocketEnabled: task.openItemsSlackSocketEnabled !== false,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
