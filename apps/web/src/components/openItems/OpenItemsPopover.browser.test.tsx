@@ -3,6 +3,7 @@ import {
   type OpenItem,
   OpenItemId,
   type OpenItemSourceHealth,
+  type OpenItemsSlackSocketStatus,
   type ScheduledTask,
   ScheduledTaskId,
 } from "@t3tools/contracts";
@@ -28,6 +29,9 @@ const state = vi.hoisted(() => ({
   sourceHealth: [] as Array<OpenItemSourceHealth>,
   sourceHealthByEnvironment: undefined as
     | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
+    | undefined,
+  slackSocketByEnvironment: undefined as
+    | ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus>
     | undefined,
   error: null as string | null,
   canRun: true,
@@ -77,6 +81,12 @@ vi.mock(import("../../state/server"), async (original) => {
         __cmd: state.retryCmd,
         permissionAtom: () => Atom.make(() => state.canRetry),
       },
+      configureOpenItemsSlack: {
+        permissionAtom: () => Atom.make(() => true),
+      },
+      disconnectOpenItemsSlack: {
+        permissionAtom: () => Atom.make(() => true),
+      },
     } as never,
   };
 });
@@ -98,6 +108,11 @@ vi.mock(import("../../state/openItems"), () => ({
     sourceHealthByEnvironment:
       state.sourceHealthByEnvironment ??
       new Map(state.environmentId ? [[state.environmentId, state.sourceHealth]] : []),
+    slackSocket:
+      state.environmentId !== null
+        ? state.slackSocketByEnvironment?.get(state.environmentId)
+        : undefined,
+    slackSocketByEnvironment: state.slackSocketByEnvironment ?? new Map(),
     error: state.error,
     isPending: false,
   }),
@@ -364,5 +379,42 @@ describe("OpenItemsPopover Sources", () => {
     await userEvent.click(needsYou.getByRole("button", { name: "More actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
     expect(state.removeItem).toHaveBeenCalledWith(OpenItemId.make("outlook-1"));
+  });
+
+  it("shows compact Slack live events status in the popover when configured", async () => {
+    setup();
+    state.slackSocketByEnvironment = new Map([
+      [
+        EnvironmentId.make("primary"),
+        {
+          configured: true,
+          state: "connected",
+          workspaceUrl: "https://example.slack.com",
+          selfUserId: "U123",
+          selfUserName: "vikas",
+          lastConnectedAt: new Date(2026, 11, 3, 9, 0).toISOString(),
+          lastEventAt: new Date(2026, 11, 3, 9, 55).toISOString(),
+          lastError: null,
+          pendingEventsCount: 1,
+        },
+      ],
+    ]);
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </RegistryProvider>,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: "Open items" }));
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources.getByText("Slack live events")).toBeVisible();
+      await expect.element(sources.getByText(/1 queued/)).toBeVisible();
+      await expect.element(sources.getByRole("button", { name: "Manage" })).toBeVisible();
+    } finally {
+      state.slackSocketByEnvironment = undefined;
+    }
   });
 });

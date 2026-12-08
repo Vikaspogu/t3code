@@ -10,10 +10,12 @@ import {
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
   type OpenItemSourceHealth,
+  type OpenItemsSlackSocketStatus,
   type OpenItemsSourceKind,
   type ScheduledTask,
   type ScheduledTaskId,
   scheduledTaskOpenItemsSources,
+  scheduledTaskUsesSlackSocket,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useNavigate } from "@tanstack/react-router";
@@ -53,6 +55,7 @@ import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
+import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -376,6 +379,9 @@ interface OpenItemsSourceHealthProps {
   readonly sourceHealthByEnvironment?:
     | ReadonlyMap<EnvironmentId, ReadonlyArray<OpenItemSourceHealth>>
     | undefined;
+  readonly slackSocketByEnvironment?:
+    | ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus>
+    | undefined;
   readonly heading?: "h2" | "h3";
   readonly layout?: "page" | "popover";
   readonly onNavigate?: () => void;
@@ -401,6 +407,7 @@ function OpenItemsSourceHealthBody({
   environmentIds,
   sourceHealth,
   sourceHealthByEnvironment,
+  slackSocketByEnvironment,
   heading = "h3",
   layout = "page",
   onNavigate,
@@ -555,6 +562,13 @@ function OpenItemsSourceHealthBody({
           </Button>
         ) : null}
       </Heading>
+      <OpenItemsSlackSocketSection
+        targetEnvironmentIds={targetEnvironmentIds}
+        slackSocketByEnvironment={slackSocketByEnvironment}
+        now={now}
+        layout={layout}
+        {...(onNavigate !== undefined ? { onNavigate } : {})}
+      />
       {!anyLoaded ? null : entries.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 border-dashed px-3 py-2.5">
           <p className="text-muted-foreground text-xs">
@@ -665,6 +679,12 @@ function OpenItemsSourceHealthBody({
                         taskRunning={task.lastRunStatus === "running"}
                         collapsibleErrorDetail={layout === "page"}
                         onRetry={() => void retrySource(envId, task.id, source)}
+                        slackLiveConnected={
+                          task.enabled &&
+                          source === "slack" &&
+                          scheduledTaskUsesSlackSocket(task) &&
+                          slackSocketByEnvironment?.get(envId)?.state === "connected"
+                        }
                       />
                     );
                   })}
@@ -730,6 +750,7 @@ function OpenItemSourceRow({
   taskRunning,
   collapsibleErrorDetail,
   onRetry,
+  slackLiveConnected = false,
 }: {
   readonly source: OpenItemsSourceKind;
   readonly health: OpenItemSourceHealth | undefined;
@@ -739,6 +760,7 @@ function OpenItemSourceRow({
   readonly taskRunning: boolean;
   readonly collapsibleErrorDetail: boolean;
   readonly onRetry: () => void;
+  readonly slackLiveConnected?: boolean;
 }) {
   const gt = useGT();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -812,7 +834,7 @@ function OpenItemSourceRow({
         {summary.state === "ok" ? (
           <>
             <Badge size="sm" variant="success" className="shrink-0">
-              {gt`ok`}
+              {slackLiveConnected ? gt`Live` : gt`ok`}
             </Badge>
             <Tooltip>
               <TooltipTrigger
@@ -843,7 +865,18 @@ function OpenItemSourceRow({
             <TooltipPopup>{statusText}</TooltipPopup>
           </Tooltip>
         ) : (
-          <span className="min-w-0 flex-1 truncate text-muted-foreground">{statusText}</span>
+          <>
+            {slackLiveConnected ? (
+              <Badge size="sm" variant="success" className="shrink-0">
+                {gt`Live`}
+              </Badge>
+            ) : null}
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {slackLiveConnected && summary.state === "pending"
+                ? gt`Listening for Slack events`
+                : statusText}
+            </span>
+          </>
         )}
         {summary.canRetry ? (
           <Tooltip>

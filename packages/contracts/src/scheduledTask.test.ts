@@ -35,6 +35,7 @@ describe("scheduledTaskPrompt", () => {
     expect(prompt).toContain("t3_open_items_report");
     expect(prompt).toContain('scheduledTaskId "scheduled-task:open-items"');
     expect(prompt).toContain("never invent records");
+    expect(prompt).toContain("buffered live events");
     expect(prompt).toContain("Never send, reply, comment, edit");
     for (const id of ["for slack", "for jira", "for outlook", "focusedCommentId"]) {
       expect(prompt).toContain(id);

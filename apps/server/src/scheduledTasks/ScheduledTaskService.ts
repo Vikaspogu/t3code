@@ -28,6 +28,7 @@ import {
   scheduledTaskThreadMode,
   scheduledTaskPrompt,
   scheduledTaskOpenItemsSources,
+  scheduledTaskUsesSlackSocket,
   OpenItemsSourceKind,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
@@ -56,6 +57,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as OpenItems from "../openItems/OpenItemsService.ts";
+import * as OpenItemsSlackSocket from "../openItems/OpenItemsSlackSocketService.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -262,6 +264,7 @@ interface ScheduledTaskRow {
   readonly thread_mode: string;
   readonly open_items_enabled: number;
   readonly open_items_sources_json: string | null;
+  readonly open_items_slack_socket_enabled: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -274,6 +277,7 @@ interface ScheduledTaskRow {
   readonly last_run_at: string | null;
   readonly last_run_status: string;
   readonly last_run_error: string | null;
+  readonly last_run_preserve_next_run_at: number;
   readonly run_count: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
@@ -473,6 +477,7 @@ const decodeRow = Effect.fnUntraced(
       ...(row.open_items_sources_json === null
         ? {}
         : { openItemsSources: yield* decodeOpenItemsSourcesJson(row.open_items_sources_json) }),
+      ...(row.open_items_slack_socket_enabled === 0 ? { openItemsSlackSocketEnabled: false } : {}),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -546,6 +551,9 @@ export const layer = Layer.effect(
     const serviceScope = yield* Effect.scope;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
     const openItems = yield* OpenItems.OpenItemsService;
+    const slackSocket = yield* Effect.serviceOption(
+      OpenItemsSlackSocket.OpenItemsSlackSocketService,
+    );
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
@@ -626,6 +634,7 @@ export const layer = Layer.effect(
         thread_mode,
         open_items_enabled,
         open_items_sources_json,
+        open_items_slack_socket_enabled,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -638,6 +647,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        last_run_preserve_next_run_at,
         run_count,
         webhook_token,
         webhook_secret
@@ -670,6 +680,7 @@ export const layer = Layer.effect(
         thread_mode,
         open_items_enabled,
         open_items_sources_json,
+        open_items_slack_socket_enabled,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -682,6 +693,7 @@ export const layer = Layer.effect(
         last_run_at,
         last_run_status,
         last_run_error,
+        last_run_preserve_next_run_at,
         run_count,
         webhook_token,
         webhook_secret
@@ -807,6 +819,7 @@ export const layer = Layer.effect(
           thread_mode,
           open_items_enabled,
           open_items_sources_json,
+          open_items_slack_socket_enabled,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -834,6 +847,7 @@ export const layer = Layer.effect(
           ${scheduledTaskThreadMode(task)},
           ${task.openItemsEnabled === true ? 1 : 0},
           ${task.openItemsSources === undefined ? null : JSON.stringify(task.openItemsSources)},
+          ${task.openItemsSlackSocketEnabled === false ? 0 : 1},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -874,6 +888,7 @@ export const layer = Layer.effect(
             excluded.open_items_sources_json,
             scheduled_tasks.open_items_sources_json
           ),
+          open_items_slack_socket_enabled = excluded.open_items_slack_socket_enabled,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -957,12 +972,14 @@ export const layer = Layer.effect(
       current: Pick<ScheduledTask, "id" | "createdAt" | "updatedAt" | "enabled" | "nextRunAt">,
       startedAtIso: string,
       webhookDeliveryId?: string,
+      preserveNextRunAt?: boolean,
     ) =>
       sql<{ task_id: string }>`
         UPDATE scheduled_tasks
         SET updated_at = ${startedAtIso},
             last_run_at = ${startedAtIso},
             last_run_webhook_delivery_id = ${webhookDeliveryId ?? null},
+            last_run_preserve_next_run_at = ${preserveNextRunAt === true ? 1 : 0},
             last_run_status = 'running',
             last_run_error = NULL,
             pending_outcome_thread_id = NULL,
@@ -995,6 +1012,7 @@ export const layer = Layer.effect(
         readonly threadId: ThreadId;
         readonly messageId: MessageId;
       } | null;
+      readonly preserveNextRunAt?: boolean;
     }) =>
       sql`
         UPDATE scheduled_tasks
@@ -1002,6 +1020,7 @@ export const layer = Layer.effect(
             next_run_at = ${input.nextRunAtIso},
             last_run_status = ${input.status},
             last_run_error = ${input.error},
+            last_run_preserve_next_run_at = ${input.preserveNextRunAt === true ? 1 : 0},
             pending_outcome_thread_id = ${input.pendingOutcome?.threadId ?? null},
             pending_outcome_message_id = ${input.pendingOutcome?.messageId ?? null},
             run_count = run_count + 1
@@ -1025,6 +1044,7 @@ export const layer = Layer.effect(
         startedAtIso: string,
         message: string,
         pendingDeliveryId?: string,
+        preserveNextRunAt?: boolean,
       ) {
         const now = yield* localNow;
         const reread = yield* Effect.result(findTask(task.id));
@@ -1034,7 +1054,8 @@ export const layer = Layer.effect(
           UPDATE scheduled_tasks
           SET last_run_status = 'failed',
               last_run_error = ${message},
-              next_run_at = ${nextRunAfterRun({ ...source, lastRunAt: startedAtIso }, now)},
+              last_run_preserve_next_run_at = 0,
+              next_run_at = ${preserveNextRunAt === true ? source.nextRunAt : nextRunAfterRun({ ...source, lastRunAt: startedAtIso }, now)},
               updated_at = ${iso(now)},
               run_count = run_count + CASE WHEN EXISTS (
                 SELECT 1 FROM scheduled_task_webhook_pending
@@ -1044,7 +1065,7 @@ export const layer = Layer.effect(
         `;
         yield* notifyChanged;
       },
-      (effect, task, _startedAtIso, _message, _pendingDeliveryId) =>
+      (effect, task) =>
         effect.pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Could not release stuck schedule task run", {
@@ -1258,6 +1279,7 @@ export const layer = Layer.effect(
         readonly dispatched: Ref.Ref<boolean>;
       },
       slot?: DateTime.DateTime,
+      openItemsSourcesOverride?: ReadonlyArray<OpenItemsSourceKind>,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1345,26 +1367,75 @@ export const layer = Layer.effect(
         }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
+        if (openItemsSourcesOverride !== undefined && active.lastRunStatus === "running") {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         if (
-          trigger === "scheduled" &&
+          (trigger === "scheduled" || openItemsSourcesOverride !== undefined) &&
           active.schedule.type !== "once" &&
           active.threadId !== null
         ) {
+          const threadId = ThreadId.make(active.threadId);
           const occurrence = yield* unfinishedOccurrence(
             active.id,
-            ThreadId.make(active.threadId),
+            threadId,
             scheduledTaskThreadMode(active) === "fresh_session",
           ).pipe(Effect.orElseSucceed(() => null));
-          if (occurrence !== null) {
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              occurrence === "awaiting"
-                ? "previous occurrence still awaiting background work"
-                : "previous occurrence still queued",
-              occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
-            return { task: active, threadId: null, dispatchFailed: false };
+          if (openItemsSourcesOverride !== undefined) {
+            if (occurrence !== null) {
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
+            const activeRuns = yield* threadManagement
+              .getThreadRecords(threadId, ["runs"], {
+                runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+              })
+              .pipe(
+                Effect.map((records) => records.runs.length > 0),
+                Effect.orElseSucceed(() => false),
+              );
+            if (activeRuns) {
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
+          } else {
+            const preserveRows =
+              occurrence !== null &&
+              occurrence !== "held" &&
+              active.openItemsEnabled === true &&
+              scheduledTaskOpenItemsSources(active).some((source) => source !== "slack")
+                ? yield* sql<{
+                    readonly preserve_next_run_at: number;
+                    readonly has_other_source_in_flight: number;
+                  }>`
+                    SELECT
+                      t.last_run_preserve_next_run_at AS preserve_next_run_at,
+                      EXISTS (
+                        SELECT 1 FROM open_item_source_health h
+                        WHERE h.task_id = t.task_id
+                          AND h.source != 'slack'
+                          AND h.dispatch_run_id IS NOT NULL
+                          AND (h.finalized_run_id IS NULL OR h.finalized_run_id != h.dispatch_run_id)
+                      ) AS has_other_source_in_flight
+                    FROM scheduled_tasks t
+                    WHERE t.task_id = ${active.id}
+                  `.pipe(
+                    NodeSqliteClient.readOnly,
+                    Effect.orElseSucceed(() => []),
+                  )
+                : [];
+            const allowBehindLiveSlackRun =
+              preserveRows[0]?.preserve_next_run_at === 1 &&
+              preserveRows[0]?.has_other_source_in_flight === 0;
+            if (occurrence !== null && !allowBehindLiveSlackRun) {
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                occurrence === "awaiting"
+                  ? "previous occurrence still awaiting background work"
+                  : "previous occurrence still queued",
+                occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
+              );
+              return { task: active, threadId: null, dispatchFailed: false };
+            }
           }
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
@@ -1388,7 +1459,17 @@ export const layer = Layer.effect(
             taskId: active.id,
           });
         }
-
+        if (
+          openItemsSourcesOverride !== undefined &&
+          openItemsSourcesOverride.length === 1 &&
+          openItemsSourcesOverride[0] === "slack" &&
+          (active.openItemsEnabled !== true ||
+            !scheduledTaskUsesSlackSocket(active) ||
+            (active.schedule.type !== "interval" && active.schedule.type !== "fixed_time") ||
+            !scheduledTaskOpenItemsSources(active).includes("slack"))
+        ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // One transaction from prepareRun to markRunning, so a pause, edit or same-id recreation
         // lands wholly before it (and stops the run with nothing prepared) or after the run started.
         const started = yield* sql
@@ -1401,9 +1482,16 @@ export const layer = Layer.effect(
                       openItems.prepareRun({
                         taskId: active.id,
                         createdAt: active.createdAt,
-                        sources: [...scheduledTaskOpenItemsSources(active)],
+                        sources: [
+                          ...(openItemsSourcesOverride ?? scheduledTaskOpenItemsSources(active)),
+                        ],
                         runId: messageId,
                         startedAt: startedAtIso,
+                        useSlackSocket: scheduledTaskUsesSlackSocket(active),
+                        requireLiveSlack:
+                          openItemsSourcesOverride !== undefined &&
+                          openItemsSourcesOverride.length === 1 &&
+                          openItemsSourcesOverride[0] === "slack",
                       }),
                     )
                   : undefined;
@@ -1415,20 +1503,33 @@ export const layer = Layer.effect(
                 });
               }
               // Every source is held or backing off, so a recurring fire sends nothing and is not a run.
-              if (
+              const preparedSkippedSlackIdle =
                 preparedResult !== undefined &&
                 Result.isSuccess(preparedResult) &&
-                preparedResult.success === null &&
-                trigger === "scheduled" &&
-                active.schedule.type !== "once"
+                preparedResult.success !== null &&
+                "skipped" in preparedResult.success;
+              if (
+                preparedSkippedSlackIdle ||
+                (preparedResult !== undefined &&
+                  Result.isSuccess(preparedResult) &&
+                  preparedResult.success === null &&
+                  ((trigger === "scheduled" && active.schedule.type !== "once") ||
+                    openItemsSourcesOverride !== undefined))
               ) {
-                yield* sql`
-                  UPDATE scheduled_tasks SET next_run_at = ${nextRunAt(active, startedAt)}
-                  WHERE task_id = ${active.id}
-                `;
+                if (trigger === "scheduled" && active.schedule.type !== "once") {
+                  yield* sql`
+                    UPDATE scheduled_tasks SET next_run_at = ${nextRunAt(active, startedAt)}
+                    WHERE task_id = ${active.id}
+                  `;
+                }
                 return "skipped" as const;
               }
-              yield* markRunning(active, startedAtIso, webhook?.deliveryId);
+              yield* markRunning(
+                active,
+                startedAtIso,
+                webhook?.deliveryId,
+                openItemsSourcesOverride !== undefined,
+              );
               markedRunning = true;
               // Recovery must distinguish this delivery from other windows waiting on the same task.
               if (webhook !== undefined) {
@@ -1477,9 +1578,10 @@ export const layer = Layer.effect(
           ...active,
           prompt: webhook?.prompt ?? active.prompt,
         });
-        const prompt = prepared?.contextBlock
-          ? `${basePrompt}\n${prepared.contextBlock}`
-          : basePrompt;
+        const prompt =
+          prepared !== undefined && prepared !== null && "contextBlock" in prepared
+            ? `${basePrompt}\n${prepared.contextBlock}`
+            : basePrompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1692,7 +1794,10 @@ export const layer = Layer.effect(
             ...scheduleSource,
             updatedAt: iso(completedAt),
             lastRunAt: startedAtIso,
-            nextRunAt: nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
+            nextRunAt:
+              openItemsSourcesOverride !== undefined
+                ? scheduleSource.nextRunAt
+                : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
             lastRunStatus,
             lastRunError,
             runCount: scheduleSource.runCount + 1,
@@ -1709,6 +1814,7 @@ export const layer = Layer.effect(
             error: lastRunError,
             startedAtIso,
             pendingOutcome: threadId === null ? null : { threadId, messageId },
+            preserveNextRunAt: openItemsSourcesOverride !== undefined,
           });
           let written = false;
           if (webhook === undefined) written = yield* completion;
@@ -1757,7 +1863,13 @@ export const layer = Layer.effect(
         Effect.onError((cause) =>
           // A run interrupted before it started has no row to fail, so skip the writer-lock wait.
           (markedRunning
-            ? releaseStuckRun(task, startedAtIso, errorMessage(cause), webhook?.deliveryId)
+            ? releaseStuckRun(
+                task,
+                startedAtIso,
+                errorMessage(cause),
+                webhook?.deliveryId,
+                openItemsSourcesOverride !== undefined,
+              )
             : Effect.void
           ).pipe(
             // An interrupt after prepareRun commits must not leave its sources held.
@@ -1908,12 +2020,20 @@ export const layer = Layer.effect(
               const scheduledNext =
                 task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
               // A slot still on time that came after the interrupted run started was never sent.
+              // Keep a recurring slot intact when recovering a Slack-only live run (even if already due).
+              const preserveScheduledSlot =
+                row.last_run_preserve_next_run_at === 1 &&
+                task.enabled &&
+                task.schedule.type !== "once" &&
+                Option.isSome(scheduledNext);
               const next =
                 slot !== null &&
                 Option.isSome(startedAt) &&
                 DateTime.toEpochMillis(startedAt.value) < DateTime.toEpochMillis(slot)
                   ? iso(slot)
-                  : nextRunAfterRun(task, now);
+                  : preserveScheduledSlot
+                    ? iso(scheduledNext.value)
+                    : nextRunAfterRun(task, now);
               // A one-time run, or a still-due fixed-time slot inside its grace period, commits
               // its dispatch with an accepted receipt; without one, run it again.
               const retryAt =
@@ -1946,6 +2066,7 @@ export const layer = Layer.effect(
                 UPDATE scheduled_tasks
                 SET last_run_status = 'failed',
                     last_run_error = 'Run was interrupted by a server restart.',
+                    last_run_preserve_next_run_at = 0,
                     next_run_at = ${retry && Option.isSome(retryAt) ? iso(retryAt.value) : next},
                     updated_at = ${iso(now)},
                     run_count = run_count + CASE WHEN ${retry ? 1 : 0} = 1 THEN 0 WHEN EXISTS (
@@ -1965,6 +2086,7 @@ export const layer = Layer.effect(
               UPDATE scheduled_tasks
               SET last_run_status = 'failed',
                   last_run_error = 'Run was interrupted by a server restart.',
+                  last_run_preserve_next_run_at = 0,
                   updated_at = ${iso(now)},
                   run_count = run_count + CASE WHEN EXISTS (
                     SELECT 1 FROM scheduled_task_webhook_pending
@@ -2124,6 +2246,9 @@ export const layer = Layer.effect(
       const existingTask = yield* findTask(id);
       const openItemsEnabled =
         requested.openItemsEnabled ?? existingTask?.openItemsEnabled === true;
+      const openItemsSlackSocketEnabled =
+        requested.openItemsSlackSocketEnabled ??
+        existingTask?.openItemsSlackSocketEnabled !== false;
       if (
         (requested.openItemsSources ?? existingTask?.openItemsSources)?.length === 0 &&
         openItemsEnabled
@@ -2274,6 +2399,7 @@ export const layer = Layer.effect(
         ...(input.openItemsSources === undefined
           ? {}
           : { openItemsSources: input.openItemsSources }),
+        ...(!openItemsSlackSocketEnabled ? { openItemsSlackSocketEnabled: false } : {}),
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: runtimeMode,
@@ -3390,6 +3516,40 @@ export const layer = Layer.effect(
       );
     });
     yield* scheduler.register("webhook-coalescing", dispatchPending());
+    if (Option.isSome(slackSocket)) {
+      yield* slackSocket.value.triageRequests.pipe(
+        Stream.runForEach(() =>
+          listRows().pipe(
+            Effect.flatMap((tasks) => {
+              const targets = tasks.filter(
+                (task) =>
+                  task.enabled &&
+                  (task.schedule.type === "interval" || task.schedule.type === "fixed_time") &&
+                  task.lastRunStatus !== "running" &&
+                  scheduledTaskUsesSlackSocket(task),
+              );
+              return Effect.forEach(
+                targets,
+                (task) =>
+                  runTask(task, "manual", undefined, undefined, ["slack"]).pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning("Could not start Slack Socket Mode triage run", {
+                        taskId: task.id,
+                        cause,
+                      }),
+                    ),
+                  ),
+                { discard: true },
+              );
+            }),
+            Effect.catch((cause) =>
+              Effect.logWarning("Could not list tasks for Slack Socket Mode triage", { cause }),
+            ),
+          ),
+        ),
+        Effect.forkIn(serviceScope),
+      );
+    }
 
     return ScheduledTaskService.of({
       list,

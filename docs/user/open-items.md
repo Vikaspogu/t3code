@@ -12,7 +12,9 @@ T3 threads with agents waiting for an answer or approval appear automatically. Y
 
 Create or edit a scheduled task in **Settings → Scheduled tasks**. Choose **Continue one thread**, then select **Slack**, **Outlook**, or **Jira** as its Open items source.
 
-Use a task prompt that names the conversations or issues to check. Source tasks run in **Approval-required** mode. The agent reads the source through the CLI or MCP server already installed on your machine, such as `slack-cli` or a Slack MCP server. T3 Code adds no connector of its own. Review each requested call before allowing it, and approve read-only checks only. The task stores short excerpts and source links, not full messages.
+Use a task prompt that names the conversations or issues to check. Source tasks run in **Approval-required** mode. By default, the agent reads each source through the CLI or MCP server already installed on your machine, such as `slack-cli` or a Slack MCP server. Review each requested call before allowing it, and approve read-only checks only.
+
+For Slack, you can optionally connect **Slack Socket Mode (Live)** from the **Open items** page using a Slack App-Level Token (`xapp-…` with `connections:write`) and User OAuth Token (`xoxp-…` with `im:history`, `mpim:history`, `channels:history`, `groups:history`, `users:read`, `channels:read`). In your Slack app settings, also enable **Event Subscriptions → Subscribe to events on behalf of users** for `message.im`, `message.mpim`, `message.channels`, and `message.groups`. Tokens are stored encrypted on the T3 Code server. While connected, T3 Code buffers matching DMs, direct mentions, and replies to tracked Slack threads in a local SQLite queue (pruned after 7 days) and passes them directly to tasks with **Use Slack live events** enabled instead of polling `slack-cli`.
 
 For Jira, enter the HTTPS origin of your Jira site, such as `https://jira.example.com`. Outlook uses `outlook.office.com` or `outlook.office365.com`.
 
@@ -33,4 +35,4 @@ The badge counts needs-you items and waiting agents whose snooze has elapsed. It
 
 The list shows when each source last ran. If a run cannot start, its error appears under the source. Problems during a run appear in that run's thread. Items reported earlier stay visible.
 
-All analysis runs on your T3 Code server through the scheduled agent and the CLI or MCP server calls you approve. Open items stores only the short title, excerpt, source identifiers, and link needed for the follow-up.
+All analysis runs on your T3 Code server through the scheduled agent and the CLI or MCP server calls you approve. Open items stores the short title, excerpt, source identifiers, and link needed for each follow-up; when Slack Socket Mode is connected, recent matching Slack message texts and links are also buffered temporarily on the server (and pruned after 7 days) until each opted-in task processes them.

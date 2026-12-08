@@ -78,6 +78,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { scheduledTasksListAtom } from "../../state/scheduledTasks";
+import { useOpenItems } from "../../state/openItems";
 import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -197,6 +198,7 @@ const EMPTY_DRAFT: DraftState = {
   prompt: "",
   enabled: true,
   openItemsEnabled: false,
+  openItemsSlackSocketEnabled: true,
   scheduleMode: "fixed",
   intervalMinutes: "15",
   timeOfDay: "09:00",
@@ -1509,6 +1511,8 @@ function ScheduledTaskEditorForm({
     "webhookTasks",
     messages,
   );
+  const { slackSocketByEnvironment } = useOpenItems();
+  const slackSocket = slackSocketByEnvironment.get(environmentId);
   const [draft, setDraft] = useState<DraftState>(() =>
     task
       ? taskToDraft(task)
@@ -1676,6 +1680,9 @@ function ScheduledTaskEditorForm({
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
       openItemsEnabled: draft.openItemsEnabled,
+      ...(draft.openItemsEnabled
+        ? { openItemsSlackSocketEnabled: draft.openItemsSlackSocketEnabled }
+        : {}),
       schedule,
       // ponytail: the server swaps in its no-project workspace for Open items tasks, so any id works here.
       projectId: (selectedProjectId || "no-project") as ProjectId,
@@ -1849,6 +1856,58 @@ function ScheduledTaskEditorForm({
               onCheckedChange={toggleOpenItems}
             />
           </div>
+          {draft.openItemsEnabled ? (
+            <div className="flex items-center justify-between gap-4 border-l-2 border-border pl-3.5">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label htmlFor="scheduled-task-open-items-slack-socket">
+                    <T>Use Slack live events</T>
+                  </Label>
+                  {slackSocket?.state === "connected" ? (
+                    <Badge variant="success" size="sm">
+                      <T>Live</T>
+                    </Badge>
+                  ) : slackSocket?.state === "connecting" ? (
+                    <Badge variant="warning" size="sm">
+                      <T>Connecting</T>
+                    </Badge>
+                  ) : slackSocket?.state === "auth_failed" || slackSocket?.state === "error" ? (
+                    <Badge variant="error" size="sm">
+                      <T>Error</T>
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" size="sm">
+                      <T>Not connected</T>
+                    </Badge>
+                  )}
+                </div>
+                <p
+                  id="scheduled-task-open-items-slack-socket-description"
+                  className="text-sm text-muted-foreground"
+                >
+                  {slackSocket?.configured ? (
+                    <T>
+                      Trigger this task from incoming Slack DMs and mentions instead of polling
+                      slack-cli.
+                    </T>
+                  ) : (
+                    <T>
+                      Uses incoming Slack DMs and mentions instead of polling slack-cli once
+                      connected in Open items.
+                    </T>
+                  )}
+                </p>
+              </div>
+              <Switch
+                id="scheduled-task-open-items-slack-socket"
+                aria-describedby="scheduled-task-open-items-slack-socket-description"
+                checked={draft.openItemsSlackSocketEnabled}
+                onCheckedChange={(checked) =>
+                  setDraft((current) => ({ ...current, openItemsSlackSocketEnabled: checked }))
+                }
+              />
+            </div>
+          ) : null}
 
           {draft.openItemsEnabled ? null : (
             <>

@@ -11,6 +11,7 @@ import {
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
+  MessageId,
   SecretRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -24,6 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import * as PubSub from "effect/PubSub";
 import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -37,6 +39,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as OpenItems from "../openItems/OpenItemsService.ts";
+import * as OpenItemsSlackSocket from "../openItems/OpenItemsSlackSocketService.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 
@@ -2118,4 +2121,201 @@ it.effect("checks a task's destination thread only when the destination changes"
       assert.equal((yield* save(destination)).task.threadId, destination);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "allows a due mixed-source tick behind a queued Slack-only run and skips live Slack dispatch while a run is active",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      const taskId = ScheduledTaskId.make("task:mixed-slack-jira");
+      const projectId = ProjectId.make("project:scratch");
+      const threadId = ThreadId.make("thread:mixed-slack-jira");
+      const triagePubSub = yield* PubSub.unbounded<void>();
+      const preparedSources = yield* Ref.make<Array<ReadonlyArray<string>>>([]);
+      const threadRuns = yield* Ref.make<
+        ReadonlyArray<{
+          readonly id: string;
+          readonly status: string;
+          readonly userMessageId: MessageId;
+        }>
+      >([]);
+      const scheduledSent = yield* Deferred.make<void>();
+
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            NodeCrypto.layer,
+            Scheduler.layer,
+            Layer.mock(OpenItems.OpenItemsService)({
+              notifyChanged: Effect.void,
+              prepareRun: (input) =>
+                Ref.update(preparedSources, (all) => [...all, input.sources]).pipe(
+                  Effect.as({ contextBlock: "[open-items context]" }),
+                ),
+              releaseRun: () => Effect.void,
+            }),
+            Layer.mock(OpenItemsSlackSocket.OpenItemsSlackSocketService)({
+              triageRequests: Stream.fromPubSub(triagePubSub),
+              getStatus: () =>
+                Effect.succeed({
+                  configured: true,
+                  state: "connected",
+                  workspaceUrl: "https://acme.slack.com/",
+                  selfUserId: "U_SELF",
+                  selfUserName: "vikas",
+                  lastConnectedAt: "2026-11-01T07:00:00.000Z",
+                  lastEventAt: null,
+                  lastError: null,
+                  pendingEventsCount: 1,
+                }),
+            }),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () =>
+                Effect.succeed({
+                  projectId,
+                  archivedAt: null,
+                  deletedAt: null,
+                  runtimeMode: "approval-required",
+                } as never),
+              getThreadRecords: (_threadId, _fields, filter) =>
+                Ref.get(threadRuns).pipe(
+                  Effect.map((runs) => {
+                    const wanted = filter?.runStatuses;
+                    const matchingRuns =
+                      wanted === undefined
+                        ? runs
+                        : runs.filter((run) => wanted.includes(run.status as never));
+                    return {
+                      runs: matchingRuns,
+                      messages: runs.map((run) => ({
+                        id: run.userMessageId,
+                        scheduledTaskId: taskId,
+                        text: "Scheduled prompt",
+                      })),
+                      providerThreads: [],
+                    } as never;
+                  }),
+                ),
+              sendToThread: () =>
+                Deferred.succeed(scheduledSent, undefined).pipe(Effect.as({} as never)),
+              getProjectThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
+              waitForThread: () => Effect.never,
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              ensureScratchProject: Effect.succeed({ projectId }),
+              isScratchProject: () => Effect.succeed(true),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: taskId,
+          title: "Mixed Open items",
+          prompt: "Check Slack and Jira",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: null,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          openItemsEnabled: true,
+          openItemsSources: ["slack", "jira"],
+          openItemsSlackSocketEnabled: true,
+        });
+
+        // Bind the task to its thread and simulate a queued Slack-only live run
+        // (last_run_preserve_next_run_at = 1, only slack holds dispatch_run_id).
+        const queuedMessageId = MessageId.make("msg:slack-live-1");
+        yield* sql`
+          UPDATE scheduled_tasks
+          SET thread_id = ${threadId},
+              last_run_preserve_next_run_at = 1
+          WHERE task_id = ${task.id}
+        `;
+        yield* sql`
+          INSERT INTO open_item_source_health (
+            task_id, source, dispatch_run_id, finalized_run_id, dispatch_started_at, updated_at
+          ) VALUES
+            (${task.id}, 'slack', 'run:slack-live-1', NULL, '2026-11-01T07:00:30.000Z', '2026-11-01T07:00:30.000Z'),
+            (${task.id}, 'jira', 'run:jira-prev', 'run:jira-prev', '2026-11-01T06:55:00.000Z', '2026-11-01T06:55:00.000Z')
+        `;
+        yield* Ref.set(threadRuns, [
+          { id: "run:slack-live-1", status: "queued", userMessageId: queuedMessageId },
+        ]);
+
+        // Case A: Due scheduled tick queues behind the Slack-only live run instead of rescheduling.
+        yield* TestClock.adjust("90 seconds");
+        yield* Deferred.await(scheduledSent);
+        const sourcesAfterTick = yield* Ref.get(preparedSources);
+        assert.deepEqual(sourcesAfterTick, [["slack", "jira"]]);
+
+        // Case B: An active ("running") Jira run blocks Slack-only live dispatch and preserves
+        // last_run_preserve_next_run_at = 0; a subsequent queued Jira run triggers the overlap guard.
+        yield* sql`
+          INSERT INTO open_item_source_health (
+            task_id, source, dispatch_run_id, finalized_run_id, dispatch_started_at, updated_at
+          ) VALUES (
+            ${task.id}, 'jira', 'run:jira-live-1', NULL, '2026-11-01T07:01:00.000Z', '2026-11-01T07:01:00.000Z'
+          )
+          ON CONFLICT(task_id, source) DO UPDATE SET
+            dispatch_run_id = excluded.dispatch_run_id,
+            finalized_run_id = NULL,
+            dispatch_started_at = excluded.dispatch_started_at,
+            updated_at = excluded.updated_at
+        `;
+        yield* Ref.set(threadRuns, [
+          {
+            id: "run:jira-live-1",
+            status: "running",
+            userMessageId: MessageId.make("msg:jira-live-1"),
+          },
+        ]);
+        yield* PubSub.publish(triagePubSub, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(yield* Ref.get(preparedSources), [["slack", "jira"]]);
+
+        const [preserveRow] = yield* sql<{ readonly last_run_preserve_next_run_at: number }>`
+          SELECT last_run_preserve_next_run_at FROM scheduled_tasks WHERE task_id = ${task.id}
+        `;
+        assert.strictEqual(preserveRow?.last_run_preserve_next_run_at, 0);
+
+        // Even if last_run_preserve_next_run_at is 1, an unfinalized non-Slack claim still
+        // triggers the overlap guard so due runs do not stack behind a non-Slack occurrence.
+        yield* sql`
+          UPDATE scheduled_tasks
+          SET last_run_preserve_next_run_at = 1
+          WHERE task_id = ${task.id}
+        `;
+        yield* Ref.set(threadRuns, [
+          {
+            id: "run:jira-queued-2",
+            status: "queued",
+            userMessageId: MessageId.make("msg:jira-queued-2"),
+          },
+        ]);
+        const beforeOverlap = (yield* service.list()).tasks.find((c) => c.id === task.id);
+        const beforeNextRunMs = Date.parse(beforeOverlap?.nextRunAt ?? "");
+        const missed = yield* service.subscribeList().pipe(
+          Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+          Stream.filter((current) => Date.parse(current?.nextRunAt ?? "") > beforeNextRunMs),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        yield* TestClock.adjust("90 seconds");
+        const missedTask = yield* Fiber.join(missed);
+        assert.strictEqual(missedTask._tag, "Some");
+        assert.deepEqual(yield* Ref.get(preparedSources), [["slack", "jira"]]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

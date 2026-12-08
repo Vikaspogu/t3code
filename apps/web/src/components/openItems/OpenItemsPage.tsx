@@ -122,6 +122,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     transitions,
     sourceHealth,
     sourceHealthByEnvironment,
+    slackSocketByEnvironment,
     error,
     isPending,
   } = useOpenItems();
@@ -1006,6 +1007,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                       environmentIds={scopeEnvironmentIds}
                       sourceHealth={sourceHealth}
                       sourceHealthByEnvironment={sourceHealthByEnvironment}
+                      slackSocketByEnvironment={slackSocketByEnvironment}
                       heading="h2"
                       headingRef={sourcesHeadingRef}
                       compactCard

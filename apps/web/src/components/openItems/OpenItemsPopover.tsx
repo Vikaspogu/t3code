@@ -1,6 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemId, OpenItemSourceHealth } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenItem,
+  OpenItemId,
+  OpenItemSourceHealth,
+  OpenItemsSlackSocketStatus,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { InboxIcon, SettingsIcon } from "lucide-react";
@@ -31,6 +37,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     itemEnvironmentById,
     sourceHealth,
     sourceHealthByEnvironment,
+    slackSocketByEnvironment,
     error,
     isPending,
   } = useOpenItems();
@@ -68,6 +75,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
             itemEnvironmentById={itemEnvironmentById}
             sourceHealth={sourceHealth}
             sourceHealthByEnvironment={sourceHealthByEnvironment}
+            slackSocketByEnvironment={slackSocketByEnvironment}
             error={error}
             waiting={waiting}
             now={now}
@@ -94,6 +102,7 @@ function OpenItemsBoard({
   itemEnvironmentById,
   sourceHealth,
   sourceHealthByEnvironment,
+  slackSocketByEnvironment,
   error,
   waiting,
   now,
@@ -109,6 +118,7 @@ function OpenItemsBoard({
     EnvironmentId,
     ReadonlyArray<OpenItemSourceHealth>
   >;
+  readonly slackSocketByEnvironment?: ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus>;
   readonly error: string | null;
   readonly waiting: ReturnType<typeof agentsWaiting<EnvironmentThreadShell>>;
   readonly now: Date;
@@ -230,6 +240,7 @@ function OpenItemsBoard({
         environmentIds={environmentIds}
         sourceHealth={sourceHealth}
         sourceHealthByEnvironment={sourceHealthByEnvironment}
+        slackSocketByEnvironment={slackSocketByEnvironment}
         layout="popover"
         onNavigate={onNavigate}
       />

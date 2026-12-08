@@ -71,6 +71,7 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as OpenItems from "../openItems/OpenItemsService.ts";
+import * as OpenItemsSlackSocket from "../openItems/OpenItemsSlackSocketService.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 
@@ -346,6 +347,12 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
+const layerOpenItemsSlackSocketProvided = OpenItemsSlackSocket.layer.pipe(
+  Layer.provide(OpenItemsSlackSocket.layerSlackSocketTransportLive),
+);
+const layerOpenItemsProvided = OpenItems.layer.pipe(
+  Layer.provide(layerOpenItemsSlackSocketProvided),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -353,7 +360,8 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
       layerThreadManagementProvided,
       layerManagedProjectFoldersProvided,
       layerSecretRequestsProvided,
-      OpenItems.layer,
+      layerOpenItemsProvided,
+      layerOpenItemsSlackSocketProvided,
     ),
   ),
 );
@@ -481,7 +489,8 @@ export const layerProduction = Layer.mergeAll(
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,
-  OpenItems.layer,
+  layerOpenItemsProvided,
+  layerOpenItemsSlackSocketProvided,
   GuestShareService.layer.pipe(
     Layer.provide(Layer.merge(layerOrchestratorProvided, layerCommandOutputHubProvided)),
   ),
