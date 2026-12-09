@@ -1,0 +1,226 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import { useSyncExternalStore } from "react";
+
+import { OPEN_ITEMS_LAST_SEEN_STORAGE_KEY } from "../components/openItems/openItemsBoard.logic";
+
+export type OpenItemsLastSeenMap = Readonly<Record<string, number>>;
+
+type Listener = () => void;
+
+const DEFAULT_ENVIRONMENT_KEY = "__default__";
+const EMPTY_MAP: OpenItemsLastSeenMap = Object.freeze({});
+
+const listeners = new Set<Listener>();
+let storageListenerInstalled = false;
+let storageBlocked = false;
+let memoryWatermarks: OpenItemsLastSeenMap = EMPTY_MAP;
+let cachedRaw: string | null | undefined;
+let cachedSnapshot: OpenItemsLastSeenMap = EMPTY_MAP;
+
+function environmentStorageKey(environmentId: EnvironmentId | null): string {
+  return environmentId ?? DEFAULT_ENVIRONMENT_KEY;
+}
+
+function emitChange() {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function ensureStorageListener() {
+  if (storageListenerInstalled || typeof window === "undefined") return;
+  storageListenerInstalled = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === OPEN_ITEMS_LAST_SEEN_STORAGE_KEY) {
+      cachedRaw = undefined;
+      emitChange();
+    }
+  });
+}
+
+function parseWatermarkMap(raw: string | null): OpenItemsLastSeenMap {
+  if (raw === null) return EMPTY_MAP;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return EMPTY_MAP;
+    }
+    const entries: Record<string, number> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        entries[key] = Math.floor(value);
+        count += 1;
+      }
+    }
+    return count > 0 ? Object.freeze(entries) : EMPTY_MAP;
+  } catch {
+    return EMPTY_MAP;
+  }
+}
+
+export function readOpenItemsLastSeenMap(): OpenItemsLastSeenMap {
+  if (typeof window === "undefined") return memoryWatermarks;
+  try {
+    const raw = window.localStorage.getItem(OPEN_ITEMS_LAST_SEEN_STORAGE_KEY);
+    if (storageBlocked) {
+      return memoryWatermarks;
+    }
+    if (raw === cachedRaw) {
+      return cachedSnapshot;
+    }
+    cachedRaw = raw;
+    cachedSnapshot = parseWatermarkMap(raw);
+    memoryWatermarks = cachedSnapshot;
+    return cachedSnapshot;
+  } catch {
+    storageBlocked = true;
+    return memoryWatermarks;
+  }
+}
+
+export function readOpenItemsLastSeenAt(environmentId: EnvironmentId | null): number | null {
+  const map = readOpenItemsLastSeenMap();
+  const value = map[environmentStorageKey(environmentId)];
+  return value !== undefined ? value : null;
+}
+
+export function lookupOpenItemsLastSeenAt(
+  map: OpenItemsLastSeenMap,
+  environmentId: EnvironmentId | null,
+): number | null {
+  const value = map[environmentStorageKey(environmentId)];
+  return value !== undefined ? value : null;
+}
+
+export function buildOpenItemsWatermarks(
+  items: ReadonlyArray<{ readonly id: string; readonly createdAt: string }>,
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  resolveEnvironmentId: (item: { readonly id: string }) => EnvironmentId | null,
+): Map<EnvironmentId | null, number> {
+  const watermarks = new Map<EnvironmentId | null, number>();
+  for (const envId of environmentIds) {
+    watermarks.set(envId, 0);
+  }
+  for (const item of items) {
+    const envId = resolveEnvironmentId(item);
+    const createdAtMs = Date.parse(item.createdAt);
+    if (!Number.isFinite(createdAtMs) || createdAtMs < 0) continue;
+    const prev = watermarks.get(envId) ?? 0;
+    if (createdAtMs > prev) {
+      watermarks.set(envId, createdAtMs);
+    }
+  }
+  return watermarks;
+}
+
+function writeOpenItemsLastSeenMap(nextMap: OpenItemsLastSeenMap): OpenItemsLastSeenMap {
+  const frozen = Object.freeze({ ...nextMap });
+  memoryWatermarks = frozen;
+  cachedSnapshot = frozen;
+  const serialized = JSON.stringify(frozen);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(OPEN_ITEMS_LAST_SEEN_STORAGE_KEY, serialized);
+      storageBlocked = false;
+      cachedRaw = serialized;
+    } catch {
+      storageBlocked = true;
+      cachedRaw = undefined;
+    }
+  }
+  emitChange();
+  return frozen;
+}
+
+/** Advances an environment's seen watermark monotonically and notifies listeners. */
+export function markOpenItemsSeen(environmentId: EnvironmentId | null, atMs: number): number {
+  const safeMs = Number.isFinite(atMs) && atMs >= 0 ? Math.floor(atMs) : 0;
+  const key = environmentStorageKey(environmentId);
+  const currentMap = readOpenItemsLastSeenMap();
+  const current = currentMap[key];
+  const next = current !== undefined ? Math.max(current, safeMs) : safeMs;
+  if (current === next) return next;
+  writeOpenItemsLastSeenMap({ ...currentMap, [key]: next });
+  return next;
+}
+
+/** Advances seen watermarks for multiple environments in a single storage write. */
+export function markOpenItemsSeenBatch(
+  watermarks: ReadonlyMap<EnvironmentId | null, number>,
+): void {
+  if (watermarks.size === 0) return;
+  const currentMap = readOpenItemsLastSeenMap();
+  let changed = false;
+  const nextMap: Record<string, number> = { ...currentMap };
+  for (const [envId, atMs] of watermarks) {
+    const safeMs = Number.isFinite(atMs) && atMs >= 0 ? Math.floor(atMs) : 0;
+    const key = environmentStorageKey(envId);
+    const current = nextMap[key];
+    const next = current !== undefined ? Math.max(current, safeMs) : safeMs;
+    if (current !== next) {
+      nextMap[key] = next;
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeOpenItemsLastSeenMap(nextMap);
+  }
+}
+
+/** Seeds an environment's seen watermark once on first load so pre-existing items are not flagged as new. */
+export function seedOpenItemsLastSeenIfUnset(
+  environmentId: EnvironmentId | null,
+  atMs: number,
+): number {
+  const key = environmentStorageKey(environmentId);
+  const currentMap = readOpenItemsLastSeenMap();
+  const existing = currentMap[key];
+  if (existing !== undefined) return existing;
+  const safeMs = Number.isFinite(atMs) && atMs >= 0 ? Math.floor(atMs) : 0;
+  writeOpenItemsLastSeenMap({ ...currentMap, [key]: safeMs });
+  return safeMs;
+}
+
+/** Seeds unset environment watermarks in a single storage write. */
+export function seedOpenItemsLastSeenBatchIfUnset(
+  watermarks: ReadonlyMap<EnvironmentId | null, number>,
+): void {
+  if (watermarks.size === 0) return;
+  const currentMap = readOpenItemsLastSeenMap();
+  let changed = false;
+  const nextMap: Record<string, number> = { ...currentMap };
+  for (const [envId, atMs] of watermarks) {
+    const key = environmentStorageKey(envId);
+    if (nextMap[key] !== undefined) continue;
+    nextMap[key] = Number.isFinite(atMs) && atMs >= 0 ? Math.floor(atMs) : 0;
+    changed = true;
+  }
+  if (changed) {
+    writeOpenItemsLastSeenMap(nextMap);
+  }
+}
+
+export function subscribeOpenItemsLastSeen(listener: Listener): () => void {
+  ensureStorageListener();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useOpenItemsLastSeenMap(): OpenItemsLastSeenMap {
+  return useSyncExternalStore(
+    subscribeOpenItemsLastSeen,
+    readOpenItemsLastSeenMap,
+    () => EMPTY_MAP,
+  );
+}
+
+/** Test-only helper to reset module-level memory fallback between isolated browser tests. */
+export function resetOpenItemsLastSeenForTest(): void {
+  storageBlocked = false;
+  memoryWatermarks = EMPTY_MAP;
+  cachedRaw = undefined;
+  cachedSnapshot = EMPTY_MAP;
+}

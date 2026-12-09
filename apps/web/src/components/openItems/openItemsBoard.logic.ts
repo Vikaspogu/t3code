@@ -22,8 +22,11 @@ export interface OpenItemsBoardGroups {
   readonly later: ReadonlyArray<OpenItem>;
 }
 
+export const OPEN_ITEMS_LAST_SEEN_STORAGE_KEY = "t3code:open-items:last-seen:v1";
+
 export interface OpenItemsBoardBadge {
   readonly count: number;
+  readonly unseenCount: number;
   readonly urgent: boolean;
 }
 
@@ -32,6 +35,25 @@ const isSnoozed = (item: OpenItem, now: Date) =>
   item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 
 const openItemOrigin = (item: OpenItem): OpenItemOrigin => item.source?.kind ?? "t3";
+
+export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
+  if (lastSeenAtMs === null) return false;
+  if (item.status !== "open" || item.direction !== "needs_me") return false;
+  if (isSnoozed(item, now)) return false;
+  const createdAtMs = at(item.createdAt);
+  return Number.isFinite(createdAtMs) && createdAtMs > lastSeenAtMs;
+}
+
+export function maxOpenItemCreatedAtMs(items: ReadonlyArray<OpenItem>): number | null {
+  let maxMs = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    const createdAtMs = at(item.createdAt);
+    if (Number.isFinite(createdAtMs) && createdAtMs > maxMs) {
+      maxMs = createdAtMs;
+    }
+  }
+  return Number.isFinite(maxMs) ? maxMs : null;
+}
 
 export function groupOpenItemsBoard(
   items: ReadonlyArray<OpenItem>,
@@ -46,16 +68,28 @@ export function groupOpenItemsBoard(
   };
 }
 
-/** Awake items that need you plus waiting agents. Red only while an agent waits. */
+/** Awake items that need you plus waiting agents. Red while an agent waits; highlighted on new arrivals. */
 export function openItemsBoardBadge(
   items: ReadonlyArray<OpenItem>,
   agentsWaitingCount: number,
   now: Date,
+  lastSeenAtMs: number | null | ((item: OpenItem) => number | null) = null,
 ): OpenItemsBoardBadge {
+  const needsMe = groupOpenItemsBoard(items, now).needsYou.filter(
+    (item) => item.direction === "needs_me",
+  );
+  const unseenCount =
+    lastSeenAtMs === null
+      ? 0
+      : needsMe.filter((item) => {
+          const watermark = typeof lastSeenAtMs === "function" ? lastSeenAtMs(item) : lastSeenAtMs;
+          if (watermark === null) return false;
+          const createdAtMs = at(item.createdAt);
+          return Number.isFinite(createdAtMs) && createdAtMs > watermark;
+        }).length;
   return {
-    count:
-      groupOpenItemsBoard(items, now).needsYou.filter((item) => item.direction === "needs_me")
-        .length + agentsWaitingCount,
+    count: needsMe.length + agentsWaitingCount,
+    unseenCount,
     urgent: agentsWaitingCount > 0,
   };
 }
@@ -476,4 +510,52 @@ export function summarizeFailingSources(
   return (["slack", "jira", "outlook"] as const)
     .map((source) => bySource.get(source))
     .filter((entry): entry is FailingSourceSummary => entry !== undefined);
+}
+
+export const OPEN_ITEMS_PAGE_SIZE = 10;
+
+export interface OpenItemsPageSlice<T> {
+  readonly items: ReadonlyArray<T>;
+  readonly page: number;
+  readonly totalPages: number;
+  readonly totalItems: number;
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
+
+export function paginateOpenItems<T>(
+  items: ReadonlyArray<T>,
+  requestedPage: number,
+  pageSize: number = OPEN_ITEMS_PAGE_SIZE,
+): OpenItemsPageSlice<T> {
+  const safePageSize = Math.max(1, Math.floor(pageSize));
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
+  const page = Math.min(totalPages, Math.max(1, Math.floor(requestedPage)));
+  const startIndex = totalItems === 0 ? 0 : (page - 1) * safePageSize;
+  const endIndex = Math.min(totalItems, startIndex + safePageSize);
+  return {
+    items: items.slice(startIndex, endIndex),
+    page,
+    totalPages,
+    totalItems,
+    startIndex,
+    endIndex,
+  };
+}
+
+export function pageForPriorityBand(
+  grouped: PriorityGroupedNeedsYou,
+  targetBand: OpenItemPriority,
+  pageSize: number = OPEN_ITEMS_PAGE_SIZE,
+): number {
+  const safePageSize = Math.max(1, Math.floor(pageSize));
+  let offset = 0;
+  for (const band of OPEN_ITEM_PRIORITY_ORDER) {
+    if (band === targetBand) {
+      return Math.floor(offset / safePageSize) + 1;
+    }
+    offset += grouped[band].length;
+  }
+  return 1;
 }

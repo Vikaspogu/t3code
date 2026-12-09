@@ -10,15 +10,23 @@ import type {
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { InboxIcon, SettingsIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useVisibleThreadShells } from "../../state/entities";
 import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
+import {
+  buildOpenItemsWatermarks,
+  lookupOpenItemsLastSeenAt,
+  markOpenItemsSeenBatch,
+  type OpenItemsLastSeenMap,
+  seedOpenItemsLastSeenBatchIfUnset,
+  useOpenItemsLastSeenMap,
+} from "../../state/openItemsSeen";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
-import { groupOpenItemsBoard, openItemsBoardBadge } from "./openItemsBoard.logic";
+import { groupOpenItemsBoard, isOpenItemUnseen, openItemsBoardBadge } from "./openItemsBoard.logic";
 import {
   OpenItemRow,
   OpenItemsSectionHeader,
@@ -37,6 +45,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     itemEnvironmentById,
     sourceHealth,
     sourceHealthByEnvironment,
+    loadedEnvironmentIds,
     slackSocketByEnvironment,
     error,
     isPending,
@@ -47,12 +56,56 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     scopeEnvironmentSet.has(thread.environmentId),
   );
   const now = useOpenItemsClock(items, threads);
+  const lastSeenMap = useOpenItemsLastSeenMap();
+  const [popoverOpen, setPopoverOpen] = useState(false);
+
+  const resolveEnvironmentId = (item: { readonly id: string }): EnvironmentId | null =>
+    itemEnvironmentById?.get(item.id as OpenItemId) ?? environmentId;
+
+  const markScopeSeen = () => {
+    if (loadedEnvironmentIds.length === 0) return;
+    markOpenItemsSeenBatch(
+      buildOpenItemsWatermarks(items, loadedEnvironmentIds, resolveEnvironmentId),
+    );
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- seed per-environment localStorage seen baselines once after first snapshot so pre-existing items are not flagged new
+  useEffect(() => {
+    if (!enabled || loadedEnvironmentIds.length === 0) return;
+    const hasUnseededEnv = loadedEnvironmentIds.some(
+      (envId) => lookupOpenItemsLastSeenAt(lastSeenMap, envId) === null,
+    );
+    if (!hasUnseededEnv) return;
+    seedOpenItemsLastSeenBatchIfUnset(
+      buildOpenItemsWatermarks(
+        items,
+        loadedEnvironmentIds,
+        (item) => itemEnvironmentById?.get(item.id as OpenItemId) ?? environmentId,
+      ),
+    );
+  }, [enabled, items, lastSeenMap, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
+
   if (!enabled) return null;
   const waiting = agentsWaiting(threads, now);
-  const badge = openItemsBoardBadge(items, waiting.length, now);
+  const badge = openItemsBoardBadge(items, waiting.length, now, (item) =>
+    lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
+  );
+  const badgeVariant = badge.urgent
+    ? "destructive"
+    : badge.unseenCount > 0
+      ? "default"
+      : "secondary";
+
+  const handleOpenChange = (open: boolean) => {
+    if (popoverOpen && !open) {
+      markScopeSeen();
+    }
+    setPopoverOpen(open);
+  };
+
   return (
     <SidebarMenuItem className="shrink-0">
-      <Popover>
+      <Popover open={popoverOpen} onOpenChange={handleOpenChange}>
         <PopoverTrigger
           render={
             <SidebarMenuButton
@@ -60,7 +113,9 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
               aria-label={
                 badge.count === 0
                   ? gt`Open items`
-                  : gt`Open items, ${{ count: badge.count }} need you`
+                  : badge.unseenCount > 0
+                    ? gt`Open items, ${{ count: badge.count }} need you, ${{ unseen: badge.unseenCount }} new`
+                    : gt`Open items, ${{ count: badge.count }} need you`
               }
             />
           }
@@ -79,14 +134,19 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
             error={error}
             waiting={waiting}
             now={now}
+            lastSeenMap={lastSeenMap}
             isPending={isPending}
+            onClosePopover={() => {
+              markScopeSeen();
+              setPopoverOpen(false);
+            }}
             onNavigate={onNavigate}
           />
         </PopoverPopup>
       </Popover>
       {badge.count === 0 ? null : (
         <span className="pointer-events-none absolute -end-1 -top-1">
-          <Badge size="sm" variant={badge.urgent ? "destructive" : "secondary"}>
+          <Badge size="sm" variant={badgeVariant}>
             {badge.count}
           </Badge>
         </span>
@@ -106,7 +166,9 @@ function OpenItemsBoard({
   error,
   waiting,
   now,
+  lastSeenMap,
   isPending,
+  onClosePopover,
   onNavigate,
 }: {
   readonly environmentId: EnvironmentId | null;
@@ -122,7 +184,9 @@ function OpenItemsBoard({
   readonly error: string | null;
   readonly waiting: ReturnType<typeof agentsWaiting<EnvironmentThreadShell>>;
   readonly now: Date;
+  readonly lastSeenMap: OpenItemsLastSeenMap;
   readonly isPending: boolean;
+  readonly onClosePopover: () => void;
   readonly onNavigate: () => void;
 }) {
   const gt = useGT();
@@ -141,6 +205,7 @@ function OpenItemsBoard({
     { key: "later", title: gt`Later`, items: groups.later, tone: "muted" as const },
   ];
   const go = (to: "/open-items" | "/settings/scheduled-tasks") => {
+    onClosePopover();
     onNavigate();
     void navigate({ to });
   };
@@ -222,6 +287,11 @@ function OpenItemsBoard({
                     edit={edit?.id === item.id ? edit : null}
                     setEdit={setEdit}
                     layout="popover"
+                    isNew={isOpenItemUnseen(
+                      item,
+                      lookupOpenItemsLastSeenAt(lastSeenMap, itemEnvironmentId),
+                      now,
+                    )}
                   />
                 );
               })}

@@ -2,6 +2,7 @@ import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contr
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
   RotateCcwIcon,
@@ -18,9 +19,11 @@ import { Button, InlineButton } from "../ui/button";
 import {
   type DoneItemEntry,
   type DoneItemsProjection,
+  isOpenItemUnseen,
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_SOURCE_NAMES,
   type OpenItemPriority,
+  type OpenItemsPageSlice,
   openItemSelectionKey,
   type OpenItemsSourceFilter,
   type PriorityGroupedNeedsYou,
@@ -45,6 +48,10 @@ export function OpenItemsWorkbench({
   tab,
   sourceFilter,
   needsYouByPriority,
+  needsYouBandTotals,
+  pagination,
+  onPageChange,
+  onJumpToBand,
   waitingItems,
   doneProjection,
   snoozedItems,
@@ -57,7 +64,6 @@ export function OpenItemsWorkbench({
   detailOpen,
   collapsedBands,
   onToggleBand,
-  onExpandBand,
   onSelect,
   onBackToList,
   onSetPriority,
@@ -74,10 +80,15 @@ export function OpenItemsWorkbench({
   onAfterRemoveSelected,
   registerRowButton,
   onListKeyDown,
+  unseenBaselineByEnvironment,
 }: {
   readonly tab: OpenItemsTab;
   readonly sourceFilter: OpenItemsSourceFilter;
   readonly needsYouByPriority: PriorityGroupedNeedsYou;
+  readonly needsYouBandTotals: Readonly<Record<OpenItemPriority, number>>;
+  readonly pagination: OpenItemsPageSlice<unknown>;
+  readonly onPageChange: (page: number) => void;
+  readonly onJumpToBand: (band: OpenItemPriority) => void;
   readonly waitingItems: ReadonlyArray<OpenItem>;
   readonly doneProjection: DoneItemsProjection;
   readonly snoozedItems: ReadonlyArray<OpenItem>;
@@ -90,7 +101,6 @@ export function OpenItemsWorkbench({
   readonly detailOpen: boolean;
   readonly collapsedBands: ReadonlySet<OpenItemPriority>;
   readonly onToggleBand: (band: OpenItemPriority) => void;
-  readonly onExpandBand: (band: OpenItemPriority) => void;
   readonly onSelect: (key: string, openDetail: boolean) => void;
   readonly onBackToList: () => void;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
@@ -107,6 +117,7 @@ export function OpenItemsWorkbench({
   readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
   readonly registerRowButton: (key: string, element: HTMLButtonElement | null) => void;
   readonly onListKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+  readonly unseenBaselineByEnvironment?: Readonly<Record<string, number>>;
 }) {
   const gt = useGT();
   const [snoozedOpen, setSnoozedOpen] = useState(false);
@@ -142,12 +153,17 @@ export function OpenItemsWorkbench({
   };
 
   const nonEmptyBands = OPEN_ITEM_PRIORITY_ORDER.filter(
-    (band) => needsYouByPriority[band].length > 0,
+    (band) =>
+      needsYouByPriority[band].length > 0 ||
+      (collapsedBands.has(band) && needsYouBandTotals[band] > 0),
   );
+  const jumpableBands = OPEN_ITEM_PRIORITY_ORDER.filter((band) => needsYouBandTotals[band] > 0);
 
   const jumpToBand = (band: OpenItemPriority) => {
-    onExpandBand(band);
-    bandRefs.current[band]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    onJumpToBand(band);
+    requestAnimationFrame(() => {
+      bandRefs.current[band]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   };
 
   const toggleActivityEvidence = (id: string) => {
@@ -192,6 +208,11 @@ export function OpenItemsWorkbench({
     const key = openItemSelectionKey(itemEnvId, item.id);
     const isSelected = key === selectedKey;
     const isDone = item.status === "done";
+    const baselineMs =
+      unseenBaselineByEnvironment !== undefined
+        ? (unseenBaselineByEnvironment[itemEnvId ?? "__default__"] ?? null)
+        : null;
+    const isNew = isOpenItemUnseen(item, baselineMs, now);
     const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
     const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
     const sourceKind = item.source?.kind ?? null;
@@ -234,6 +255,11 @@ export function OpenItemsWorkbench({
             >
               {item.title}
             </span>
+            {isNew ? (
+              <Badge size="sm" variant="info" className="shrink-0">
+                {gt`New`}
+              </Badge>
+            ) : null}
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
             <span className="inline-flex shrink-0 items-center gap-1">
@@ -306,11 +332,12 @@ export function OpenItemsWorkbench({
               <>
                 <Button
                   size="micro"
-                  variant="outline"
+                  variant="success-outline"
                   onClick={() =>
                     runQuickRemoval(() => actions.update({ id: item.id, status: "done" }))
                   }
                 >
+                  <CheckIcon aria-hidden />
                   {gt`Done`}
                 </Button>
                 <OpenItemSnoozeMenu
@@ -322,7 +349,7 @@ export function OpenItemsWorkbench({
                     onSnoozeMenuTargetChange(open ? { kind: "row", key } : null)
                   }
                   size="micro"
-                  variant="ghost-muted"
+                  variant="warning-outline"
                   onSnoozeRequested={isSelected ? () => onBeforeRemoveSelected(key) : undefined}
                   onSnoozeSettled={
                     isSelected
@@ -350,10 +377,10 @@ export function OpenItemsWorkbench({
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3">
-      {tab === "needs-you" && nonEmptyBands.length > 1 ? (
+      {tab === "needs-you" && jumpableBands.length > 1 ? (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">{gt`Jump:`}</span>
-          {nonEmptyBands.map((band) => {
+          {jumpableBands.map((band) => {
             const meta = priorityMeta[band];
             return (
               <Button
@@ -366,7 +393,7 @@ export function OpenItemsWorkbench({
                 <span aria-hidden className={cn("size-1.5 rounded-full", meta.dotClass)} />
                 <span>{meta.label}</span>
                 <span className="text-muted-foreground tabular-nums">
-                  {needsYouByPriority[band].length}
+                  {needsYouBandTotals[band]}
                 </span>
               </Button>
             );
@@ -432,7 +459,7 @@ export function OpenItemsWorkbench({
                         <span aria-hidden className={cn("size-1.5 rounded-full", meta.dotClass)} />
                         <span className="text-foreground">{meta.label}</span>
                         <Badge size="sm" variant={meta.badgeVariant}>
-                          <span className="tabular-nums">{items.length}</span>
+                          <span className="tabular-nums">{needsYouBandTotals[band]}</span>
                         </Badge>
                       </button>
                       {!collapsed ? (
@@ -566,6 +593,41 @@ export function OpenItemsWorkbench({
                 ) : null}
               </div>
             )}
+            {pagination.totalPages > 1 ? (
+              <nav
+                aria-label={gt`Pagination`}
+                className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-muted-foreground text-xs"
+              >
+                <span className="tabular-nums">
+                  {gt`Showing ${{ start: pagination.startIndex + 1 }}–${{ end: pagination.endIndex }} of ${{ total: pagination.totalItems }}`}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={pagination.page <= 1}
+                    onClick={() => onPageChange(pagination.page - 1)}
+                  >
+                    <ChevronLeftIcon aria-hidden />
+                    {gt`Previous`}
+                  </Button>
+                  <span className="px-1 tabular-nums">
+                    {gt`${{ page: pagination.page }} / ${{ totalPages: pagination.totalPages }}`}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={pagination.page >= pagination.totalPages}
+                    onClick={() => onPageChange(pagination.page + 1)}
+                  >
+                    {gt`Next`}
+                    <ChevronRightIcon aria-hidden />
+                  </Button>
+                </div>
+              </nav>
+            ) : null}
           </div>
 
           <div

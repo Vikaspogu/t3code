@@ -83,6 +83,7 @@ export function useOpenItems() {
     return {
       environmentId,
       environmentIds,
+      loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       enabled,
       items: NO_OPEN_ITEMS,
       itemEnvironmentById: EMPTY_ITEM_ENVIRONMENTS,
@@ -97,6 +98,7 @@ export function useOpenItems() {
   }
 
   const items: OpenItem[] = [];
+  const loadedEnvironmentIds: EnvironmentId[] = [];
   const itemEnvironmentById = new Map<OpenItemId, EnvironmentId>();
   const transitions: OpenItemTransition[] = [];
   const sourceHealth: OpenItemSourceHealth[] = [];
@@ -115,6 +117,7 @@ export function useOpenItems() {
       continue;
     }
     if (!AsyncResult.isSuccess(result)) continue;
+    loadedEnvironmentIds.push(envId);
     hasSettled = true;
     for (const item of result.value.items) {
       items.push(item);
@@ -132,6 +135,7 @@ export function useOpenItems() {
   return {
     environmentId,
     environmentIds,
+    loadedEnvironmentIds,
     enabled,
     items: items.length > 0 ? items : NO_OPEN_ITEMS,
     itemEnvironmentById:

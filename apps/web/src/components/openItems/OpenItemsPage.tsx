@@ -15,7 +15,7 @@ import { useRouter } from "@tanstack/react-router";
 import { Schema } from "effect";
 import { PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
@@ -26,6 +26,12 @@ import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import {
+  buildOpenItemsWatermarks,
+  markOpenItemsSeenBatch,
+  type OpenItemsLastSeenMap,
+  readOpenItemsLastSeenMap,
+} from "../../state/openItemsSeen";
 import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
 import {
   useOpenItemActions,
@@ -47,6 +53,7 @@ import {
   filterOpenItemsBySource,
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
+  OPEN_ITEMS_PAGE_SIZE,
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
   OPEN_ITEM_SOURCE_NAMES,
@@ -56,6 +63,8 @@ import {
   openItemsFilterOrigins,
   classifyOpenItemPriority,
   type OpenItemsSourceFilter,
+  type OpenItemsPageSlice,
+  paginateOpenItems,
   pickNextSelectionKey,
   resolveOpenItemPriority,
   setOpenItemPriorityOverride,
@@ -122,6 +131,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     transitions,
     sourceHealth,
     sourceHealthByEnvironment,
+    loadedEnvironmentIds,
     slackSocketByEnvironment,
     error,
     isPending,
@@ -142,9 +152,33 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
   const now = useOpenItemsClock(items, threads, priorityOverrides);
   const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
+  const [visitBaselineMap] = useState<OpenItemsLastSeenMap>(() => readOpenItemsLastSeenMap());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advance per-environment localStorage seen watermarks while /open-items is visible
+  useEffect(() => {
+    if (loadedEnvironmentIds.length === 0) return;
+    const markIfVisible = () => {
+      if (document.visibilityState === "hidden" || !document.hasFocus()) return;
+      markOpenItemsSeenBatch(
+        buildOpenItemsWatermarks(
+          items,
+          loadedEnvironmentIds,
+          (item) => itemEnvironmentById?.get(item.id as OpenItem["id"]) ?? environmentId,
+        ),
+      );
+    };
+    markIfVisible();
+    window.addEventListener("focus", markIfVisible);
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => {
+      window.removeEventListener("focus", markIfVisible);
+      document.removeEventListener("visibilitychange", markIfVisible);
+    };
+  }, [items, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
 
   const [activeTab, setActiveTab] = useState<OpenItemsTab>("needs-you");
   const [sourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
+  const [page, setPage] = useState(1);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemPriority>>(
@@ -206,15 +240,49 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
   });
   const failingSources = summarizeFailingSources(sourceHealth, sourceHealthNow);
 
-  // Visible order in the active tab excludes collapsed priority bands.
-  const visibleItems: OpenItem[] =
+  // Exclude collapsed priority bands before paginating so hidden rows never consume page slots.
+  const visibleNeedsYouEntries = OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
+    collapsedBands.has(band) ? [] : needsYouByPriority[band].map((item) => ({ band, item })),
+  );
+  const needsYouPage = paginateOpenItems(visibleNeedsYouEntries, page);
+  const pagedNeedsYouByPriority = {
+    now: needsYouPage.items.filter((entry) => entry.band === "now").map((entry) => entry.item),
+    today: needsYouPage.items.filter((entry) => entry.band === "today").map((entry) => entry.item),
+    low: needsYouPage.items.filter((entry) => entry.band === "low").map((entry) => entry.item),
+  };
+  const needsYouBandTotals = {
+    now: needsYouByPriority.now.length,
+    today: needsYouByPriority.today.length,
+    low: needsYouByPriority.low.length,
+  };
+  const waitingPage = paginateOpenItems(board.waiting, page);
+  const donePage = paginateOpenItems(doneProjection.entries, page);
+  const pagedDoneProjection = {
+    ...doneProjection,
+    entries: donePage.items,
+  };
+  const activePagination: OpenItemsPageSlice<unknown> =
+    activeTab === "needs-you" ? needsYouPage : activeTab === "waiting" ? waitingPage : donePage;
+
+  const allVisibleItems: OpenItem[] =
     activeTab === "needs-you"
-      ? OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
-          collapsedBands.has(band) ? [] : [...needsYouByPriority[band]],
-        )
+      ? visibleNeedsYouEntries.map((entry) => entry.item)
       : activeTab === "waiting"
         ? [...board.waiting]
         : doneProjection.entries.map((entry) => entry.item);
+
+  const allVisibleKeys = allVisibleItems.map((item) =>
+    openItemSelectionKey(resolveEnvironmentId(item), item.id),
+  );
+  const allVisibleKeySet = new Set(allVisibleKeys);
+
+  // Visible order in the active tab excludes collapsed priority bands and matches the active page.
+  const visibleItems: OpenItem[] =
+    activeTab === "needs-you"
+      ? needsYouPage.items.map((entry) => entry.item)
+      : activeTab === "waiting"
+        ? [...waitingPage.items]
+        : donePage.items.map((entry) => entry.item);
 
   const visibleKeys = visibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
@@ -284,10 +352,36 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
     setActiveTab(nextTab);
+    setPage(1);
     setSelectedKey(null);
     setDetailOpen(false);
     setSnoozeMenuTarget(null);
     setRemovalIntent(null);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    pendingRemovalsRef.current.clear();
+    navigationVersionRef.current += 1;
+    setPage(nextPage);
+    setSelectedKey(null);
+    setDetailOpen(false);
+    setSnoozeMenuTarget(null);
+    setRemovalIntent(null);
+  };
+
+  const handleJumpToBand = (band: OpenItemPriority) => {
+    let offset = 0;
+    for (const candidate of OPEN_ITEM_PRIORITY_ORDER) {
+      if (candidate === band) break;
+      if (!collapsedBands.has(candidate)) {
+        offset += needsYouByPriority[candidate].length;
+      }
+    }
+    const targetPage = Math.floor(offset / OPEN_ITEMS_PAGE_SIZE) + 1;
+    handleExpandBand(band);
+    if (targetPage !== needsYouPage.page) {
+      handlePageChange(targetPage);
+    }
   };
 
   const isTypingElement = (element: Element | null): boolean =>
@@ -395,7 +489,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     setRemovalIntent((current) =>
       current?.key === key && current.confirmed
         ? current
-        : { token, key, previousOrder: visibleKeys, confirmed: false },
+        : { token, key, previousOrder: allVisibleKeys, confirmed: false },
     );
     return token;
   };
@@ -414,11 +508,14 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
       }
       return;
     }
-    const nextKey = pickNextSelectionKey(
-      visibleKeys,
-      key,
-      visibleKeys.filter((entry) => entry !== key),
-    );
+    const remainingAllKeys = allVisibleKeys.filter((entry) => entry !== key);
+    const nextKey = pickNextSelectionKey(allVisibleKeys, key, remainingAllKeys);
+    const nextTotalPages = Math.max(1, Math.ceil(remainingAllKeys.length / OPEN_ITEMS_PAGE_SIZE));
+    const nextKeyIndex = nextKey === null ? -1 : remainingAllKeys.indexOf(nextKey);
+    const nextPage =
+      nextKeyIndex >= 0
+        ? Math.floor(nextKeyIndex / OPEN_ITEMS_PAGE_SIZE) + 1
+        : Math.min(activePagination.page, nextTotalPages);
     const staleNavigation =
       record === null || record.key !== key || navigationVersionRef.current !== record.navVersion;
     if (staleNavigation) {
@@ -438,9 +535,10 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     setRemovalIntent((current) => ({
       token,
       key,
-      previousOrder: current?.key === key ? current.previousOrder : visibleKeys,
+      previousOrder: current?.key === key ? current.previousOrder : allVisibleKeys,
       confirmed: true,
     }));
+    setPage(nextPage);
     setSelectedKey((current) => (current === key ? nextKey : current));
     if (nextKey === null) {
       setDetailOpen(false);
@@ -455,34 +553,59 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
       pendingRemovalsRef.current.clear();
       navigationVersionRef.current += 1;
     }
-    setSelectedKey(key);
-    setPriorityOverrides((current) =>
-      setOpenItemPriorityOverride(current, key, priority, Date.now()),
-    );
+    const nextOverrides = setOpenItemPriorityOverride(priorityOverrides, key, priority, Date.now());
     const targetItem = allInspectableByKey.get(key) ?? null;
     const destinationBand =
       priority ?? (targetItem !== null ? classifyOpenItemPriority(targetItem, now) : null);
-    if (destinationBand !== null && collapsedBands.has(destinationBand)) {
-      setCollapsedBands((current) => {
-        if (!current.has(destinationBand)) return current;
-        const next = new Set(current);
-        next.delete(destinationBand);
-        return next;
-      });
+    const nextCollapsed = new Set(collapsedBands);
+    if (destinationBand !== null && nextCollapsed.has(destinationBand)) {
+      nextCollapsed.delete(destinationBand);
+      setCollapsedBands(nextCollapsed);
+    }
+    setSelectedKey(key);
+    setPriorityOverrides(nextOverrides);
+    if (activeTab === "needs-you") {
+      const nextGrouped = groupNeedsYouByPriority(
+        board.needsYou,
+        now,
+        nextOverrides,
+        resolveEnvironmentId,
+      );
+      const nextKeys = OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
+        nextCollapsed.has(band)
+          ? []
+          : nextGrouped[band].map((item) =>
+              openItemSelectionKey(resolveEnvironmentId(item), item.id),
+            ),
+      );
+      const nextIndex = nextKeys.indexOf(key);
+      if (nextIndex >= 0) {
+        const targetPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
+        if (targetPage !== needsYouPage.page) {
+          setPage(targetPage);
+        }
+      }
     }
     focusRow(key);
   };
 
   const handleToggleBand = (band: OpenItemPriority) => {
-    setCollapsedBands((current) => {
-      const next = new Set(current);
-      if (next.has(band)) {
-        next.delete(band);
-      } else {
-        next.add(band);
-      }
-      return next;
-    });
+    const nextCollapsed = new Set(collapsedBands);
+    if (nextCollapsed.has(band)) {
+      nextCollapsed.delete(band);
+    } else {
+      nextCollapsed.add(band);
+    }
+    setCollapsedBands(nextCollapsed);
+    if (activeTab === "needs-you") {
+      const remainingCount = OPEN_ITEM_PRIORITY_ORDER.reduce(
+        (sum, candidate) =>
+          sum + (nextCollapsed.has(candidate) ? 0 : needsYouByPriority[candidate].length),
+        0,
+      );
+      const maxPage = Math.max(1, Math.ceil(remainingCount / OPEN_ITEMS_PAGE_SIZE));
+      setPage((current) => Math.min(current, maxPage));
+    }
   };
 
   const handleExpandBand = (band: OpenItemPriority) => {
@@ -532,15 +655,20 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
         : effectiveSelectedKey;
 
     if (event.key === "ArrowDown" || event.key === "j") {
-      if (visibleKeys.length === 0) return;
+      if (allVisibleKeys.length === 0) return;
       event.preventDefault();
       const anchorKey =
-        focusedRowKey !== null && visibleKeySet.has(focusedRowKey)
+        focusedRowKey !== null && allVisibleKeySet.has(focusedRowKey)
           ? focusedRowKey
           : effectiveSelectedKey;
-      const currentIndex = anchorKey === null ? -1 : visibleKeys.indexOf(anchorKey);
-      const nextKey = visibleKeys[Math.min(visibleKeys.length - 1, currentIndex + 1)] ?? null;
+      const currentIndex = anchorKey === null ? -1 : allVisibleKeys.indexOf(anchorKey);
+      const nextIndex = Math.min(allVisibleKeys.length - 1, currentIndex + 1);
+      const nextKey = allVisibleKeys[nextIndex] ?? null;
       if (nextKey !== null) {
+        const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
+        if (nextPage !== activePagination.page) {
+          setPage(nextPage);
+        }
         if (nextKey !== effectiveSelectedKey) {
           pendingRemovalsRef.current.clear();
           navigationVersionRef.current += 1;
@@ -556,15 +684,20 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     }
 
     if (event.key === "ArrowUp" || event.key === "k") {
-      if (visibleKeys.length === 0) return;
+      if (allVisibleKeys.length === 0) return;
       event.preventDefault();
       const anchorKey =
-        focusedRowKey !== null && visibleKeySet.has(focusedRowKey)
+        focusedRowKey !== null && allVisibleKeySet.has(focusedRowKey)
           ? focusedRowKey
           : effectiveSelectedKey;
-      const currentIndex = anchorKey === null ? 0 : visibleKeys.indexOf(anchorKey);
-      const nextKey = visibleKeys[Math.max(0, currentIndex - 1)] ?? null;
+      const currentIndex = anchorKey === null ? 0 : allVisibleKeys.indexOf(anchorKey);
+      const nextIndex = Math.max(0, currentIndex - 1);
+      const nextKey = allVisibleKeys[nextIndex] ?? null;
       if (nextKey !== null) {
+        const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
+        if (nextPage !== activePagination.page) {
+          setPage(nextPage);
+        }
         if (nextKey !== effectiveSelectedKey) {
           pendingRemovalsRef.current.clear();
           navigationVersionRef.current += 1;
@@ -754,6 +887,44 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
               </Empty>
             ) : (
               <>
+                <div className="grid min-w-0 grid-cols-1 gap-4 @min-[42rem]/open-items:grid-cols-2 @min-[42rem]/open-items:items-stretch">
+                  {items.length > 0 || transitions.length > 0 ? (
+                    <OpenItemsWeekSummary
+                      items={items}
+                      now={now}
+                      onViewDone={() => {
+                        setSourceFilter("all");
+                        selectTab("done");
+                        requestAnimationFrame(() => {
+                          const doneTab = tabButtonsRef.current.done;
+                          if (!doneTab) return;
+                          doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                          doneTab.focus();
+                        });
+                      }}
+                    />
+                  ) : null}
+
+                  <div
+                    className={
+                      items.length === 0 && transitions.length === 0
+                        ? "@min-[42rem]/open-items:col-span-2"
+                        : undefined
+                    }
+                  >
+                    <OpenItemsSourceHealth
+                      environmentId={environmentId}
+                      environmentIds={scopeEnvironmentIds}
+                      sourceHealth={sourceHealth}
+                      sourceHealthByEnvironment={sourceHealthByEnvironment}
+                      slackSocketByEnvironment={slackSocketByEnvironment}
+                      heading="h2"
+                      headingRef={sourcesHeadingRef}
+                      compactCard
+                      now={sourceHealthNow}
+                    />
+                  </div>
+                </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <div
                     role="tablist"
@@ -853,6 +1024,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                         pendingRemovalsRef.current.clear();
                         navigationVersionRef.current += 1;
                         setSourceFilter(value ?? "all");
+                        setPage(1);
                         setSelectedKey(null);
                         setDetailOpen(false);
                         setRemovalIntent(null);
@@ -923,7 +1095,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                     <EmptyHeader>
                       <EmptyTitle>{gt`Nothing open right now.`}</EmptyTitle>
                       <EmptyDescription>
-                        {gt`Add what you need to follow up on, or connect a scheduled source below.`}
+                        {gt`Add what you need to follow up on, or connect a scheduled source above.`}
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
@@ -936,9 +1108,13 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                     <OpenItemsWorkbench
                       tab={activeTab}
                       sourceFilter={effectiveFilter}
-                      needsYouByPriority={needsYouByPriority}
-                      waitingItems={board.waiting}
-                      doneProjection={doneProjection}
+                      needsYouByPriority={pagedNeedsYouByPriority}
+                      needsYouBandTotals={needsYouBandTotals}
+                      waitingItems={waitingPage.items}
+                      doneProjection={pagedDoneProjection}
+                      pagination={activePagination}
+                      onPageChange={handlePageChange}
+                      onJumpToBand={handleJumpToBand}
                       snoozedItems={board.later}
                       selectedItem={selectedItem}
                       selectedKey={effectiveSelectedKey}
@@ -949,7 +1125,6 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                       detailOpen={effectiveDetailOpen}
                       collapsedBands={collapsedBands}
                       onToggleBand={handleToggleBand}
-                      onExpandBand={handleExpandBand}
                       onSelect={handleSelectItem}
                       onBackToList={handleBackToList}
                       onSetPriority={handleSetPriority}
@@ -957,6 +1132,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                         pendingRemovalsRef.current.clear();
                         navigationVersionRef.current += 1;
                         setSourceFilter("all");
+                        setPage(1);
                         setSelectedKey(null);
                         setDetailOpen(false);
                         setRemovalIntent(null);
@@ -973,48 +1149,10 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
                       onAfterRemoveSelected={handleAfterRemoveSelected}
                       registerRowButton={registerRowButton}
                       onListKeyDown={handleListKeyDown}
+                      unseenBaselineByEnvironment={visitBaselineMap}
                     />
                   </div>
                 )}
-
-                <div className="grid min-w-0 grid-cols-1 gap-4 pt-2 @min-[42rem]/open-items:grid-cols-2 @min-[42rem]/open-items:items-start">
-                  {items.length > 0 || transitions.length > 0 ? (
-                    <OpenItemsWeekSummary
-                      items={items}
-                      now={now}
-                      onViewDone={() => {
-                        setSourceFilter("all");
-                        selectTab("done");
-                        requestAnimationFrame(() => {
-                          const doneTab = tabButtonsRef.current.done;
-                          if (!doneTab) return;
-                          doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                          doneTab.focus();
-                        });
-                      }}
-                    />
-                  ) : null}
-
-                  <div
-                    className={
-                      items.length === 0 && transitions.length === 0
-                        ? "@min-[42rem]/open-items:col-span-2"
-                        : undefined
-                    }
-                  >
-                    <OpenItemsSourceHealth
-                      environmentId={environmentId}
-                      environmentIds={scopeEnvironmentIds}
-                      sourceHealth={sourceHealth}
-                      sourceHealthByEnvironment={sourceHealthByEnvironment}
-                      slackSocketByEnvironment={slackSocketByEnvironment}
-                      heading="h2"
-                      headingRef={sourcesHeadingRef}
-                      compactCard
-                      now={sourceHealthNow}
-                    />
-                  </div>
-                </div>
               </>
             )}
           </WorkspacePageContainer>
@@ -1064,7 +1202,7 @@ function OpenItemsWeekSummary({
   return (
     <section
       aria-label={gt`Last 7 days`}
-      className="grid grid-cols-1 gap-3 rounded-xl border border-border/65 bg-card/35 p-3.5"
+      className="flex h-full flex-col gap-3 rounded-xl border border-border/65 bg-card/35 p-3.5"
     >
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-medium text-muted-foreground text-xs">{gt`Last 7 days`}</h2>
@@ -1111,7 +1249,7 @@ function OpenItemsWeekSummary({
         </Tooltip>
       ) : null}
       {week.closed.length > 0 ? (
-        <div className="flex items-center justify-end text-xs">
+        <div className="mt-auto flex items-center justify-end text-xs">
           <InlineButton tone="muted" onClick={onViewDone}>
             {gt`View in Done`}
           </InlineButton>
