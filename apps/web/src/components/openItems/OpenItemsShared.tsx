@@ -20,6 +20,8 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  CheckIcon,
+  ClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -297,7 +299,7 @@ export function OpenItemSnoozeMenu({
   open,
   onOpenChange,
   size = "compact",
-  variant = "ghost-muted",
+  variant = "warning-outline",
   onSnoozeRequested,
   onSnoozeSettled,
 }: {
@@ -307,7 +309,7 @@ export function OpenItemSnoozeMenu({
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly size?: "compact" | "xs" | "micro";
-  readonly variant?: "ghost-muted" | "outline";
+  readonly variant?: "ghost-muted" | "outline" | "warning-outline";
   readonly onSnoozeRequested?: (() => number | undefined) | undefined;
   readonly onSnoozeSettled?: ((ok: boolean, token?: number) => void) | undefined;
 }) {
@@ -329,7 +331,10 @@ export function OpenItemSnoozeMenu({
       : [];
   return (
     <Menu open={isOpen} onOpenChange={handleOpenChange}>
-      <MenuTrigger render={<Button size={size} variant={variant} />}>{gt`Snooze`}</MenuTrigger>
+      <MenuTrigger render={<Button size={size} variant={variant} />}>
+        <ClockIcon aria-hidden />
+        {gt`Snooze`}
+      </MenuTrigger>
       <MenuPopup align="end">
         {snoozePresets.map((preset) => (
           <MenuItem
@@ -974,6 +979,7 @@ export function OpenItemRow({
   edit,
   setEdit,
   layout = "page",
+  isNew = false,
 }: {
   readonly item: OpenItem;
   readonly now: Date;
@@ -982,6 +988,7 @@ export function OpenItemRow({
   readonly edit: OpenItemTitleEdit | null;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
   readonly layout?: "page" | "popover";
+  readonly isNew?: boolean;
 }) {
   const gt = useGT();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
@@ -1027,9 +1034,10 @@ export function OpenItemRow({
           )}
           <Button
             size="compact"
-            variant="outline"
+            variant="success-outline"
             onClick={() => void actions.update({ id: item.id, status: "done" })}
           >
+            <CheckIcon aria-hidden />
             {gt`Done`}
           </Button>
           {layout === "page" ? (
@@ -1122,6 +1130,11 @@ export function OpenItemRow({
             </p>
           )}
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+            {isNew ? (
+              <Badge size="sm" variant="info" className="shrink-0">
+                {gt`New`}
+              </Badge>
+            ) : null}
             <OpenItemSourceBadge source={item.source?.kind ?? null} />
             {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
             {item.direction === "maybe" && !isDone ? (

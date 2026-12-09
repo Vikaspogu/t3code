@@ -18,9 +18,15 @@ import { useEffect, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import {
+  markOpenItemsSeen,
+  readOpenItemsLastSeenAt,
+  resetOpenItemsLastSeenForTest,
+} from "../../state/openItemsSeen";
 
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
+  environmentIds: null as ReadonlyArray<EnvironmentId> | null,
   transitions: [] as Array<OpenItemTransition>,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
   slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
@@ -69,8 +75,9 @@ vi.mock(import("../../state/openItems"), async () => {
   return {
     useOpenItems: () => ({
       environmentId,
-      environmentIds: [environmentId],
+      environmentIds: state.environmentIds ?? [environmentId],
       enabled: true,
+      loadedEnvironmentIds: [environmentId],
       items: useSyncExternalStore(subscribe, () => state.items),
       itemEnvironmentById: new Map(state.items.map((item) => [item.id, environmentId])),
       transitions: state.transitions,
@@ -213,6 +220,7 @@ describe("OpenItemsPage", () => {
   const resetState = () => {
     window.localStorage.clear();
     state.items = [];
+    state.environmentIds = null;
     state.transitions = [];
     state.sourceHealth = [];
     state.tasks = [];
@@ -1361,5 +1369,78 @@ describe("OpenItemsPage", () => {
     await vi.waitFor(() => {
       expect(document.activeElement).toBe(thirdRow.element());
     });
+  });
+
+  it("marks newly arrived items as New on visit and advances the seen timestamp", async () => {
+    await using _env = await openTestEnv();
+    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const seenAt = new Date(2026, 11, 3, 9, 0).getTime();
+    resetOpenItemsLastSeenForTest();
+    const remoteId = EnvironmentId.make("remote-pending");
+    state.environmentIds = [EnvironmentId.make("primary"), remoteId];
+    markOpenItemsSeen(EnvironmentId.make("primary"), seenAt);
+    state.items = [
+      makeItem("older-item", {
+        title: "Older follow-up",
+        createdAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+      }),
+      makeItem("fresh-item", {
+        title: "Fresh CVE advisory",
+        createdAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const freshRow = screen.getByRole("button", { name: /Fresh CVE advisory/ });
+    await expect.element(freshRow.getByText("New")).toBeVisible();
+    const olderRow = screen.getByRole("button", { name: /Older follow-up/ });
+    expect(olderRow.getByText("New").elements()).toHaveLength(0);
+
+    await vi.waitFor(() => {
+      expect(readOpenItemsLastSeenAt(EnvironmentId.make("primary"))).toBeGreaterThanOrEqual(
+        new Date(2026, 11, 3, 9, 30).getTime(),
+      );
+    });
+    expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
+  });
+
+  it("renders Last 7 days and Sources above tabs, paginates lists over 10 items, and shows icons on Done and Snooze", async () => {
+    await using _env = await openTestEnv();
+    state.items = Array.from({ length: 12 }, (_, index) =>
+      makeItem(`page-item-${index + 1}`, {
+        title: `Paged follow-up ${index + 1}`,
+        createdAt: new Date(2026, 11, 3, 10, index).toISOString(),
+      }),
+    );
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const weekRegion = screen.getByRole("region", { name: "Last 7 days" }).element();
+    const sourcesRegion = screen.getByRole("region", { name: "Sources" }).element();
+    const tablist = screen.getByRole("tablist", { name: "Item status" }).element();
+    expect(
+      weekRegion.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      sourcesRegion.compareDocumentPosition(tablist) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await expect.element(screen.getByText("Showing 1–10 of 12")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /Paged follow-up 1\b/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /Paged follow-up 11\b/ }).elements()).toHaveLength(0);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    const doneButton = detail.getByRole("button", { name: "Done", exact: true }).element();
+    const snoozeButton = detail.getByRole("button", { name: "Snooze", exact: true }).element();
+    expect(doneButton.querySelector("svg")).not.toBeNull();
+    expect(snoozeButton.querySelector("svg")).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Next", exact: true }));
+    await expect.element(screen.getByText("Showing 11–12 of 12")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Paged follow-up 11\b/ }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Paged follow-up 12\b/ }))
+      .toBeVisible();
   });
 });

@@ -1,6 +1,6 @@
 import { openItemLinkHost } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
-import { ArrowLeftIcon, ExternalLinkIcon, MoreHorizontalIcon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, ExternalLinkIcon, MoreHorizontalIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import type { Dispatch, SetStateAction } from "react";
 
@@ -248,11 +248,12 @@ export function OpenItemDetailPane({
               <>
                 <Button
                   size="compact"
-                  variant="default"
+                  variant="success-outline"
                   onClick={() =>
                     runRemovalMutation(() => actions.update({ id: item.id, status: "done" }))
                   }
                 >
+                  <CheckIcon aria-hidden />
                   {gt`Done`}
                 </Button>
                 {snoozed ? (
@@ -268,7 +269,7 @@ export function OpenItemDetailPane({
                     itemId={item.id}
                     environmentId={environmentId}
                     actions={actions}
-                    variant="outline"
+                    variant="warning-outline"
                     open={snoozeMenuOpen}
                     onOpenChange={onSnoozeMenuOpenChange}
                     onSnoozeRequested={() => onBeforeRemoveSelected(itemKey)}

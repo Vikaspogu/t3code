@@ -30,6 +30,10 @@ const SLACK_SOCKET_SECRET_NAME = "open-items-slack-socket";
 const SLACK_API_BASE_URL = "https://slack.com/api";
 const SLACK_TEXT_MAX_LENGTH = 2000;
 const NAME_CACHE_TTL_MS = 60 * 60 * 1000;
+const SUBTEAM_CACHE_TTL_MS = 15 * 60 * 1000;
+const SUBTEAM_RETRY_WINDOW_MS = 6 * 60 * 1000;
+const MAX_PENDING_SUBTEAM_EVENTS = 64;
+const SUBTEAM_MENTION_PATTERN = /<!subteam\^([^|>]+)(?:\|[^>]*)?>/g;
 const NAME_CACHE_MAX_ENTRIES = 500;
 const RECONNECT_INITIAL_DELAY_MS = 2_000;
 const RECONNECT_MAX_DELAY_MS = 5 * 60 * 1000;
@@ -107,11 +111,15 @@ export const layerSlackSocketTransportLive = Layer.effect(
       token: string,
       params?: Readonly<Record<string, string>>,
     ) {
-      let request = HttpClientRequest.post(`${SLACK_API_BASE_URL}/${method}`).pipe(
+      const isUsergroupsList = method === "usergroups.list";
+      const makeRequest = isUsergroupsList ? HttpClientRequest.get : HttpClientRequest.post;
+      let request = makeRequest(`${SLACK_API_BASE_URL}/${method}`).pipe(
         HttpClientRequest.bearerToken(token),
       );
       if (params) {
-        request = HttpClientRequest.bodyUrlParams(request, params);
+        request = isUsergroupsList
+          ? HttpClientRequest.setUrlParams(request, params)
+          : HttpClientRequest.bodyUrlParams(request, params);
       }
       const response = yield* httpClient.execute(request).pipe(
         Effect.timeout(Duration.seconds(15)),
@@ -255,14 +263,25 @@ export function buildSlackPermalink(input: {
   }
   return `${base}/archives/${encodeURIComponent(input.channelId)}/${pTs}`;
 }
+function matchesSubteamMention(text: string, selfSubteamIds: ReadonlySet<string>): boolean {
+  if (selfSubteamIds.size === 0 || !text.includes("<!subteam^")) return false;
+  for (const match of text.matchAll(SUBTEAM_MENTION_PATTERN)) {
+    const subteamId = match[1];
+    if (subteamId !== undefined && selfSubteamIds.has(subteamId)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function filterSlackMessageEvent(input: {
   readonly eventId?: string;
   readonly event: SlackMessageEvent;
   readonly selfUserId: string;
   readonly trackedItems: ReadonlyArray<TrackedSlackOpenItem>;
+  readonly selfSubteamIds?: ReadonlySet<string>;
 }): FilteredSlackEvent | null {
-  const { event, selfUserId, trackedItems } = input;
+  const { event, selfUserId, trackedItems, selfSubteamIds } = input;
   if (event.type !== "message") return null;
   if (event.bot_id !== undefined && event.bot_id !== null && event.bot_id !== "") return null;
   if (event.subtype !== undefined && event.subtype !== null) {
@@ -290,7 +309,11 @@ export function filterSlackMessageEvent(input: {
     typeof event.thread_ts === "string" && event.thread_ts.length > 0 ? event.thread_ts : null;
 
   const isDirect = channelType === "im" || channelType === "mpim";
-  const mentionsMe = text.includes(`<@${selfUserId}>`);
+  const mentionsMe =
+    text.includes(`<@${selfUserId}>`) ||
+    (selfSubteamIds !== undefined && matchesSubteamMention(text, selfSubteamIds));
+  const isSelfThreadReply =
+    isSelf && threadTs !== null && canonicalSlackTs(threadTs) !== canonicalSlackTs(event.ts);
 
   let matchesTrackedThread = false;
   if (!isDirect && threadTs !== null) {
@@ -309,7 +332,7 @@ export function filterSlackMessageEvent(input: {
     }
   }
 
-  if (!isDirect && !(!isSelf && mentionsMe) && !matchesTrackedThread) {
+  if (!isDirect && !isSelfThreadReply && !(!isSelf && mentionsMe) && !matchesTrackedThread) {
     return null;
   }
 
@@ -403,6 +426,26 @@ const make = Effect.gen(function* () {
 
   const userNameCache = new Map<string, NameCacheEntry>();
   const channelNameCache = new Map<string, NameCacheEntry>();
+  let selfSubteamIdsCache: ReadonlySet<string> | null = null;
+  let selfSubteamGeneration = 0;
+  const pendingSubteamThreads = new Map<
+    string,
+    { readonly messageTs: string; readonly expiresAt: number }
+  >();
+  let selfSubteamRefreshInFlight: {
+    readonly generation: number;
+    readonly deferred: Deferred.Deferred<ReadonlySet<string> | null>;
+  } | null = null;
+
+  const resetSelfSubteamCache = () => {
+    selfSubteamGeneration += 1;
+    pendingSubteamThreads.clear();
+    selfSubteamIdsCache = null;
+    if (selfSubteamRefreshInFlight !== null) {
+      Deferred.doneUnsafe(selfSubteamRefreshInFlight.deferred, Exit.succeed(null));
+      selfSubteamRefreshInFlight = null;
+    }
+  };
 
   const setCached = (
     cache: Map<string, NameCacheEntry>,
@@ -574,6 +617,88 @@ const make = Effect.gen(function* () {
     return name;
   });
 
+  const runSubteamFetch = Effect.fn("OpenItemsSlackSocketService.runSubteamFetch")(function* (
+    selfUserId: string,
+    userToken: string,
+    generation: number,
+  ) {
+    const response = yield* transport
+      .apiCall("usergroups.list", userToken, {
+        include_users: "true",
+        include_disabled: "false",
+      })
+      .pipe(
+        Effect.timeout(Duration.seconds(15)),
+        Effect.orElseSucceed(() => null),
+      );
+    if (generation !== selfSubteamGeneration) {
+      return null;
+    }
+    if (response === null || response.ok !== true) {
+      const slackError = response !== null ? readSlackErrorCode(response) : undefined;
+      if (slackError !== undefined) {
+        yield* Effect.logDebug("Could not refresh Slack usergroups for Open items", {
+          slackError,
+        });
+      }
+      selfSubteamIdsCache = slackError === "missing_scope" ? new Set() : null;
+      return selfSubteamIdsCache;
+    }
+    const ids = new Set<string>();
+    const groups = Array.isArray(response.usergroups) ? response.usergroups : [];
+    for (const entry of groups) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const record = entry as Record<string, unknown>;
+      const id = asNonEmptyString(record.id);
+      const users = Array.isArray(record.users) ? record.users : [];
+      if (id !== null && users.includes(selfUserId)) {
+        ids.add(id);
+      }
+    }
+    selfSubteamIdsCache = ids;
+    return ids;
+  });
+
+  const startOrJoinSubteamRefresh = Effect.fn(
+    "OpenItemsSlackSocketService.startOrJoinSubteamRefresh",
+  )(function* (selfUserId: string, userToken: string, sessionScope: Scope.Scope) {
+    const generation = selfSubteamGeneration;
+    if (
+      selfSubteamRefreshInFlight !== null &&
+      selfSubteamRefreshInFlight.generation === generation
+    ) {
+      return selfSubteamRefreshInFlight;
+    }
+    const deferred = yield* Deferred.make<ReadonlySet<string> | null>();
+    const entry = { generation, deferred };
+    selfSubteamRefreshInFlight = entry;
+    yield* runSubteamFetch(selfUserId, userToken, generation).pipe(
+      Effect.tap((ids) =>
+        Effect.sync(() => {
+          Deferred.doneUnsafe(deferred, Exit.succeed(ids));
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (selfSubteamRefreshInFlight === entry) {
+            selfSubteamRefreshInFlight = null;
+          }
+          Deferred.doneUnsafe(deferred, Exit.succeed(null));
+        }),
+      ),
+      Effect.ignoreCause,
+      Effect.forkIn(sessionScope),
+    );
+    return entry;
+  });
+
+  const refreshSelfSubteamIds = Effect.fn("OpenItemsSlackSocketService.refreshSelfSubteamIds")(
+    function* (selfUserId: string, userToken: string, sessionScope: Scope.Scope) {
+      const entry = yield* startOrJoinSubteamRefresh(selfUserId, userToken, sessionScope);
+      return yield* Deferred.await(entry.deferred);
+    },
+  );
+
   const resolveChannelName = Effect.fn("OpenItemsSlackSocketService.resolveChannelName")(function* (
     channelId: string,
     channelType: "im" | "mpim" | "group" | "channel",
@@ -687,6 +812,7 @@ const make = Effect.gen(function* () {
     readonly workspaceUrl: string;
     readonly userToken: string;
     readonly sessionScope: Scope.Scope;
+    readonly resolvedSubteamIds?: ReadonlySet<string>;
   }) {
     if (!isAuthorizedForWorkspace(input.payload, input.teamId, input.selfUserId)) {
       return true;
@@ -716,20 +842,21 @@ const make = Effect.gen(function* () {
     if (typeof slackEvent.ts !== "string" || slackEvent.ts.length === 0) return true;
 
     const eventId = asNonEmptyString(input.payload.event_id) ?? undefined;
+    const selfSubteamIds = input.resolvedSubteamIds ?? selfSubteamIdsCache ?? undefined;
     // Fast-path DMs, direct mentions, and non-threaded channel noise without touching SQLite.
     const fastFiltered = filterSlackMessageEvent({
       ...(eventId !== undefined ? { eventId } : {}),
       event: slackEvent,
       selfUserId: input.selfUserId,
       trackedItems: [],
+      ...(selfSubteamIds !== undefined ? { selfSubteamIds } : {}),
     });
     let filtered = fastFiltered;
-    if (filtered === null) {
-      const hasThreadTs =
-        typeof slackEvent.thread_ts === "string" && slackEvent.thread_ts.length > 0;
-      if (!hasThreadTs) {
-        return true;
-      }
+    if (
+      filtered === null &&
+      typeof slackEvent.thread_ts === "string" &&
+      slackEvent.thread_ts.length > 0
+    ) {
       const cutoffIso = yield* slackRetentionCutoffIso;
       const trackedItems = yield* loadTrackedSlackOpenItems(
         input.teamId,
@@ -742,9 +869,31 @@ const make = Effect.gen(function* () {
         event: slackEvent,
         selfUserId: input.selfUserId,
         trackedItems,
+        ...(selfSubteamIds !== undefined ? { selfSubteamIds } : {}),
       });
     }
-    if (filtered === null) return true;
+    const messageTs = canonicalSlackTs(slackEvent.ts);
+    const threadTs = asNonEmptyString(slackEvent.thread_ts);
+    const threadKey = `${eventChannelId}:${threadTs === null ? messageTs : canonicalSlackTs(threadTs)}`;
+    const pending = pendingSubteamThreads.get(threadKey);
+    if (filtered === null) {
+      if (
+        selfSubteamIds === undefined &&
+        typeof slackEvent.text === "string" &&
+        slackEvent.text.includes("<!subteam^")
+      ) {
+        return { threadKey, messageTs };
+      }
+      if (pending?.messageTs === messageTs) {
+        pendingSubteamThreads.delete(threadKey);
+      } else if (pending !== undefined && threadTs !== null) {
+        // Let Slack retry replies even if the parent's first membership lookup already failed.
+        if (pending.expiresAt > (yield* Clock.currentTimeMillis)) return false;
+        if (pendingSubteamThreads.get(threadKey) === pending)
+          pendingSubteamThreads.delete(threadKey);
+      }
+      return true;
+    }
 
     const nowMs = yield* Clock.currentTimeMillis;
     const cachedUserName = getCached(userNameCache, filtered.userId, nowMs);
@@ -804,6 +953,9 @@ const make = Effect.gen(function* () {
           }
         }).pipe(Effect.ignoreCause, Effect.forkIn(input.sessionScope));
       }
+    }
+    if (pending?.messageTs === messageTs && pendingSubteamThreads.get(threadKey) === pending) {
+      pendingSubteamThreads.delete(threadKey);
     }
     return true;
   });
@@ -869,6 +1021,7 @@ const make = Effect.gen(function* () {
       let connection: SlackWebSocketConnection | null = null;
       let sawError: string | null = null;
       let receivedHello = false;
+      let pendingSubteamFrames = 0;
 
       const finish = (outcome: "refresh" | "closed") => {
         Deferred.doneUnsafe(done, Exit.succeed(outcome));
@@ -891,6 +1044,7 @@ const make = Effect.gen(function* () {
         const envelopeId = asNonEmptyString(envelope.envelope_id);
         const type = envelope.type;
         if (type === "hello") {
+          const firstHello = !receivedHello;
           receivedHello = true;
           const nowIso = DateTime.formatIso(yield* DateTime.now);
           yield* updateState((current) => ({
@@ -903,6 +1057,13 @@ const make = Effect.gen(function* () {
           const pendingCount = yield* countPendingEvents(current.teamId, current.selfUserId);
           if (pendingCount > 0) {
             yield* scheduleDebouncedTriage();
+          }
+          if (firstHello) {
+            yield* Effect.forever(
+              refreshSelfSubteamIds(input.selfUserId, input.userToken, sessionScope).pipe(
+                Effect.andThen(Effect.sleep(Duration.millis(SUBTEAM_CACHE_TTL_MS))),
+              ),
+            ).pipe(Effect.ignoreCause, Effect.forkIn(sessionScope));
           }
           return;
         }
@@ -921,16 +1082,57 @@ const make = Effect.gen(function* () {
           envelope.payload !== null &&
           !Array.isArray(envelope.payload)
         ) {
-          const shouldAck = yield* handleEventsApiPayload({
+          const eventInput = {
             payload: envelope.payload as Record<string, unknown>,
             teamId: input.teamId,
             selfUserId: input.selfUserId,
             workspaceUrl: input.workspaceUrl,
             userToken: input.userToken,
             sessionScope,
-          });
-          if (shouldAck) {
-            sendAck(envelopeId);
+          };
+          const disposition = yield* handleEventsApiPayload(eventInput);
+          if (disposition === true) sendAck(envelopeId);
+          if (typeof disposition === "object") {
+            const { threadKey, messageTs } = disposition;
+            const now = yield* Clock.currentTimeMillis;
+            const pending = pendingSubteamThreads.get(threadKey);
+            // Keep the first unresolved message so a later reply cannot clear its marker.
+            if (pending === undefined || pending.expiresAt <= now) {
+              pendingSubteamThreads.delete(threadKey);
+              // ponytail: keep at most 64 retry markers. Older unresolved threads may lose replies.
+              if (pendingSubteamThreads.size >= MAX_PENDING_SUBTEAM_EVENTS) {
+                const oldest = pendingSubteamThreads.keys().next().value;
+                if (oldest !== undefined) pendingSubteamThreads.delete(oldest);
+              }
+              pendingSubteamThreads.set(threadKey, {
+                messageTs,
+                expiresAt: now + SUBTEAM_RETRY_WINDOW_MS,
+              });
+            }
+            if (pendingSubteamFrames >= MAX_PENDING_SUBTEAM_EVENTS) return;
+            const { deferred, generation } = yield* startOrJoinSubteamRefresh(
+              input.selfUserId,
+              input.userToken,
+              sessionScope,
+            );
+            pendingSubteamFrames += 1;
+            yield* Effect.gen(function* () {
+              const resolvedSubteamIds = yield* Deferred.await(deferred);
+              if (resolvedSubteamIds === null || generation !== selfSubteamGeneration) return;
+              const shouldAck = yield* handleEventsApiPayload({
+                ...eventInput,
+                resolvedSubteamIds,
+              });
+              if (shouldAck === true) sendAck(envelopeId);
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pendingSubteamFrames -= 1;
+                }),
+              ),
+              Effect.ignoreCause,
+              Effect.forkIn(sessionScope),
+            );
           }
           return;
         }
@@ -1182,6 +1384,7 @@ const make = Effect.gen(function* () {
         );
         userNameCache.clear();
         channelNameCache.clear();
+        resetSelfSubteamCache();
         yield* updateState(() => ({
           configured: true,
           state: "connecting",
@@ -1222,6 +1425,7 @@ const make = Effect.gen(function* () {
         yield* cancelTriageTimer;
         userNameCache.clear();
         channelNameCache.clear();
+        resetSelfSubteamCache();
         yield* updateState(() => DISABLED_STATE);
         yield* sql`DELETE FROM open_item_slack_events`.pipe(
           Effect.mapError(

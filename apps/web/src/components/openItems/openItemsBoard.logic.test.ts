@@ -14,12 +14,16 @@ import {
   filterOpenItemsBySource,
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
+  isOpenItemUnseen,
+  maxOpenItemCreatedAtMs,
   nextSourceHealthWake,
   openItemOrigins,
   openItemSelectionKey,
   openItemsBoardBadge,
   openItemsFilterOrigins,
   openItemsWeekHistory,
+  pageForPriorityBand,
+  paginateOpenItems,
   pickNextSelectionKey,
   nextPriorityOverrideExpiryMs,
   resolveOpenItemPriority,
@@ -91,11 +95,45 @@ describe("openItemsBoardBadge", () => {
   ];
 
   it("counts awake needs-you items, not Maybe, and is quiet without waiting agents", () => {
-    expect(openItemsBoardBadge(items, 0, now)).toEqual({ count: 1, urgent: false });
+    expect(openItemsBoardBadge(items, 0, now)).toEqual({
+      count: 1,
+      unseenCount: 0,
+      urgent: false,
+    });
   });
 
   it("turns urgent while an agent waits", () => {
-    expect(openItemsBoardBadge(items, 1, now)).toEqual({ count: 2, urgent: true });
+    expect(openItemsBoardBadge(items, 1, now)).toEqual({
+      count: 2,
+      unseenCount: 0,
+      urgent: true,
+    });
+  });
+
+  it("tracks unseen needs-you items created after lastSeenAtMs", () => {
+    const seenAt = new Date(2026, 11, 2, 0, 0).getTime();
+    const newer = item("fresh", { createdAt: iso(new Date(2026, 11, 2, 12, 0)) });
+    const newerWaiting = item("fresh-wait", {
+      direction: "waiting_on_other",
+      createdAt: iso(new Date(2026, 11, 2, 12, 5)),
+    });
+    const newerSnoozed = item("fresh-snoozed", {
+      createdAt: iso(new Date(2026, 11, 2, 12, 10)),
+      snoozedUntil: iso(new Date(2026, 11, 4)),
+    });
+    const all = [...items, newer, newerWaiting, newerSnoozed];
+
+    expect(openItemsBoardBadge(all, 0, now, seenAt)).toEqual({
+      count: 2,
+      unseenCount: 1,
+      urgent: false,
+    });
+    expect(isOpenItemUnseen(newer, seenAt, now)).toBe(true);
+    expect(isOpenItemUnseen(items[0]!, seenAt, now)).toBe(false);
+    expect(isOpenItemUnseen(newerWaiting, seenAt, now)).toBe(false);
+    expect(isOpenItemUnseen(newerSnoozed, seenAt, now)).toBe(false);
+    expect(isOpenItemUnseen(newer, null, now)).toBe(false);
+    expect(maxOpenItemCreatedAtMs(all)).toBe(new Date(2026, 11, 2, 12, 10).getTime());
   });
 });
 
@@ -540,5 +578,47 @@ describe("summarizeFailingSources", () => {
       failureKind: "rate_limited",
       consecutiveFailures: 3,
     });
+  });
+});
+
+describe("paginateOpenItems", () => {
+  it("slices items by page size, clamps out-of-range pages, and locates priority bands", () => {
+    const list = Array.from({ length: 14 }, (_, index) => item(`item-${index + 1}`));
+    const page1 = paginateOpenItems(list, 1, 10);
+    expect(page1).toMatchObject({
+      page: 1,
+      totalPages: 2,
+      totalItems: 14,
+      startIndex: 0,
+      endIndex: 10,
+    });
+    expect(page1.items).toHaveLength(10);
+
+    const clamped = paginateOpenItems(list, 9, 10);
+    expect(clamped).toMatchObject({
+      page: 2,
+      totalPages: 2,
+      startIndex: 10,
+      endIndex: 14,
+    });
+    expect(clamped.items).toHaveLength(4);
+
+    const empty = paginateOpenItems([], 3, 10);
+    expect(empty).toMatchObject({
+      page: 1,
+      totalPages: 1,
+      totalItems: 0,
+      startIndex: 0,
+      endIndex: 0,
+    });
+
+    const grouped = {
+      now: list.slice(0, 2),
+      today: list.slice(2, 12),
+      low: list.slice(12, 14),
+    };
+    expect(pageForPriorityBand(grouped, "now", 10)).toBe(1);
+    expect(pageForPriorityBand(grouped, "today", 10)).toBe(1);
+    expect(pageForPriorityBand(grouped, "low", 10)).toBe(2);
   });
 });

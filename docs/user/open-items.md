@@ -16,6 +16,8 @@ Use a task prompt that names the conversations or issues to check. Source tasks 
 
 For Slack, you can optionally connect **Slack Socket Mode (Live)** from the **Open items** page using a Slack App-Level Token (`xapp-…` with `connections:write`) and User OAuth Token (`xoxp-…` with `im:history`, `mpim:history`, `channels:history`, `groups:history`, `users:read`, `channels:read`). In your Slack app settings, also enable **Event Subscriptions → Subscribe to events on behalf of users** for `message.im`, `message.mpim`, `message.channels`, and `message.groups`. Tokens are stored encrypted on the T3 Code server. While connected, T3 Code buffers matching DMs, direct mentions, and replies to tracked Slack threads in a local SQLite queue (pruned after 7 days) and passes them directly to tasks with **Use Slack live events** enabled instead of polling `slack-cli`.
 
+To catch mentions of Slack user groups you belong to, add `usergroups:read` to the User OAuth Token scopes, reinstall the Slack app, and update the user token in Open items.
+
 For Jira, enter the HTTPS origin of your Jira site, such as `https://jira.example.com`. Outlook uses `outlook.office.com` or `outlook.office365.com`.
 
 A scheduled task adds items only after T3 Code verifies the reported source IDs and link. Disable or delete the task to stop adding items from that source. Items already on your list stay there until you close or dismiss them.

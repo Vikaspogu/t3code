@@ -14,6 +14,11 @@ import { userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
+import {
+  markOpenItemsSeen,
+  readOpenItemsLastSeenAt,
+  resetOpenItemsLastSeenForTest,
+} from "../../state/openItemsSeen";
 
 const state = vi.hoisted(() => ({
   environmentId: null as EnvironmentId | null,
@@ -101,8 +106,13 @@ vi.mock(import("../../state/openItems"), () => ({
     environmentId: state.environmentId,
     environmentIds: state.environmentIds ?? (state.environmentId ? [state.environmentId] : []),
     enabled: true,
+    loadedEnvironmentIds: state.environmentId ? [state.environmentId] : [],
     items: state.items,
-    itemEnvironmentById: new Map(),
+    itemEnvironmentById: new Map(
+      state.environmentId === null
+        ? []
+        : state.items.map((item) => [item.id, state.environmentId!]),
+    ),
     transitions: [],
     sourceHealth: state.sourceHealth,
     sourceHealthByEnvironment:
@@ -157,6 +167,7 @@ function makeTask(patch: Partial<ScheduledTask> = {}): ScheduledTask {
 }
 
 function setup() {
+  window.localStorage.clear();
   state.environmentId = EnvironmentId.make("primary");
   state.items = [];
   state.tasks = [makeTask()];
@@ -416,5 +427,63 @@ describe("OpenItemsPopover Sources", () => {
     } finally {
       state.slackSocketByEnvironment = undefined;
     }
+  });
+
+  it("highlights the badge and marks new items until the popover closes", async () => {
+    setup();
+    const seenAt = new Date(2026, 11, 3, 9, 0).getTime();
+    resetOpenItemsLastSeenForTest();
+    const remoteId = EnvironmentId.make("remote-pending");
+    state.environmentIds = [state.environmentId!, remoteId];
+    markOpenItemsSeen(state.environmentId!, seenAt);
+    state.items = [
+      {
+        id: OpenItemId.make("seen-item"),
+        title: "Already viewed follow-up",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+        updatedAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+        closedAt: null,
+      },
+      {
+        id: OpenItemId.make("fresh-item"),
+        title: "Urgent CVE alert",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+        updatedAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+        closedAt: null,
+      },
+    ];
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+
+    const trigger = screen.getByRole("button", { name: "Open items, 2 need you, 1 new" });
+    await expect.element(trigger).toBeVisible();
+
+    await userEvent.click(trigger);
+    const needsYou = screen.getByRole("region", { name: "Needs you" });
+    await expect.element(needsYou.getByText("Urgent CVE alert")).toBeVisible();
+    await expect.element(needsYou.getByText("New")).toBeVisible();
+
+    await userEvent.keyboard("{Escape}");
+    await expect
+      .element(screen.getByRole("button", { name: "Open items, 2 need you" }))
+      .toBeVisible();
+    expect(readOpenItemsLastSeenAt(state.environmentId!)).toBeGreaterThan(seenAt);
+    expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
+    state.environmentIds = null;
   });
 });

@@ -45,6 +45,8 @@ const makeFakeTransport = (options?: {
   readonly openResponses?: Array<Readonly<Record<string, unknown>>>;
   readonly userNames?: Readonly<Record<string, string>>;
   readonly channelNames?: Readonly<Record<string, string>>;
+  readonly usergroupsResponse?: Readonly<Record<string, unknown>>;
+  readonly usergroupsDelayMs?: number;
 }) =>
   Effect.gen(function* () {
     const sockets: Array<FakeSocketHandle> = [];
@@ -89,8 +91,13 @@ const makeFakeTransport = (options?: {
               const name = options?.channelNames?.[channelId];
               return name ? { ok: true, channel: { name } } : { ok: false };
             }
+            if (method === "usergroups.list") {
+              return { ...(options?.usergroupsResponse ?? { ok: true, usergroups: [] }) };
+            }
             return { ok: false, error: "unknown_method" };
-          }),
+          }).pipe(
+            Effect.delay(method === "usergroups.list" ? (options?.usergroupsDelayMs ?? 0) : 0),
+          ),
         connectSocket: (url, handlers: SlackWebSocketHandlers) =>
           Effect.gen(function* () {
             const sentQueue = yield* Queue.unbounded<string>();
@@ -279,6 +286,88 @@ describe("filterSlackMessageEvent", () => {
       trackedItems: tracked,
     });
     assert.isNull(otherThread);
+  });
+
+  it("keeps usergroup mentions for self subteams and self channel thread replies", () => {
+    const subteamMention = filterSlackMessageEvent({
+      eventId: "Ev9",
+      event: {
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_OTHER",
+        text: "<!subteam^S_ONCALL|@devinfra-oncall> node stuck in restart",
+        ts: "1710000030.000100",
+      },
+      selfUserId: "U_SELF",
+      trackedItems: [],
+      selfSubteamIds: new Set(["S_ONCALL"]),
+    });
+    assert.isNotNull(subteamMention);
+
+    const unrelatedSubteam = filterSlackMessageEvent({
+      eventId: "Ev10",
+      event: {
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_OTHER",
+        text: "<!subteam^S_OTHER|@other-team> please check",
+        ts: "1710000031.000100",
+      },
+      selfUserId: "U_SELF",
+      trackedItems: [],
+      selfSubteamIds: new Set(["S_ONCALL"]),
+    });
+    assert.isNull(unrelatedSubteam);
+
+    const selfThreadReply = filterSlackMessageEvent({
+      eventId: "Ev11",
+      event: {
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_SELF",
+        text: "Yes, approved and merged",
+        ts: "1710000032.000200",
+        thread_ts: "1710000030.000100",
+      },
+      selfUserId: "U_SELF",
+      trackedItems: [],
+    });
+    assert.isNotNull(selfThreadReply);
+    assert.strictEqual(selfThreadReply?.isSelf, true);
+
+    const selfTopLevel = filterSlackMessageEvent({
+      eventId: "Ev12",
+      event: {
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_SELF",
+        text: "Posting an announcement in channel",
+        ts: "1710000033.000100",
+      },
+      selfUserId: "U_SELF",
+      trackedItems: [],
+    });
+    assert.isNull(selfTopLevel);
+
+    const selfRootWithThreadTs = filterSlackMessageEvent({
+      eventId: "Ev12b",
+      event: {
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_SELF",
+        text: "Thread root posted by self",
+        ts: "1710000034.000100",
+        thread_ts: "1710000034.000100",
+      },
+      selfUserId: "U_SELF",
+      trackedItems: [],
+    });
+    assert.isNull(selfRootWithThreadTs);
   });
 
   it("builds valid Slack permalinks for top-level messages and thread replies", () => {
@@ -1082,5 +1171,270 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
           assert.strictEqual(afterHealth?.since_cursor, beforeHealth?.since_cursor);
         }).pipe(Effect.provide(makeIntegratedLayer(fake.layer)));
       }),
+  );
+
+  it.effect(
+    "buffers Slack usergroup mentions from usergroups.list and degrades cleanly on missing_scope",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakeTransport({
+          usergroupsDelayMs: 1_000,
+          usergroupsResponse: {
+            ok: true,
+            usergroups: [
+              { id: "S_ONCALL", users: ["U_OTHER", "U_SELF"] },
+              { id: "S_OTHER", users: ["U_OTHER"] },
+            ],
+          },
+        });
+        yield* Effect.gen(function* () {
+          const socket = yield* OpenItemsSlackSocketService;
+          const sql = yield* SqlClient.SqlClient;
+          const statusChanged = yield* Queue.unbounded<void>();
+          yield* socket.statusChanges.pipe(
+            Stream.runForEach(() => Queue.offer(statusChanged, undefined)),
+            Effect.forkScoped,
+          );
+
+          yield* socket.configure({ appToken: "xapp-1-subteam", userToken: "xoxp-subteam" });
+          const handle = yield* Queue.take(fake.socketOpened);
+          handle.emitMessage({ type: "hello" });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
+
+          handle.emitMessage({
+            envelope_id: "env-subteam-hit",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvSubteamHit",
+              event: {
+                type: "message",
+                channel: "C_SUPPORT",
+                channel_type: "channel",
+                user: "U_CALLER",
+                text: "<!subteam^S_ONCALL|@devinfra-oncall> host stuck in restart",
+                ts: "1710000100.000100",
+              },
+            },
+          });
+          handle.emitMessage({
+            envelope_id: "env-subteam-miss",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvSubteamMiss",
+              event: {
+                type: "message",
+                channel: "C_SUPPORT",
+                channel_type: "channel",
+                user: "U_CALLER",
+                text: "<!subteam^S_OTHER|@other> unrelated ping",
+                ts: "1710000101.000100",
+              },
+            },
+          });
+
+          const reply = {
+            team_id: "T_NV",
+            event_id: "EvReplyDuringLookup",
+            event: {
+              type: "message",
+              channel: "C_SUPPORT",
+              channel_type: "channel",
+              user: "U_CALLER",
+              text: "Here are the details",
+              ts: "1710000103.000100",
+              thread_ts: "1710000100.000100",
+            },
+          };
+          handle.emitMessage({
+            envelope_id: "env-early-reply",
+            type: "events_api",
+            payload: reply,
+          });
+          handle.emitMessage({
+            envelope_id: "env-direct-during-lookup",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvDirectDuringLookup",
+              event: {
+                type: "message",
+                channel: "C_SUPPORT",
+                channel_type: "channel",
+                user: "U_CALLER",
+                text: "<@U_SELF> please check this",
+                ts: "1710000102.000100",
+              },
+            },
+          });
+          yield* TestClock.adjust(Duration.millis(300));
+          assert.strictEqual(
+            yield* Queue.take(handle.sentQueue),
+            '{"envelope_id":"env-direct-during-lookup"}',
+          );
+          assert.strictEqual(yield* Queue.size(handle.sentQueue), 0);
+
+          yield* TestClock.adjust(Duration.millis(700));
+          yield* Queue.take(handle.sentQueue);
+          yield* Queue.take(handle.sentQueue);
+          handle.emitMessage({
+            envelope_id: "env-retry-reply",
+            type: "events_api",
+            payload: reply,
+          });
+          assert.strictEqual(
+            yield* Queue.take(handle.sentQueue),
+            '{"envelope_id":"env-retry-reply"}',
+          );
+          assert.lengthOf(
+            fake.apiCalls.filter(({ method }) => method === "usergroups.list"),
+            1,
+          );
+          const rows = yield* sql<{ readonly event_id: string }>`
+            SELECT event_id FROM open_item_slack_events ORDER BY ts ASC
+          `;
+          assert.deepStrictEqual(
+            rows.map((row) => row.event_id),
+            ["EvSubteamHit", "EvDirectDuringLookup", "EvReplyDuringLookup"],
+          );
+        }).pipe(Effect.provide(makeIntegratedLayer(fake.layer)));
+
+        const missingScopeFake = yield* makeFakeTransport({
+          usergroupsResponse: { ok: false, error: "missing_scope" },
+        });
+        yield* Effect.gen(function* () {
+          const socket = yield* OpenItemsSlackSocketService;
+          const sql = yield* SqlClient.SqlClient;
+          const statusChanged = yield* Queue.unbounded<void>();
+          yield* socket.statusChanges.pipe(
+            Stream.runForEach(() => Queue.offer(statusChanged, undefined)),
+            Effect.forkScoped,
+          );
+
+          yield* socket.configure({ appToken: "xapp-1-noscope", userToken: "xoxp-noscope" });
+          const handle = yield* Queue.take(missingScopeFake.socketOpened);
+          handle.emitMessage({ type: "hello" });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
+          handle.emitMessage({
+            envelope_id: "env-direct-still-works",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvDirectAfterNoScope",
+              event: {
+                type: "message",
+                channel: "C_SUPPORT",
+                channel_type: "channel",
+                user: "U_CALLER",
+                text: "<@U_SELF> can you check this?",
+                ts: "1710000102.000100",
+              },
+            },
+          });
+          yield* Queue.take(handle.sentQueue);
+          const rows = yield* sql<{ readonly event_id: string }>`
+            SELECT event_id FROM open_item_slack_events
+          `;
+          assert.deepStrictEqual(
+            rows.map((row) => row.event_id),
+            ["EvDirectAfterNoScope"],
+          );
+        }).pipe(Effect.provide(makeIntegratedLayer(missingScopeFake.layer)));
+      }),
+  );
+
+  it.effect("leaves group mentions unacknowledged until a transient lookup failure recovers", () =>
+    Effect.gen(function* () {
+      const usergroupsResponse: Record<string, unknown> = { ok: true, usergroups: [] };
+      const fake = yield* makeFakeTransport({ usergroupsResponse, usergroupsDelayMs: 1000 });
+      yield* Effect.gen(function* () {
+        const socket = yield* OpenItemsSlackSocketService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* socket.configure({ appToken: "xapp-1-subteam", userToken: "xoxp-subteam" });
+        const handle = yield* Queue.take(fake.socketOpened);
+        handle.emitMessage({ type: "hello" });
+        handle.emitMessage({ envelope_id: "env-startup", type: "test" });
+        yield* Queue.take(handle.sentQueue);
+        yield* TestClock.adjust(Duration.seconds(2));
+
+        usergroupsResponse.ok = false;
+        usergroupsResponse.error = "ratelimited";
+        yield* TestClock.adjust(Duration.minutes(15));
+        const payload = {
+          team_id: "T_NV",
+          event_id: "EvSubteamRetry",
+          event: {
+            type: "message",
+            channel: "C_SUPPORT",
+            channel_type: "channel",
+            user: "U_CALLER",
+            text: "<!subteam^S_ONCALL> please check this",
+            ts: "1710000100.000100",
+          },
+        };
+        handle.emitMessage({ envelope_id: "env-first", type: "events_api", payload });
+        handle.emitMessage({ envelope_id: "env-barrier", type: "test" });
+        assert.strictEqual(yield* Queue.take(handle.sentQueue), '{"envelope_id":"env-barrier"}');
+        yield* TestClock.adjust(Duration.seconds(2));
+        assert.strictEqual(yield* Queue.size(handle.sentQueue), 0);
+
+        const reply = {
+          ...payload,
+          event_id: "EvReplyAfterFailedLookup",
+          event: {
+            ...payload.event,
+            text: "Here are the details",
+            ts: "1710000100.000200",
+            thread_ts: payload.event.ts,
+          },
+        };
+        usergroupsResponse.ok = true;
+        usergroupsResponse.usergroups = [{ id: "S_ONCALL", users: ["U_SELF"] }];
+        handle.emitMessage({
+          envelope_id: "env-other-group-reply",
+          type: "events_api",
+          payload: {
+            ...reply,
+            event_id: "EvOtherGroupReply",
+            event: { ...reply.event, ts: "1710000100.000150", text: "<!subteam^S_OTHER> FYI" },
+          },
+        });
+        handle.emitMessage({ envelope_id: "env-other-group-barrier", type: "test" });
+        assert.strictEqual(
+          yield* Queue.take(handle.sentQueue),
+          '{"envelope_id":"env-other-group-barrier"}',
+        );
+        yield* TestClock.adjust(Duration.seconds(2));
+        handle.emitMessage({ envelope_id: "env-early-reply", type: "events_api", payload: reply });
+        handle.emitMessage({ envelope_id: "env-reply-barrier", type: "test" });
+        const nextAck = yield* Queue.take(handle.sentQueue);
+        assert.strictEqual(
+          nextAck === '{"envelope_id":"env-other-group-reply"}'
+            ? yield* Queue.take(handle.sentQueue)
+            : nextAck,
+          '{"envelope_id":"env-reply-barrier"}',
+        );
+        handle.emitMessage({ envelope_id: "env-retry", type: "events_api", payload });
+        yield* TestClock.adjust(Duration.seconds(1));
+        assert.strictEqual(yield* Queue.take(handle.sentQueue), '{"envelope_id":"env-retry"}');
+        handle.emitMessage({ envelope_id: "env-retry-reply", type: "events_api", payload: reply });
+        assert.strictEqual(
+          yield* Queue.take(handle.sentQueue),
+          '{"envelope_id":"env-retry-reply"}',
+        );
+        const rows = yield* sql<{ readonly event_id: string }>`
+          SELECT event_id FROM open_item_slack_events ORDER BY ts ASC
+        `;
+        assert.deepStrictEqual(
+          rows.map((row) => row.event_id),
+          ["EvSubteamRetry", "EvReplyAfterFailedLookup"],
+        );
+      }).pipe(Effect.provide(makeIntegratedLayer(fake.layer)));
+    }),
   );
 });
