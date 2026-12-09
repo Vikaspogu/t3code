@@ -57,7 +57,8 @@ import { GUEST_PAGE_PATH } from "../guestPage";
 import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
 import { useHostedPromptLinkLanding } from "../components/promptLinks/HostedPromptLinkLanding";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { threadResumePrewarmAtom } from "../state/threads";
 import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/server";
 import { readProject } from "../state/entities";
 
@@ -200,6 +201,7 @@ function RootRouteBranch() {
         </>
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
+      <ThreadResumePrewarm />
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />
       <SshPasswordPromptDialog />
@@ -251,6 +253,10 @@ function RootRouteBranch() {
       <ThemeEditorHost />
     </>
   );
+}
+function ThreadResumePrewarm() {
+  useAtomMount(threadResumePrewarmAtom);
+  return null;
 }
 
 function RootRouteErrorView({ error }: ErrorComponentProps) {
