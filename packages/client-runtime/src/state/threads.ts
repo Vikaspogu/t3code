@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadTextDelta,
   type OrchestrationV2TurnItem,
+  type ScopedThreadRef,
   type ThreadId as ThreadIdType,
 } from "@t3tools/contracts";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
@@ -29,7 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient } from "effect/http";
-import { Atom } from "effect/reactivity";
+import { Atom, type AtomRegistry } from "effect/reactivity";
 
 import { observeServerTime } from "../clock.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -46,13 +47,19 @@ import {
   subscribeDynamicWithInput,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
-import { parseThreadKey, threadKey } from "./entities.ts";
+import { arrayElementsEqual, parseThreadKey, threadKey } from "./entities.ts";
+import type { EnvironmentThreadShell } from "./models.ts";
+import { toSortableTimestamp } from "./threadSort.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
   applyOrchestrationV2ThreadTextDelta,
   restoreCachedProjectionVisibility,
 } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import {
+  THREAD_PREWARM_LIMIT,
+  THREAD_RESUME_LRU_CAPACITY,
+  THREAD_SNAPSHOT_IDLE_TTL_MS,
+} from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
@@ -204,6 +211,12 @@ interface ThreadResumeSnapshot {
 interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  onRetain?: (() => void) | undefined;
+  onRelease?: (() => void) | undefined;
+  environmentGeneration?: number | undefined;
+  mounted?: boolean | undefined;
+  evictOnUnmount?: boolean | undefined;
+  onEvictOnUnmount?: (() => void) | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -275,7 +288,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ? undefined
       : candidate;
   const owner = {};
-  if (resumeCache) resumeCache.owner = owner;
+  const markUnmounted = () => {
+    if (resumeCache === undefined || resumeCache.owner !== owner) return;
+    resumeCache.mounted = false;
+    if (resumeCache.evictOnUnmount) {
+      resumeCache.evictOnUnmount = false;
+      resumeCache.onEvictOnUnmount?.();
+    }
+  };
+  if (resumeCache) {
+    resumeCache.owner = owner;
+    resumeCache.mounted = true;
+    resumeCache.evictOnUnmount = false;
+    yield* Effect.addFinalizer(() => Effect.sync(markUnmounted));
+  }
   const loaded =
     retained === undefined
       ? yield* cache.loadThread(environmentId, threadId).pipe(
@@ -326,7 +352,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     persisted: retained?.persisted ?? Option.isSome(cached),
     acceptsBoundedSnapshots: canLoadHistory,
   };
-  if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+  if (resumeCache?.owner === owner) {
+    resumeCache.snapshot = committed;
+    if (Option.isSome(initialState.data)) {
+      resumeCache.onRetain?.();
+    }
+  }
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
   // Save only completed data/cursor updates. A canceled scope must not cache
@@ -350,7 +381,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         committed.persisted &&
         matchesThreadSnapshot(committed, Option.getOrNull(current.data), sequence, current.history),
     };
-    if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
+    if (resumeCache?.owner === owner) {
+      resumeCache.snapshot = committed;
+      if (current.status === "deleted") {
+        resumeCache.onRelease?.();
+      } else if (Option.isSome(current.data)) {
+        resumeCache.onRetain?.();
+      }
+    }
   });
   const persistence = yield* Queue.sliding<OrchestrationV2ThreadDetailSnapshot>(1);
   let queuedSnapshot = Option.getOrUndefined(cached);
@@ -539,6 +577,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const setDeleted = Effect.fn("EnvironmentThreadState.setDeleted")(function* () {
     yield* Ref.set(awaitingCompletion, false);
     const sequence = yield* SubscriptionRef.get(lastSequence);
+    if (resumeCache?.owner === owner) {
+      resumeCache.onRelease?.();
+    }
     yield* SubscriptionRef.update(state, () => {
       snapshotGeneration += 1;
       return {
@@ -1449,7 +1490,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // A subagent can settle on the server without an event a replay would carry, so a cached
   // live subagent opens with a snapshot rather than resuming from the saved cursor.
   const forceSnapshot = yield* Ref.make(
-    Option.exists(cachedThread, (thread) =>
+    Option.exists(initialState.data, (thread) =>
       thread.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status)),
     ),
   );
@@ -1651,6 +1692,10 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       ),
     );
   yield* Effect.forkScoped(followThread());
+  // Run before followThread/persist finalizers (LIFO) so deleted threads are evicted without re-persisting.
+  if (resumeCache) {
+    yield* Effect.addFinalizer(() => Effect.sync(markUnmounted));
+  }
 
   return state;
 });
@@ -1682,8 +1727,51 @@ function threadStateChanges(
         makeEnvironmentThreadState(threadId, resumeCache).pipe(Effect.map(SubscriptionRef.changes)),
       ),
     ),
-    environmentRemovals(environmentId).pipe(Stream.as(EMPTY_ENVIRONMENT_THREAD_STATE)),
+    environmentRemovals(environmentId).pipe(
+      Stream.tap(() =>
+        Effect.sync(() => {
+          if (resumeCache !== undefined) {
+            resumeCache.snapshot = undefined;
+            resumeCache.onRelease?.();
+          }
+        }),
+      ),
+      Stream.as(EMPTY_ENVIRONMENT_THREAD_STATE),
+    ),
   );
+}
+
+export interface CreateEnvironmentThreadStateAtomsOptions {
+  readonly maxRetainedThreads?: number;
+}
+
+export type ThreadResumePrewarmCandidate = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "id" | "updatedAt" | "archivedAt"
+>;
+
+export interface ThreadResumePrewarmInput {
+  readonly threadsAtom: Atom.Atom<ReadonlyArray<ThreadResumePrewarmCandidate>>;
+  readonly knownThreadRefsAtom?: Atom.Atom<ReadonlyArray<ScopedThreadRef>>;
+  readonly limit?: number;
+}
+
+const EMPTY_PREWARM_KEYS: ReadonlyArray<string> = [];
+
+interface ThreadResumeLruEntry {
+  readonly resume: ThreadResumeCache;
+  readonly dispose: () => void;
+  prewarmed: boolean;
+}
+
+interface ThreadResumeRegistryState {
+  readonly lru: Map<string, ThreadResumeLruEntry>;
+  readonly resumes: Map<string, ThreadResumeCache>;
+  readonly prewarmedKeys: Set<string>;
+  prewarmAttempts: number;
+  prewarmedCount: number;
+  readonly removalGeneration: Map<EnvironmentIdType, number>;
+  disposeCleanup: (() => void) | undefined;
 }
 
 export function createEnvironmentThreadStateAtoms<R, E>(
@@ -1694,18 +1782,191 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     | R,
     E
   >,
+  options?: CreateEnvironmentThreadStateAtomsOptions,
 ) {
+  const maxRetainedThreads = Math.max(0, options?.maxRetainedThreads ?? THREAD_RESUME_LRU_CAPACITY);
+  const registryStates = new WeakMap<AtomRegistry.AtomRegistry, ThreadResumeRegistryState>();
+  const getRegistryState = (registry: AtomRegistry.AtomRegistry): ThreadResumeRegistryState => {
+    let state = registryStates.get(registry);
+    if (state === undefined) {
+      state = {
+        lru: new Map(),
+        resumes: new Map(),
+        prewarmedKeys: new Set(),
+        prewarmAttempts: 0,
+        prewarmedCount: 0,
+        removalGeneration: new Map(),
+        disposeCleanup: undefined,
+      };
+      registryStates.set(registry, state);
+    }
+    return state;
+  };
+
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
   const resumeFamily = Atom.family((key: string) =>
-    Atom.make((): ThreadResumeCache => ({
-      snapshot: undefined,
-      owner: undefined,
-    })).pipe(
+    Atom.make((get): ThreadResumeCache => {
+      const cache: ThreadResumeCache = {
+        snapshot: undefined,
+        owner: undefined,
+        onRetain: undefined,
+        onRelease: undefined,
+        environmentGeneration: 0,
+      };
+      const state = getRegistryState(get.registry);
+      state.resumes.set(key, cache);
+      get.addFinalizer(() => {
+        if (state.resumes.get(key) === cache) {
+          state.resumes.delete(key);
+        }
+      });
+      return cache;
+    }).pipe(
       Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS),
       Atom.withLabel(`environment-thread-resume:${key}`),
     ),
   );
+
+  const maybeDisposeCleanup = (state: ThreadResumeRegistryState) => {
+    if (state.lru.size === 0 && state.disposeCleanup !== undefined) {
+      const disposeCleanup = state.disposeCleanup;
+      state.disposeCleanup = undefined;
+      disposeCleanup();
+    }
+  };
+
+  const evictEnvironment = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentIdType,
+  ) => {
+    const state = registryStates.get(registry);
+    if (state === undefined) return;
+    state.removalGeneration.set(
+      environmentId,
+      (state.removalGeneration.get(environmentId) ?? 0) + 1,
+    );
+    for (const [key, entry] of state.lru.entries()) {
+      if (parseThreadKey(key).environmentId !== environmentId) continue;
+      state.lru.delete(key);
+      entry.resume.snapshot = undefined;
+      entry.resume.owner = undefined;
+      entry.dispose();
+    }
+    for (const key of state.prewarmedKeys) {
+      if (parseThreadKey(key).environmentId === environmentId) {
+        state.prewarmedKeys.delete(key);
+      }
+    }
+    maybeDisposeCleanup(state);
+  };
+
+  const environmentCleanupAtom = runtime
+    .atom((get) => {
+      const { registry } = get;
+      return Stream.unwrap(
+        EnvironmentRegistry.EnvironmentRegistry.pipe(
+          Effect.map((envRegistry) => {
+            let previousIds: ReadonlySet<EnvironmentIdType> | undefined;
+            return SubscriptionRef.changes(envRegistry.entries).pipe(
+              Stream.tap((entries) =>
+                Effect.sync(() => {
+                  const nextIds = new Set(entries.keys());
+                  if (previousIds !== undefined) {
+                    for (const removedId of previousIds) {
+                      if (!nextIds.has(removedId)) {
+                        evictEnvironment(registry, removedId);
+                      }
+                    }
+                  }
+                  previousIds = nextIds;
+                }),
+              ),
+              Stream.drain,
+            );
+          }),
+        ),
+      );
+    })
+    .pipe(
+      Atom.setIdleTTL(THREAD_SNAPSHOT_IDLE_TTL_MS + 1_000),
+      Atom.withLabel("environment-thread-resume-cleanup"),
+    );
+
+  const touchResume = (
+    registry: AtomRegistry.AtomRegistry,
+    key: string,
+    resumeAtom: ReturnType<typeof resumeFamily>,
+    resume: ThreadResumeCache,
+    touchOptions?: { readonly onlyIfRoom?: boolean },
+  ): boolean => {
+    if (maxRetainedThreads === 0) return false;
+    const state = getRegistryState(registry);
+    const { lru } = state;
+    const existing = lru.get(key);
+    if (existing !== undefined) {
+      if (touchOptions?.onlyIfRoom) return true;
+      existing.prewarmed = false;
+      lru.delete(key);
+      lru.set(key, existing);
+      return true;
+    }
+    if (touchOptions?.onlyIfRoom && lru.size >= maxRetainedThreads) return false;
+    if (state.disposeCleanup === undefined) {
+      state.disposeCleanup = registry.mount(environmentCleanupAtom);
+    }
+    const dispose = registry.mount(resumeAtom);
+    lru.set(key, { resume, dispose, prewarmed: touchOptions?.onlyIfRoom === true });
+    while (lru.size > maxRetainedThreads) {
+      let victim: [string, ThreadResumeLruEntry] | undefined;
+      for (const pair of lru.entries()) {
+        if (victim === undefined) victim = pair;
+        if (pair[1].prewarmed) {
+          victim = pair;
+          break;
+        }
+      }
+      if (victim === undefined) break;
+      const [victimKey, victimEntry] = victim;
+      lru.delete(victimKey);
+      victimEntry.dispose();
+    }
+    return true;
+  };
+
+  const releaseResume = (registry: AtomRegistry.AtomRegistry, key: string) => {
+    const state = registryStates.get(registry);
+    if (state === undefined) return;
+    const entry = state.lru.get(key);
+    if (entry !== undefined) {
+      state.lru.delete(key);
+      entry.dispose();
+      maybeDisposeCleanup(state);
+    }
+  };
+
+  const evictThread = (registry: AtomRegistry.AtomRegistry, key: string) => {
+    const state = registryStates.get(registry);
+    if (state === undefined) return;
+    state.prewarmedKeys.delete(key);
+    const resume = state.resumes.get(key);
+    if (resume?.mounted) {
+      resume.evictOnUnmount = true;
+      return;
+    }
+    const entry = state.lru.get(key);
+    if (entry !== undefined) {
+      state.lru.delete(key);
+      entry.dispose();
+      maybeDisposeCleanup(state);
+    }
+    if (resume !== undefined) {
+      resume.snapshot = undefined;
+      resume.owner = undefined;
+      resume.evictOnUnmount = false;
+    }
+  };
+
   const family = Atom.family((key: string) => {
     const { environmentId, threadId } = parseThreadKey(key);
     const resumeAtom = resumeFamily(key);
@@ -1713,7 +1974,25 @@ export function createEnvironmentThreadStateAtoms<R, E>(
       .atom(
         (get) => {
           get.mount(resumeAtom);
+          get.mount(environmentCleanupAtom);
           const resume = get.once(resumeAtom);
+          const { registry } = get;
+          const state = getRegistryState(registry);
+          const currentGeneration = state.removalGeneration.get(environmentId) ?? 0;
+          if ((resume.environmentGeneration ?? 0) !== currentGeneration) {
+            resume.snapshot = undefined;
+            resume.owner = undefined;
+            resume.environmentGeneration = currentGeneration;
+          }
+          resume.onRetain = () => {
+            resume.environmentGeneration = state.removalGeneration.get(environmentId) ?? 0;
+            touchResume(registry, key, resumeAtom, resume);
+          };
+          resume.onRelease = () => releaseResume(registry, key);
+          resume.onEvictOnUnmount = () => evictThread(registry, key);
+          if (resume.snapshot !== undefined && Option.isSome(resume.snapshot.state.data)) {
+            touchResume(registry, key, resumeAtom, resume);
+          }
           const live = threadStateChanges(environmentId, threadId, resume);
           return resume.snapshot === undefined
             ? live
@@ -1726,9 +2005,233 @@ export function createEnvironmentThreadStateAtoms<R, E>(
       .pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-state:${key}`));
   });
 
+  const createPrewarmAtom = (input: ThreadResumePrewarmInput) => {
+    const prewarmLimit = Math.max(
+      0,
+      Math.min(input.limit ?? THREAD_PREWARM_LIMIT, maxRetainedThreads),
+    );
+    const doneAtom = Atom.make(false).pipe(Atom.withLabel("environment-thread-prewarm-done"));
+    const batchSettledAtom = Atom.make(0).pipe(
+      Atom.withLabel("environment-thread-prewarm-batch-settled"),
+    );
+    const batchActiveByRegistry = new WeakSet<AtomRegistry.AtomRegistry>();
+    const previousKeysByRegistry = new WeakMap<AtomRegistry.AtomRegistry, ReadonlyArray<string>>();
+    const previousKnownKeysByRegistry = new WeakMap<
+      AtomRegistry.AtomRegistry,
+      ReadonlySet<string>
+    >();
+    const syncKnownThreads = (
+      registry: AtomRegistry.AtomRegistry,
+      nextKeys: ReadonlySet<string>,
+    ) => {
+      const previousKeys = previousKnownKeysByRegistry.get(registry);
+      const state = registryStates.get(registry);
+      if (state !== undefined) {
+        for (const key of nextKeys) {
+          const resume = state.resumes.get(key);
+          if (resume !== undefined) {
+            resume.evictOnUnmount = false;
+          }
+        }
+      }
+      if (previousKeys !== undefined) {
+        for (const key of previousKeys) {
+          if (!nextKeys.has(key)) {
+            evictThread(registry, key);
+          }
+        }
+      }
+      previousKnownKeysByRegistry.set(registry, nextKeys);
+    };
+    const targetKeysAtom = Atom.make((get): ReadonlyArray<string> => {
+      if (prewarmLimit === 0 || get(doneAtom)) return EMPTY_PREWARM_KEYS;
+      get(batchSettledAtom);
+      const previousKeys = previousKeysByRegistry.get(get.registry) ?? EMPTY_PREWARM_KEYS;
+      if (batchActiveByRegistry.has(get.registry)) return previousKeys;
+      const state = getRegistryState(get.registry);
+      const remaining = Math.min(
+        prewarmLimit - state.prewarmAttempts,
+        maxRetainedThreads - state.lru.size,
+      );
+      if (remaining <= 0) return EMPTY_PREWARM_KEYS;
+      let knownKeys: ReadonlySet<string> | undefined;
+      if (input.knownThreadRefsAtom !== undefined) {
+        const set = new Set<string>();
+        for (const ref of get(input.knownThreadRefsAtom)) {
+          set.add(threadKey(ref));
+        }
+        knownKeys = set;
+      }
+      const active = get(input.threadsAtom).filter(
+        (thread) =>
+          thread.archivedAt === null &&
+          (knownKeys === undefined ||
+            knownKeys.has(threadKey({ environmentId: thread.environmentId, threadId: thread.id }))),
+      );
+      const next: string[] = [];
+      if (active.length > 0) {
+        const sorted = [...active].sort((left, right) => {
+          const rightMillis = toSortableTimestamp(right.updatedAt) ?? Number.NEGATIVE_INFINITY;
+          const leftMillis = toSortableTimestamp(left.updatedAt) ?? Number.NEGATIVE_INFINITY;
+          if (leftMillis === rightMillis) return left.id.localeCompare(right.id);
+          return rightMillis - leftMillis;
+        });
+        for (const thread of sorted) {
+          const key = threadKey({ environmentId: thread.environmentId, threadId: thread.id });
+          if (state.prewarmedKeys.has(key) || state.lru.has(key)) continue;
+          next.push(key);
+          if (next.length >= remaining) break;
+        }
+      }
+      if (arrayElementsEqual(previousKeys, next)) return previousKeys;
+      previousKeysByRegistry.set(get.registry, next);
+      return next;
+    }).pipe(Atom.withLabel("environment-thread-prewarm-targets"));
+
+    return runtime
+      .atom((get) => {
+        if (input.knownThreadRefsAtom !== undefined) {
+          get.subscribe(
+            input.knownThreadRefsAtom,
+            (refs) => {
+              const nextKeys = new Set<string>();
+              for (const ref of refs) {
+                nextKeys.add(threadKey(ref));
+              }
+              syncKnownThreads(get.registry, nextKeys);
+            },
+            { immediate: true },
+          );
+        } else {
+          get.subscribe(
+            input.threadsAtom,
+            (threads) => {
+              const nextKeys = new Set<string>();
+              for (const thread of threads) {
+                nextKeys.add(
+                  threadKey({ environmentId: thread.environmentId, threadId: thread.id }),
+                );
+              }
+              syncKnownThreads(get.registry, nextKeys);
+            },
+            { immediate: true },
+          );
+        }
+        const keys = get(targetKeysAtom);
+        const { registry } = get;
+        if (keys.length > 0) {
+          get.mount(environmentCleanupAtom);
+        }
+        if (keys.length === 0) {
+          return Effect.sync(() => getRegistryState(registry).prewarmedCount);
+        }
+        return Effect.gen(function* () {
+          const state = getRegistryState(registry);
+          batchActiveByRegistry.add(registry);
+          const cache = yield* Persistence.EnvironmentCacheStore;
+          const envRegistry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          for (const key of keys) {
+            if (state.prewarmAttempts >= prewarmLimit || state.lru.size >= maxRetainedThreads) {
+              break;
+            }
+            if (state.prewarmedKeys.has(key) || state.lru.has(key)) continue;
+            yield* Effect.yieldNow;
+            const { environmentId, threadId } = parseThreadKey(key);
+            const isEligible = () =>
+              registry
+                .get(input.threadsAtom)
+                .some(
+                  (thread) =>
+                    thread.archivedAt === null &&
+                    thread.environmentId === environmentId &&
+                    thread.id === threadId,
+                ) &&
+              (input.knownThreadRefsAtom === undefined ||
+                registry
+                  .get(input.knownThreadRefsAtom)
+                  .some((ref) => ref.environmentId === environmentId && ref.threadId === threadId));
+            if (!isEligible()) continue;
+            const wasRegistered = (yield* SubscriptionRef.get(envRegistry.entries)).has(
+              environmentId,
+            );
+            const generationBefore = state.removalGeneration.get(environmentId) ?? 0;
+            state.prewarmAttempts += 1;
+            state.prewarmedKeys.add(key);
+            const loaded = yield* cache
+              .loadThread(environmentId, threadId)
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Could not prewarm cached thread.").pipe(
+                    Effect.annotateLogs({ environmentId, threadId, error: error.message }),
+                    Effect.as(Option.none<OrchestrationV2ThreadDetailSnapshot>()),
+                  ),
+                ),
+              );
+            const stillRegistered = (yield* SubscriptionRef.get(envRegistry.entries)).has(
+              environmentId,
+            );
+            if (
+              (wasRegistered && !stillRegistered) ||
+              (state.removalGeneration.get(environmentId) ?? 0) !== generationBefore
+            ) {
+              continue;
+            }
+            if (!isEligible()) continue;
+            if (Option.isNone(loaded)) continue;
+            if (hasMissingPendingQuestionCard(loaded.value.projection)) continue;
+            if (state.lru.size >= maxRetainedThreads) break;
+            const resumeAtom = resumeFamily(key);
+            const existing = registry.get(resumeAtom);
+            if (existing.owner !== undefined || existing.snapshot !== undefined) continue;
+            const history = historyMetaFromSnapshot(loaded.value);
+            const cachedThread = Option.some(
+              restoreCachedProjectionVisibility(loaded.value.projection),
+            );
+            existing.environmentGeneration = generationBefore;
+            existing.snapshot = {
+              state: {
+                data: cachedThread,
+                status: "cached",
+                error: Option.none(),
+                history,
+                sequence: loaded.value.snapshotSequence,
+              },
+              sequence: loaded.value.snapshotSequence,
+              persisted: true,
+            };
+            if (!touchResume(registry, key, resumeAtom, existing, { onlyIfRoom: true })) {
+              existing.snapshot = undefined;
+              continue;
+            }
+            state.prewarmedCount += 1;
+          }
+          return state.prewarmedCount;
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              batchActiveByRegistry.delete(registry);
+            }),
+          ),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              const state = getRegistryState(registry);
+              if (state.prewarmAttempts >= prewarmLimit || state.lru.size >= maxRetainedThreads) {
+                registry.set(doneAtom, true);
+              } else {
+                registry.set(batchSettledAtom, registry.get(batchSettledAtom) + 1);
+              }
+            }),
+          ),
+          Effect.withSpan("EnvironmentThreadState.prewarm"),
+        );
+      })
+      .pipe(Atom.withLabel("environment-thread-prewarm"));
+  };
+
   return {
     stateAtom: (environmentId: EnvironmentIdType, threadId: ThreadIdType) =>
       family(threadKey({ environmentId, threadId })),
+    createPrewarmAtom,
   };
 }
 

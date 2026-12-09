@@ -1,1 +1,3 @@
 export const THREAD_SNAPSHOT_IDLE_TTL_MS = 5 * 60_000;
+export const THREAD_RESUME_LRU_CAPACITY = 16;
+export const THREAD_PREWARM_LIMIT = 8;

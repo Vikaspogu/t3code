@@ -63,6 +63,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
 });
+export const threadResumePrewarmAtom = environmentThreads.createPrewarmAtom({
+  threadsAtom: environmentThreadShells.navigationThreadShellsAtom,
+  knownThreadRefsAtom: environmentThreadShells.threadRefsAtom,
+});
 
 // Kept outside the atom, so a rebuild of it does not look like a return to the steady rows.
 let foregroundReturns = 0;

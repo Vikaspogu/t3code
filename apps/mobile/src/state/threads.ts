@@ -51,6 +51,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
+export const threadResumePrewarmAtom = environmentThreads.createPrewarmAtom({
+  threadsAtom: environmentThreadShells.navigationThreadShellsAtom,
+  knownThreadRefsAtom: environmentThreadShells.threadRefsAtom,
+});
 /** Counts the app's returns from the background; `App.tsx` adds them. */
 export const foregroundReturnsAtom = Atom.make(0).pipe(
   Atom.keepAlive,

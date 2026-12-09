@@ -51,6 +51,10 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   snapshotAtom: threadEnvironment.snapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
+export const threadResumePrewarmAtom = environmentThreads.createPrewarmAtom({
+  threadsAtom: environmentThreadShells.navigationThreadShellsAtom,
+  knownThreadRefsAtom: environmentThreadShells.threadRefsAtom,
+});
 export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
