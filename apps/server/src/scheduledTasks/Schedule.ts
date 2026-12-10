@@ -14,6 +14,64 @@ function effectiveIntervalMs(everyMs: number): number {
   return Math.max(everyMs, MIN_SCHEDULED_TASK_INTERVAL_MS);
 }
 
+export function scheduledTaskQuietUntil(
+  schedule: ScheduledTaskSchedule,
+  at: DateTime.DateTime,
+): DateTime.Zoned | null {
+  if (schedule.type !== "interval" || schedule.quietHours === undefined) return null;
+  const { start, end, timeZone } = schedule.quietHours;
+  const startTime = parseTimeOfDay(start);
+  const endTime = parseTimeOfDay(end);
+  const zone = DateTime.zoneMakeNamed(timeZone);
+  if (startTime === null || endTime === null || Option.isNone(zone)) return null;
+
+  const local = DateTime.setZone(at, zone.value);
+  const overnight = end < start;
+  // Keep the calendar arithmetic unzoned so even a skipped date reaches boundary resolution.
+  const today = DateTime.makeUnsafe(DateTime.toDate(local));
+  const wallTime = (day: DateTime.Utc, time: { hour: number; minute: number }) => {
+    const wall = DateTime.mutate(day, (date) => date.setUTCHours(time.hour, time.minute, 0, 0));
+    const options = { timeZone: local.zone, adjustForTimeZone: true } as const;
+    const resolved = DateTime.makeZonedUnsafe(wall, options);
+    if (DateTime.toDate(resolved).getTime() === DateTime.toEpochMillis(wall)) return resolved;
+
+    // A skipped wall time resolves past the jump. Find the first instant on the new offset.
+    const earlier = DateTime.makeZonedUnsafe(wall, { ...options, disambiguation: "earlier" });
+    const oldOffset = DateTime.zonedOffset(earlier);
+    let before = DateTime.toEpochMillis(earlier);
+    let after = DateTime.toEpochMillis(resolved);
+    while (after - before > 1) {
+      const middle = before + Math.floor((after - before) / 2);
+      if (
+        DateTime.zonedOffset(DateTime.setZone(DateTime.makeUnsafe(middle), local.zone)) ===
+        oldOffset
+      ) {
+        before = middle;
+      } else {
+        after = middle;
+      }
+    }
+    return DateTime.setZone(DateTime.makeUnsafe(after), local.zone);
+  };
+  const now = DateTime.toEpochMillis(at);
+  // Resolve each boundary as an instant so a repeated DST hour cannot reopen the window.
+  for (const day of overnight ? [today, DateTime.subtract(today, { days: 1 })] : [today]) {
+    const closes = wallTime(day, startTime);
+    if (DateTime.toEpochMillis(closes) > now) continue;
+    const nextDay = DateTime.add(day, { days: 1 });
+    const midnight = DateTime.toEpochMillis(DateTime.startOf(nextDay, "day"));
+    // A date that never started cannot open a second window at the end of the jump.
+    if (
+      DateTime.toDate(closes).getTime() >= midnight &&
+      DateTime.toDate(wallTime(day, { hour: 0, minute: 0 })).getTime() >= midnight
+    ) {
+      continue;
+    }
+    const opens = wallTime(overnight ? nextDay : day, endTime);
+    if (now < DateTime.toEpochMillis(opens)) return opens;
+  }
+  return null;
+}
 export function nextScheduledRunAt(
   schedule: ScheduledTaskSchedule,
   from: DateTime.DateTime,
@@ -27,8 +85,10 @@ export function nextScheduledRunAt(
       : null;
   }
   if (schedule.type === "interval") {
-    // Intervals advance elapsed time, including across daylight-saving changes.
-    return DateTime.addDuration(from, effectiveIntervalMs(schedule.everyMs));
+    const next = DateTime.addDuration(from, effectiveIntervalMs(schedule.everyMs));
+    return (
+      scheduledTaskQuietUntil(schedule, from) ?? scheduledTaskQuietUntil(schedule, next) ?? next
+    );
   }
 
   const time = parseTimeOfDay(schedule.timeOfDay);
@@ -57,7 +117,11 @@ function weekdayKey(weekdays: ReadonlyArray<number> | undefined): string {
 export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedule): boolean {
   if (a.type === "interval") {
     return (
-      b.type === "interval" && effectiveIntervalMs(a.everyMs) === effectiveIntervalMs(b.everyMs)
+      b.type === "interval" &&
+      effectiveIntervalMs(a.everyMs) === effectiveIntervalMs(b.everyMs) &&
+      a.quietHours?.start === b.quietHours?.start &&
+      a.quietHours?.end === b.quietHours?.end &&
+      a.quietHours?.timeZone === b.quietHours?.timeZone
     );
   }
   if (a.type === "webhook") return b.type === "webhook";

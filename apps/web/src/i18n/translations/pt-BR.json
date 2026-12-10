@@ -19283,6 +19283,8 @@
       }
     ]
   ],
+  "a319c41e74bb9425": "Início do horário de silêncio",
+  "99474203555c6a24": "Fim do horário de silêncio",
   "663236966ce34e4c": "Salvar tarefa",
   "732147fca729ea83": "Criar tarefa",
   "5baf27d764acc26d": "Executa só quando todos os filtros correspondem. As outras requisições são registradas como filtradas. Separe os valores de “é um de” com vírgulas; um valor não pode conter vírgula.",
@@ -19343,6 +19345,9 @@
   "aceef99b454c3fd2": "Executar às",
   "06c1387ed52a09c7": "em",
   "c252355a8f2e8f2d": "Executar a cada",
+  "9e4a9b1b6907630f": "Horário de silêncio",
+  "13e0671a89650d32": "Pausa as execuções automáticas até o fim do horário de silêncio. Você ainda pode executar a tarefa manualmente.",
+  "fece6da0e7bd4192": "Fuso horário",
   "a64cd4ce499fb678": "Ativado",
   "a8fad08ceff4e04f": "Tarefas desativadas continuam salvas, mas não são executadas.",
   "defe064067aaf23a": "Segredo armazenado, informe um novo valor para substituir",
@@ -21456,6 +21461,8 @@
   "40a6e4f62efd2581": [["days"], " às ", ["time"], " ", ["zone"]],
   "a2b447b7e8816120": "Invalid Open items schedule",
   "f1a51067ba76d73f": "Open items tasks must run on an interval or at a fixed time.",
+  "3091a85bb9882bbd": "Horário de silêncio inválido",
+  "d0becd53335f41bb": "Informe horários de início e fim diferentes e um fuso horário válido, como America/New_York.",
   "cfc0a563a750ab00": "Horário de execução inválido",
   "8717a38de691b3cc": "Escolha uma data e um horário.",
   "445228987d55156c": "Esse horário não existe no seu fuso horário.",

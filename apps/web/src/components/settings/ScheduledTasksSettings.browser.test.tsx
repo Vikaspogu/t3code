@@ -359,6 +359,33 @@ describe("ScheduledTasksSettings", () => {
     await create.click();
     await expect.element(page.getByLabelText("Runs on")).toHaveTextContent("Secondary");
   });
+  it.each([true, false])("saves interval quiet hours when enabled is %s", async (enabled) => {
+    setupEffortTask();
+    const quietHours = { start: "20:00", end: "07:00", timeZone: "America/New_York" };
+    const schedule = { type: "interval", everyMs: 900_000, quietHours } as const;
+    state.tasks = state.tasks.map((task) => ({ ...task, schedule }));
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const toggle = page.getByRole("switch", { name: "Quiet hours", exact: true });
+    await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+    await expect
+      .element(page.getByRole("textbox", { name: "Time zone" }))
+      .toHaveValue(quietHours.timeZone);
+    if (!enabled) await toggle.click();
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          schedule: {
+            type: "interval",
+            everyMs: schedule.everyMs,
+            ...(enabled ? {} : { quietHours: null }),
+          },
+        }),
+      }),
+    );
+  });
+
   it("shows the Slack live events toggle for Open items tasks and saves opt-out", async () => {
     setupEffortTask();
     await using screen = await render(<ScheduledTasksSettings />);

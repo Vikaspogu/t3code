@@ -19144,6 +19144,8 @@
       }
     ]
   ],
+  "a319c41e74bb9425": "Tysta timmar börjar",
+  "99474203555c6a24": "Tysta timmar slutar",
   "663236966ce34e4c": "Spara uppgift",
   "732147fca729ea83": "Skapa uppgift",
   "5baf27d764acc26d": "Kör bara när alla filter matchar. Andra begäranden loggas som filtrerade. Separera värden för ”är en av” med kommatecken; ett värde får inte innehålla kommatecken.",
@@ -19204,6 +19206,9 @@
   "aceef99b454c3fd2": "Kör kl.",
   "06c1387ed52a09c7": "på",
   "c252355a8f2e8f2d": "Kör var",
+  "9e4a9b1b6907630f": "Tysta timmar",
+  "13e0671a89650d32": "Pausar automatiska körningar tills de tysta timmarna är slut. Du kan fortfarande köra uppgiften manuellt.",
+  "fece6da0e7bd4192": "Tidszon",
   "a64cd4ce499fb678": "Aktiverad",
   "a8fad08ceff4e04f": "Inaktiverade uppgifter sparas men körs inte.",
   "defe064067aaf23a": "Sparad hemlighet, ange ett nytt värde för att ersätta den",
@@ -21319,6 +21324,8 @@
   "40a6e4f62efd2581": [["days"], " kl. ", ["time"], " ", ["zone"]],
   "a2b447b7e8816120": "Invalid Open items schedule",
   "f1a51067ba76d73f": "Open items tasks must run on an interval or at a fixed time.",
+  "3091a85bb9882bbd": "Ogiltiga tysta timmar",
+  "d0becd53335f41bb": "Ange olika start- och sluttider och en giltig tidszon, till exempel America/New_York.",
   "cfc0a563a750ab00": "Ogiltig körtid",
   "8717a38de691b3cc": "Välj ett datum och en tid.",
   "445228987d55156c": "Den tiden finns inte i din tidszon.",

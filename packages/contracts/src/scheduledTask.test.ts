@@ -6,6 +6,20 @@ import { ScheduledTaskId } from "./baseSchemas.ts";
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
 
 describe("ScheduledTaskSchedule", () => {
+  it("preserves interval quiet hours and rejects invalid boundaries", () => {
+    const quietHours = { start: "20:00", end: "07:00", timeZone: "America/New_York" };
+    const schedule = { type: "interval", everyMs: 900_000, quietHours };
+    expect(decodeUpsertSchedule(schedule)).toEqual(schedule);
+    expect(decodeUpsertSchedule({ ...schedule, quietHours: null })).toEqual({
+      ...schedule,
+      quietHours: null,
+    });
+    for (const invalid of [{ start: "24:00" }, { end: "20:00" }, { timeZone: "Not/AZone" }]) {
+      expect(() =>
+        decodeUpsertSchedule({ ...schedule, quietHours: { ...quietHours, ...invalid } }),
+      ).toThrow();
+    }
+  });
   it("accepts a one-time run only with an offset", () => {
     for (const runAt of ["2026-11-03T09:00Z", "2026-11-03T09:00:00.000-08:00"]) {
       expect(decodeUpsertSchedule({ type: "once", runAt })).toEqual({ type: "once", runAt });

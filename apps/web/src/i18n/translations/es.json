@@ -19258,6 +19258,8 @@
       }
     ]
   ],
+  "a319c41e74bb9425": "Inicio del horario de silencio",
+  "99474203555c6a24": "Fin del horario de silencio",
   "663236966ce34e4c": "Guardar tarea",
   "732147fca729ea83": "Crear tarea",
   "5baf27d764acc26d": "Se ejecuta solo cuando coinciden todos los filtros. Las demás solicitudes se registran como filtradas. Separa los valores de «es uno de» con comas; un valor no puede contener una coma.",
@@ -19318,6 +19320,9 @@
   "aceef99b454c3fd2": "Ejecutar a las",
   "06c1387ed52a09c7": "los",
   "c252355a8f2e8f2d": "Ejecutar cada",
+  "9e4a9b1b6907630f": "Horario de silencio",
+  "13e0671a89650d32": "Pausa las ejecuciones automáticas hasta que termine el horario de silencio. Puedes seguir ejecutando la tarea manualmente.",
+  "fece6da0e7bd4192": "Zona horaria",
   "a64cd4ce499fb678": "Activado",
   "a8fad08ceff4e04f": "Las tareas desactivadas siguen guardadas, pero no se ejecutan.",
   "defe064067aaf23a": "Secreto guardado; introduce un valor nuevo para reemplazarlo",
@@ -21419,6 +21424,8 @@
   "40a6e4f62efd2581": [["days"], " a las ", ["time"], " ", ["zone"]],
   "a2b447b7e8816120": "Invalid Open items schedule",
   "f1a51067ba76d73f": "Open items tasks must run on an interval or at a fixed time.",
+  "3091a85bb9882bbd": "Horario de silencio no válido",
+  "d0becd53335f41bb": "Introduce horas de inicio y fin distintas y una zona horaria válida, como America/New_York.",
   "cfc0a563a750ab00": "Hora de ejecución no válida",
   "8717a38de691b3cc": "Elige una fecha y una hora.",
   "445228987d55156c": "Esa hora no existe en tu zona horaria.",

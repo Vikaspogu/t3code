@@ -10,6 +10,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskSchedule,
   type ScheduledTaskThreadMode,
+  ScheduledTaskQuietHours,
   type ScheduledTaskUpsertSchedule,
   scheduledTaskThreadMode,
   type ModelSelection,
@@ -138,6 +139,8 @@ export interface DraftState {
   readonly openItemsSlackSocketEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
+  readonly quietHours: ScheduledTaskQuietHours | null;
+  readonly savedQuietHours: ScheduledTaskQuietHours | null;
   readonly timeOfDay: string;
   /** Local date and time as a `datetime-local` input value, such as 2026-11-02T15:00. */
   readonly runAt: string;
@@ -183,12 +186,29 @@ export function toDateTimeLocalValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+const isQuietHours = Schema.is(ScheduledTaskQuietHours);
 export function scheduleDraftErrors(draft: DraftState, resolve: MessageResolver = m) {
   if (draft.openItemsEnabled && !["fixed", "interval"].includes(draft.scheduleMode)) {
     return [
       {
         title: resolve(msg("Invalid Open items schedule")),
         description: resolve(msg("Open items tasks must run on an interval or at a fixed time.")),
+      },
+    ];
+  }
+  if (
+    draft.scheduleMode === "interval" &&
+    draft.quietHours !== null &&
+    !isQuietHours(draft.quietHours)
+  ) {
+    return [
+      {
+        title: resolve(msg("Invalid quiet hours")),
+        description: resolve(
+          msg(
+            "Enter different start and end times and a valid time zone, such as America/New_York.",
+          ),
+        ),
       },
     ];
   }
@@ -321,7 +341,11 @@ export function scheduleFromDraft(draft: DraftState): ScheduledTaskUpsertSchedul
   }
   if (draft.scheduleMode === "interval") {
     const everyMs = Math.round(Number(draft.intervalMinutes) * 60_000);
-    return { type: "interval", everyMs };
+    return {
+      type: "interval",
+      everyMs,
+      ...(draft.quietHours === draft.savedQuietHours ? {} : { quietHours: draft.quietHours }),
+    };
   }
   const selectedEveryDay = draft.weekdays.size === 0 || draft.weekdays.size === 7;
   return {
@@ -348,6 +372,8 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:
       schedule.type === "interval" ? String(Math.max(1, schedule.everyMs / 60_000)) : "15",
+    quietHours: schedule.type === "interval" ? (schedule.quietHours ?? null) : null,
+    savedQuietHours: schedule.type === "interval" ? (schedule.quietHours ?? null) : null,
     // A time input shows nothing for an unpadded hour such as 9:05, which agents may save.
     timeOfDay: schedule.type === "fixed_time" ? schedule.timeOfDay.padStart(5, "0") : "09:00",
     runAt: schedule.type === "once" ? toDateTimeLocalValue(new Date(schedule.runAt)) : "",
