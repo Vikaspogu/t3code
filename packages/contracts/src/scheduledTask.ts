@@ -27,9 +27,34 @@ export const MIN_SCHEDULED_TASK_INTERVAL_MS = 60_000;
 
 const ScheduledTaskIntervalMs = Schema.Int.check(Schema.isGreaterThan(0));
 
+const QuietHourTime = Schema.String.check(Schema.isPattern(/^(?:[01]\d|2[0-3]):[0-5]\d$/));
+
+export const ScheduledTaskQuietHours = Schema.Struct({
+  start: QuietHourTime,
+  end: QuietHourTime,
+  timeZone: Schema.String.check(
+    Schema.isMaxLength(128),
+    Schema.makeFilter(
+      (timeZone) => {
+        if (!/^[A-Za-z]/.test(timeZone)) return false;
+        try {
+          return new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone.length > 0;
+        } catch {
+          return false;
+        }
+      },
+      { title: "IANA time zone" },
+    ),
+  ),
+}).check(
+  Schema.makeFilter(({ start, end }) => start !== end, { title: "Different start and end times" }),
+);
+export type ScheduledTaskQuietHours = typeof ScheduledTaskQuietHours.Type;
+
 const ScheduledTaskIntervalSchedule = Schema.Struct({
   type: Schema.Literal("interval"),
   everyMs: ScheduledTaskIntervalMs,
+  quietHours: Schema.optionalKey(ScheduledTaskQuietHours),
 });
 
 const ScheduledTaskFixedTimeSchedule = Schema.Struct({
@@ -214,14 +239,15 @@ export const ScheduledTaskSchedule = Schema.Union([
 export type ScheduledTaskSchedule = typeof ScheduledTaskSchedule.Type;
 
 export const ScheduledTaskUpsertSchedule = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("interval"),
+  ScheduledTaskIntervalSchedule.mapFields((fields) => ({
+    ...fields,
+    quietHours: Schema.optionalKey(Schema.NullOr(ScheduledTaskQuietHours)),
     everyMs: ScheduledTaskIntervalMs.check(
       Schema.isGreaterThanOrEqualTo(MIN_SCHEDULED_TASK_INTERVAL_MS),
     ).annotate({
       description: "Min 60000.",
     }),
-  }),
+  })),
   ScheduledTaskFixedTimeSchedule,
   ScheduledTaskOnceSchedule,
   ScheduledTaskUpsertWebhookSchedule,

@@ -201,6 +201,8 @@ const EMPTY_DRAFT: DraftState = {
   openItemsSlackSocketEnabled: true,
   scheduleMode: "fixed",
   intervalMinutes: "15",
+  quietHours: null,
+  savedQuietHours: null,
   timeOfDay: "09:00",
   runAt: "",
   savedRunAt: "",
@@ -2445,6 +2447,91 @@ function ScheduledTaskEditorForm({
                 </span>
               </div>
             )}
+            {draft.scheduleMode === "interval" ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <Label htmlFor="scheduled-task-quiet-hours">
+                      <T>Quiet hours</T>
+                    </Label>
+                    <p
+                      id="scheduled-task-quiet-hours-description"
+                      className="text-sm text-muted-foreground"
+                    >
+                      <T>
+                        Pause automatic runs until quiet hours end. You can still run the task
+                        manually.
+                      </T>
+                    </p>
+                  </div>
+                  <Switch
+                    id="scheduled-task-quiet-hours"
+                    aria-describedby="scheduled-task-quiet-hours-description"
+                    checked={draft.quietHours !== null}
+                    onCheckedChange={(checked) =>
+                      setDraft((current) => ({
+                        ...current,
+                        quietHours: checked
+                          ? {
+                              start: "20:00",
+                              end: "07:00",
+                              timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                            }
+                          : null,
+                      }))
+                    }
+                  />
+                </div>
+                {draft.quietHours !== null ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    {(["start", "end"] as const).map((key) => (
+                      <div key={key} className="space-y-1.5">
+                        <Label htmlFor={`scheduled-task-quiet-${key}`}>
+                          {key === "start" ? gt`Quiet hours start` : gt`Quiet hours end`}
+                        </Label>
+                        <Input
+                          id={`scheduled-task-quiet-${key}`}
+                          type="time"
+                          nativeInput
+                          value={draft.quietHours?.[key] ?? ""}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setDraft((current) =>
+                              current.quietHours === null
+                                ? current
+                                : {
+                                    ...current,
+                                    quietHours: { ...current.quietHours, [key]: value },
+                                  },
+                            );
+                          }}
+                        />
+                      </div>
+                    ))}
+                    <div className="col-span-2 space-y-1.5">
+                      <Label htmlFor="scheduled-task-quiet-time-zone">
+                        <T>Time zone</T>
+                      </Label>
+                      <Input
+                        id="scheduled-task-quiet-time-zone"
+                        value={draft.quietHours.timeZone}
+                        onChange={(event) => {
+                          const timeZone = event.target.value;
+                          setDraft((current) =>
+                            current.quietHours === null
+                              ? current
+                              : {
+                                  ...current,
+                                  quietHours: { ...current.quietHours, timeZone },
+                                },
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <div className="flex items-center justify-between gap-4">

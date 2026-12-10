@@ -4,6 +4,55 @@ import * as DateTime from "effect/DateTime";
 import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 
 describe("scheduled task schedule calculation", () => {
+  it.each([
+    ["2026-12-10T00:45:00Z", "2026-12-10T12:00:00.000Z"],
+    ["2026-12-10T01:00:00Z", "2026-12-10T12:00:00.000Z"],
+    ["2026-12-10T12:00:00Z", "2026-12-10T12:15:00.000Z"],
+    ["2026-03-08T05:00:00Z", "2026-03-08T11:00:00.000Z"],
+    ["2026-11-01T04:00:00Z", "2026-11-01T12:00:00.000Z"],
+  ])("defers an interval through Eastern quiet hours from %s", (from, expected) => {
+    const next = nextScheduledRunAt(
+      {
+        type: "interval",
+        everyMs: 15 * 60_000,
+        quietHours: { start: "20:00", end: "07:00", timeZone: "America/New_York" },
+      },
+      DateTime.makeUnsafe(from),
+    );
+    expect(next && DateTime.formatIso(next)).toBe(expected);
+  });
+
+  it.each([
+    ["02:30", "03:15", "2026-03-08T07:05:00Z", "2026-03-08T07:15:00.000Z"],
+    ["01:00", "02:30", "2026-03-08T06:55:00Z", "2026-03-08T07:00:00.000Z"],
+    ["00:30", "01:30", "2026-11-01T05:18:00Z", "2026-11-01T05:30:00.000Z"],
+    ["00:30", "01:30", "2026-11-01T06:18:00Z", "2026-11-01T06:33:00.000Z"],
+  ])("resolves clock changes at a %s to %s window from %s", (start, end, from, expected) => {
+    const next = nextScheduledRunAt(
+      {
+        type: "interval",
+        everyMs: 900_000,
+        quietHours: { start, end, timeZone: "America/New_York" },
+      },
+      DateTime.makeUnsafe(from),
+    );
+    expect(next && DateTime.formatIso(next)).toBe(expected);
+  });
+
+  it.each([
+    ["2011-12-30T09:55:00Z", "2011-12-30T10:00:00.000Z"],
+    ["2011-12-30T10:00:00Z", "2011-12-30T10:15:00.000Z"],
+  ])("treats Apia's skipped date as a clock jump from %s", (from, expected) => {
+    const next = nextScheduledRunAt(
+      {
+        type: "interval",
+        everyMs: 900_000,
+        quietHours: { start: "20:00", end: "07:00", timeZone: "Pacific/Apia" },
+      },
+      DateTime.makeUnsafe(from),
+    );
+    expect(next && DateTime.formatIso(next)).toBe(expected);
+  });
   it("skips to the next matching fixed-time weekday", () => {
     const next = nextScheduledRunAt(
       { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },

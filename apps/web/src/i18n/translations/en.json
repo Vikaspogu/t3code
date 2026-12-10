@@ -19035,6 +19035,8 @@
       }
     ]
   ],
+  "a319c41e74bb9425": "Quiet hours start",
+  "99474203555c6a24": "Quiet hours end",
   "663236966ce34e4c": "Save task",
   "732147fca729ea83": "Create task",
   "5baf27d764acc26d": "Run only when every filter matches. Other requests are logged as filtered. Separate “is one of” values with commas; a value can't contain a comma.",
@@ -19095,6 +19097,9 @@
   "aceef99b454c3fd2": "Run at",
   "06c1387ed52a09c7": "on",
   "c252355a8f2e8f2d": "Run every",
+  "9e4a9b1b6907630f": "Quiet hours",
+  "13e0671a89650d32": "Pause automatic runs until quiet hours end. You can still run the task manually.",
+  "fece6da0e7bd4192": "Time zone",
   "a64cd4ce499fb678": "Enabled",
   "a8fad08ceff4e04f": "Disabled tasks stay saved but do not run.",
   "defe064067aaf23a": "Stored secret, enter a new value to replace",
@@ -21174,6 +21179,8 @@
   "40a6e4f62efd2581": [["days"], " at ", ["time"], " ", ["zone"]],
   "a2b447b7e8816120": "Invalid Open items schedule",
   "f1a51067ba76d73f": "Open items tasks must run on an interval or at a fixed time.",
+  "3091a85bb9882bbd": "Invalid quiet hours",
+  "d0becd53335f41bb": "Enter different start and end times and a valid time zone, such as America/New_York.",
   "cfc0a563a750ab00": "Invalid run time",
   "8717a38de691b3cc": "Pick a date and time.",
   "445228987d55156c": "That time does not exist in your time zone.",

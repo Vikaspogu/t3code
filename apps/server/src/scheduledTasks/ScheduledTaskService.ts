@@ -73,6 +73,7 @@ import {
   isMissedFixedTimeRun,
   isSameSchedule,
   nextScheduledRunAt,
+  scheduledTaskQuietUntil,
 } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -1270,6 +1271,46 @@ export const layer = Layer.effect(
         Effect.asVoid,
       );
 
+    const deferQuietRun = Effect.fn("ScheduledTaskService.deferQuietRun")(function* (
+      task: ScheduledTask,
+      startedAt: DateTime.DateTime,
+      scheduled: boolean,
+    ) {
+      if (!task.enabled) return false;
+      const quietUntil = scheduledTaskQuietUntil(task.schedule, startedAt);
+      if (quietUntil === null) return false;
+      if (scheduled) {
+        yield* rescheduleMissedRun(task, startedAt, "quiet hours");
+        return true;
+      }
+      // Advance the timer for buffered Slack events without invalidating an unrelated edit.
+      const advanced = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const current = yield* findTask(task.id);
+            if (
+              current?.createdAt !== task.createdAt ||
+              !current.enabled ||
+              !scheduledTaskUsesSlackSocket(current) ||
+              current.nextRunAt === null
+            )
+              return false;
+            const until = scheduledTaskQuietUntil(current.schedule, startedAt);
+            if (until === null || current.nextRunAt <= iso(until)) return false;
+            yield* sql`UPDATE scheduled_tasks SET next_run_at = ${iso(until)} WHERE task_id = ${task.id}`;
+            return true;
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not defer Slack triage.", { taskId: task.id, cause }),
+          ),
+        );
+      if (advanced) yield* notifyChanged;
+      return true;
+    });
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
       trigger: "scheduled" | "manual" | "webhook",
@@ -1320,6 +1361,14 @@ export const layer = Layer.effect(
         if (found !== null && notDue(found)) {
           return { task: found, threadId: null, dispatchFailed: false };
         }
+        const automatic = trigger === "scheduled" || openItemsSourcesOverride !== undefined;
+        if (
+          automatic &&
+          found?.createdAt === task.createdAt &&
+          (yield* deferQuietRun(found, startedAt, trigger === "scheduled"))
+        ) {
+          return { task: found, threadId: null, dispatchFailed: false };
+        }
         // A scheduled run that cannot reach No project records the failure and waits for its next
         // occurrence instead of retrying on every poll.
         const aligned = yield* alignOpenItemsTask(found).pipe(
@@ -1363,6 +1412,9 @@ export const layer = Layer.effect(
             dispatchFailed: false,
           };
         if (notDue(active)) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        if (automatic && (yield* deferQuietRun(active, startedAt, trigger === "scheduled"))) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the
@@ -1933,6 +1985,7 @@ export const layer = Layer.effect(
             }
         WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
           AND next_run_at IS ${task.nextRunAt}
+          AND updated_at IS ${task.updatedAt}
           AND last_run_at IS ${task.lastRunAt}
           AND open_items_enabled = ${task.openItemsEnabled === true ? 1 : 0}
         RETURNING task_id
@@ -2309,37 +2362,48 @@ export const layer = Layer.effect(
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
+      const requestedSchedule = input.schedule;
+      const preserveQuietHours =
+        requestedSchedule.type === "interval" && requestedSchedule.quietHours === undefined;
       const schedule: ScheduledTask["schedule"] =
-        input.schedule.type === "webhook"
+        requestedSchedule.type === "webhook"
           ? {
               type: "webhook",
               signature:
-                input.schedule.signature == null
+                requestedSchedule.signature == null
                   ? null
                   : {
-                      header: input.schedule.signature.header.toLowerCase(),
-                      encoding: input.schedule.signature.encoding,
-                      prefix: input.schedule.signature.prefix,
+                      header: requestedSchedule.signature.header.toLowerCase(),
+                      encoding: requestedSchedule.signature.encoding,
+                      prefix: requestedSchedule.signature.prefix,
                     },
-              maxDeliveryAgeMinutes: input.schedule.maxDeliveryAgeMinutes ?? null,
-              ...(input.schedule.dedupe === undefined
+              maxDeliveryAgeMinutes: requestedSchedule.maxDeliveryAgeMinutes ?? null,
+              ...(requestedSchedule.dedupe === undefined
                 ? existingTask?.schedule.type === "webhook" &&
                   existingTask.schedule.dedupe !== undefined
                   ? { dedupe: existingTask.schedule.dedupe }
                   : {}
-                : { dedupe: input.schedule.dedupe }),
+                : { dedupe: requestedSchedule.dedupe }),
               ...webhookFilters(
                 // Omitted keeps the stored filters, so a client that predates
                 // them can re-save a task without clearing them.
-                input.schedule.filters ??
+                requestedSchedule.filters ??
                   (existingTask?.schedule.type === "webhook"
                     ? existingTask.schedule.filters
                     : undefined),
               ),
             }
-          : input.schedule.type === "once"
-            ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
-            : input.schedule;
+          : requestedSchedule.type === "once"
+            ? { type: "once", runAt: iso(DateTime.makeUnsafe(requestedSchedule.runAt)) }
+            : requestedSchedule.type === "interval"
+              ? {
+                  type: "interval",
+                  everyMs: requestedSchedule.everyMs,
+                  ...(requestedSchedule.quietHours
+                    ? { quietHours: requestedSchedule.quietHours }
+                    : {}),
+                }
+              : requestedSchedule;
       const webhook =
         input.schedule.type === "webhook"
           ? yield* Effect.gen(function* () {
@@ -2380,49 +2444,77 @@ export const layer = Layer.effect(
         input.projectId,
         input.workspaceStrategy,
       );
-      const scheduleUnchanged =
-        existingTask !== null &&
-        existingTask.enabled === input.enabled &&
-        isSameSchedule(existingTask.schedule, schedule);
-      if (!scheduleUnchanged)
-        yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
-      const task: ScheduledTask = {
-        id,
-        title: input.title,
-        prompt: input.prompt,
-        enabled: input.enabled,
-        schedule,
-        projectId: input.projectId,
-        threadId,
-        threadMode,
-        ...(openItemsEnabled ? { openItemsEnabled } : {}),
-        ...(input.openItemsSources === undefined
-          ? {}
-          : { openItemsSources: input.openItemsSources }),
-        ...(!openItemsSlackSocketEnabled ? { openItemsSlackSocketEnabled: false } : {}),
-        workspaceStrategy,
-        modelSelection: input.modelSelection,
-        runtimeMode: runtimeMode,
-        interactionMode: input.interactionMode,
-        createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
-        creationSource: input.creationSource ?? "web",
-        createdAt: existingTask?.createdAt ?? iso(now),
-        updatedAt: iso(now),
-        nextRunAt: scheduleUnchanged
-          ? existingTask.nextRunAt
-          : nextRunAt({ enabled: input.enabled, schedule }, now),
-        lastRunAt: existingTask?.lastRunAt ?? null,
-        lastRunStatus: existingTask?.lastRunStatus ?? "never",
-        lastRunError: existingTask?.lastRunError ?? null,
-        runCount: existingTask?.runCount ?? 0,
-      };
-      yield* saveTask(
-        task,
-        input.requireExisting === true,
-        scheduleUnchanged ? existingTask.schedule : null,
-        threadId === null && input.unbindThread === true ? (existingTask?.threadId ?? null) : null,
-        webhook,
-      );
+      const persist = Effect.gen(function* () {
+        const current = preserveQuietHours ? yield* findTask(id) : existingTask;
+        const quietHours =
+          current?.schedule.type === "interval" ? current.schedule.quietHours : undefined;
+        const effectiveSchedule =
+          preserveQuietHours && schedule.type === "interval" && quietHours !== undefined
+            ? { ...schedule, quietHours }
+            : schedule;
+        const scheduleUnchanged =
+          current !== null &&
+          current.enabled === input.enabled &&
+          isSameSchedule(current.schedule, effectiveSchedule);
+        if (!scheduleUnchanged)
+          yield* requireFutureOnce(
+            { enabled: input.enabled, schedule: effectiveSchedule },
+            now,
+            id,
+          );
+        const task: ScheduledTask = {
+          id,
+          title: input.title,
+          prompt: input.prompt,
+          enabled: input.enabled,
+          schedule: effectiveSchedule,
+          projectId: input.projectId,
+          threadId,
+          threadMode,
+          ...(openItemsEnabled ? { openItemsEnabled } : {}),
+          ...(input.openItemsSources === undefined
+            ? {}
+            : { openItemsSources: input.openItemsSources }),
+          ...(!openItemsSlackSocketEnabled ? { openItemsSlackSocketEnabled: false } : {}),
+          workspaceStrategy,
+          modelSelection: input.modelSelection,
+          runtimeMode: runtimeMode,
+          interactionMode: input.interactionMode,
+          createdBy: existingTask?.createdBy ?? input.createdBy ?? "user",
+          creationSource: input.creationSource ?? "web",
+          createdAt: existingTask?.createdAt ?? iso(now),
+          updatedAt: iso(now),
+          nextRunAt: scheduleUnchanged
+            ? current.nextRunAt
+            : nextRunAt({ enabled: input.enabled, schedule: effectiveSchedule }, now),
+          lastRunAt: existingTask?.lastRunAt ?? null,
+          lastRunStatus: existingTask?.lastRunStatus ?? "never",
+          lastRunError: existingTask?.lastRunError ?? null,
+          runCount: existingTask?.runCount ?? 0,
+        };
+        yield* saveTask(
+          task,
+          input.requireExisting === true,
+          scheduleUnchanged ? current.schedule : null,
+          threadId === null && input.unbindThread === true
+            ? (existingTask?.threadId ?? null)
+            : null,
+          webhook,
+        );
+        return task;
+      });
+      // Resolve omissions from the row this write will update, not from the editor's snapshot.
+      const task = yield* preserveQuietHours
+        ? sql
+            .withTransaction(persist)
+            .pipe(
+              Effect.mapError((cause) =>
+                isScheduledTaskError(cause)
+                  ? cause
+                  : taskError("Could not save schedule task.", { taskId: id, cause }),
+              ),
+            )
+        : persist;
       yield* notifyChanged;
       return { task: (yield* findTask(id)) ?? task };
     });

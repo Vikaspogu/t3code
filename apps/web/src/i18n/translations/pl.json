@@ -20692,6 +20692,8 @@
       }
     ]
   ],
+  "a319c41e74bb9425": "Początek godzin ciszy",
+  "99474203555c6a24": "Koniec godzin ciszy",
   "663236966ce34e4c": "Zapisz zadanie",
   "732147fca729ea83": "Utwórz zadanie",
   "5baf27d764acc26d": "Uruchamiaj tylko, gdy wszystkie filtry pasują. Pozostałe żądania są rejestrowane jako odfiltrowane. Oddziel wartości „należy do” przecinkami; wartość nie może zawierać przecinka.",
@@ -20752,6 +20754,9 @@
   "aceef99b454c3fd2": "Uruchom o",
   "06c1387ed52a09c7": "w",
   "c252355a8f2e8f2d": "Uruchamiaj co",
+  "9e4a9b1b6907630f": "Godziny ciszy",
+  "13e0671a89650d32": "Wstrzymuje automatyczne uruchamianie do końca godzin ciszy. Nadal możesz uruchomić zadanie ręcznie.",
+  "fece6da0e7bd4192": "Strefa czasowa",
   "a64cd4ce499fb678": "Włączone",
   "a8fad08ceff4e04f": "Wyłączone zadania pozostają zapisane, ale się nie uruchamiają.",
   "defe064067aaf23a": "Zapisany sekret, wprowadź nową wartość, aby go zastąpić",
@@ -22932,6 +22937,8 @@
   "40a6e4f62efd2581": [["days"], " o ", ["time"], " ", ["zone"]],
   "a2b447b7e8816120": "Invalid Open items schedule",
   "f1a51067ba76d73f": "Open items tasks must run on an interval or at a fixed time.",
+  "3091a85bb9882bbd": "Nieprawidłowe godziny ciszy",
+  "d0becd53335f41bb": "Wprowadź różne godziny początku i końca oraz prawidłową strefę czasową, np. America/New_York.",
   "cfc0a563a750ab00": "Nieprawidłowy czas uruchomienia",
   "8717a38de691b3cc": "Wybierz datę i godzinę.",
   "445228987d55156c": "Taka godzina nie istnieje w Twojej strefie czasowej.",

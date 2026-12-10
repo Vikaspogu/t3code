@@ -25,7 +25,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
-import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -2127,12 +2127,12 @@ it.effect(
   "allows a due mixed-source tick behind a queued Slack-only run and skips live Slack dispatch while a run is active",
   () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+      yield* TestClock.setTime(Date.parse("2026-11-01T06:59:30.000Z"));
       const sql = yield* SqlClient.SqlClient;
       const taskId = ScheduledTaskId.make("task:mixed-slack-jira");
       const projectId = ProjectId.make("project:scratch");
       const threadId = ThreadId.make("thread:mixed-slack-jira");
-      const triagePubSub = yield* PubSub.unbounded<void>();
+      const triageQueue = yield* Queue.unbounded<void>();
       const preparedSources = yield* Ref.make<Array<ReadonlyArray<string>>>([]);
       const threadRuns = yield* Ref.make<
         ReadonlyArray<{
@@ -2142,6 +2142,12 @@ it.effect(
         }>
       >([]);
       const scheduledSent = yield* Deferred.make<void>();
+      const pauseSave = yield* Ref.make(false);
+      const saveRead = yield* Deferred.make<void>();
+      const resumeSave = yield* Deferred.make<void>();
+      const readsBeforePause = yield* Ref.make(0);
+      const wakeRead = yield* Deferred.make<void>();
+      const resumeWake = yield* Deferred.make<void>();
 
       const layer = ScheduledTaskService.layer.pipe(
         Layer.provide(
@@ -2158,7 +2164,7 @@ it.effect(
               releaseRun: () => Effect.void,
             }),
             Layer.mock(OpenItemsSlackSocket.OpenItemsSlackSocketService)({
-              triageRequests: Stream.fromPubSub(triagePubSub),
+              triageRequests: Stream.fromQueue(triageQueue),
               getStatus: () =>
                 Effect.succeed({
                   configured: true,
@@ -2207,22 +2213,48 @@ it.effect(
             }),
             Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
               namedProjectsRoot: "/projects",
-              ensureScratchProject: Effect.succeed({ projectId }),
+              ensureScratchProject: Ref.getAndSet(pauseSave, false).pipe(
+                Effect.flatMap((pause) =>
+                  pause
+                    ? Deferred.succeed(saveRead, undefined).pipe(
+                        Effect.andThen(Deferred.await(resumeSave)),
+                      )
+                    : Effect.void,
+                ),
+                Effect.as({ projectId }),
+              ),
               isScratchProject: () => Effect.succeed(true),
             }),
             Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.succeed(
+              ScheduledTaskService.ScheduledTaskWebhookOrigin,
+              Ref.getAndUpdate(readsBeforePause, (reads) => Math.max(0, reads - 1)).pipe(
+                Effect.flatMap((reads) =>
+                  reads === 1
+                    ? Deferred.succeed(wakeRead, undefined).pipe(
+                        Effect.andThen(Deferred.await(resumeWake)),
+                      )
+                    : Effect.void,
+                ),
+                Effect.as({ relayHookBaseUrl: null }),
+              ),
+            ),
           ),
         ),
       );
 
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const { task } = yield* service.upsert({
+        const input = {
           id: taskId,
           title: "Mixed Open items",
           prompt: "Check Slack and Jira",
           enabled: true,
-          schedule: { type: "interval", everyMs: 60_000 },
+          schedule: {
+            type: "interval",
+            everyMs: 60_000,
+            quietHours: { start: "20:00", end: "02:01", timeZone: "America/New_York" },
+          },
           projectId,
           threadId: null,
           workspaceStrategy: { type: "root" },
@@ -2232,16 +2264,63 @@ it.effect(
           openItemsEnabled: true,
           openItemsSources: ["slack", "jira"],
           openItemsSlackSocketEnabled: true,
+        } as const;
+        yield* service.upsert(input);
+        const plain = { type: "interval", everyMs: 60_000 } as const;
+        const { task: preserved } = yield* service.upsert({
+          ...input,
+          title: "Renamed",
+          schedule: plain,
         });
+        assert.deepEqual(preserved.schedule, input.schedule);
+        yield* Ref.set(pauseSave, true);
+        const oldClientSave = yield* service
+          .upsert({ ...input, title: "Old client", schedule: plain })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(saveRead);
+        const { task: cleared } = yield* service.upsert({
+          ...input,
+          schedule: { ...plain, quietHours: null },
+        });
+        yield* Deferred.succeed(resumeSave, undefined);
+        const { task: saved } = yield* Fiber.join(oldClientSave);
+        assert.deepEqual(cleared.schedule, plain);
+        assert.deepEqual(saved.schedule, plain);
+        assert.strictEqual(saved.nextRunAt, cleared.nextRunAt);
+        assert.strictEqual(saved.title, "Old client");
+        const { task } = yield* service.upsert(input);
 
-        // Bind the task to its thread and simulate a queued Slack-only live run
-        // (last_run_preserve_next_run_at = 1, only slack holds dispatch_run_id).
+        assert.strictEqual(task.nextRunAt, "2026-11-01T07:01:00.000Z");
+        yield* sql`UPDATE scheduled_tasks
+          SET thread_id = ${threadId}, next_run_at = '2026-11-01T07:30:00.000Z'
+          WHERE task_id = ${task.id}`;
+        // Pause the Slack wake after it reads the task, then save a title without moving its timer.
+        yield* Ref.set(readsBeforePause, 2);
+        yield* Queue.offer(triageQueue, undefined);
+        yield* Deferred.await(wakeRead);
+        yield* TestClock.adjust(1);
+        const { task: renamed } = yield* service.upsert({
+          ...input,
+          title: "Edited during Slack wake",
+        });
+        assert.strictEqual(renamed.nextRunAt, "2026-11-01T07:30:00.000Z");
+        const deferredToMorning = yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) =>
+            tasks.some((row) => row.id === task.id && row.nextRunAt === task.nextRunAt),
+          ),
+          Stream.runHead,
+          Effect.timeoutOption("1 second"),
+          Effect.forkChild,
+        );
+        yield* Deferred.succeed(resumeWake, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.isTrue(Option.isSome(yield* Fiber.join(deferredToMorning)));
+        assert.deepEqual(yield* Ref.get(preparedSources), []);
+
+        // Simulate a queued Slack-only live run when the quiet window ends.
         const queuedMessageId = MessageId.make("msg:slack-live-1");
         yield* sql`
-          UPDATE scheduled_tasks
-          SET thread_id = ${threadId},
-              last_run_preserve_next_run_at = 1
-          WHERE task_id = ${task.id}
+          UPDATE scheduled_tasks SET last_run_preserve_next_run_at = 1 WHERE task_id = ${task.id}
         `;
         yield* sql`
           INSERT INTO open_item_source_health (
@@ -2281,7 +2360,7 @@ it.effect(
             userMessageId: MessageId.make("msg:jira-live-1"),
           },
         ]);
-        yield* PubSub.publish(triagePubSub, undefined);
+        yield* Queue.offer(triageQueue, undefined);
         yield* TestClock.adjust("1 second");
         assert.deepEqual(yield* Ref.get(preparedSources), [["slack", "jira"]]);
 
