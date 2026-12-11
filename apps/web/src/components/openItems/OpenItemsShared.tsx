@@ -58,6 +58,7 @@ import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
+import { OpenItemPopoverWorkButton } from "./OpenItemWorkAction";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -981,6 +982,7 @@ export function OpenItemRow({
   layout = "page",
   isNew = false,
   onViewDetail,
+  onOpenWorkThread,
 }: {
   readonly item: OpenItem;
   readonly now: Date;
@@ -991,6 +993,7 @@ export function OpenItemRow({
   readonly layout?: "page" | "popover";
   readonly isNew?: boolean;
   readonly onViewDetail?: (() => void) | undefined;
+  readonly onOpenWorkThread?: () => void;
 }) {
   const gt = useGT();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
@@ -1011,11 +1014,13 @@ export function OpenItemRow({
     });
   };
 
+  const rowButtonSize = layout === "popover" ? "xs" : "compact";
+  const rowIconButtonSize = layout === "popover" ? "icon-xs" : "icon-sm";
   const actionControls = canWrite ? (
     <div className="flex shrink-0 items-center gap-1">
       {isDone ? (
         <Button
-          size="compact"
+          size={rowButtonSize}
           variant="outline"
           onClick={() => void actions.update({ id: item.id, status: "open" })}
         >
@@ -1025,17 +1030,22 @@ export function OpenItemRow({
         <>
           {snoozed ? (
             <Button
-              size="compact"
-              variant="ghost-muted"
+              size={rowButtonSize}
+              variant="outline"
               onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
             >
               {gt`Wake`}
             </Button>
           ) : (
-            <OpenItemSnoozeMenu itemId={item.id} environmentId={environmentId} actions={actions} />
+            <OpenItemSnoozeMenu
+              itemId={item.id}
+              environmentId={environmentId}
+              actions={actions}
+              size={rowButtonSize}
+            />
           )}
           <Button
-            size="compact"
+            size={rowButtonSize}
             variant="success-outline"
             onClick={() => void actions.update({ id: item.id, status: "done" })}
           >
@@ -1045,7 +1055,7 @@ export function OpenItemRow({
           {layout === "page" ? (
             <Button
               size="compact"
-              variant="ghost-muted"
+              variant="destructive-outline"
               onClick={() => void actions.remove(item.id)}
             >
               {gt`Dismiss`}
@@ -1055,7 +1065,9 @@ export function OpenItemRow({
       )}
       <Menu>
         <MenuTrigger
-          render={<Button size="icon-tiny" variant="ghost-muted" aria-label={gt`More actions`} />}
+          render={
+            <Button size={rowIconButtonSize} variant="outline" aria-label={gt`More actions`} />
+          }
         >
           <MoreHorizontalIcon aria-hidden />
         </MenuTrigger>
@@ -1161,6 +1173,13 @@ export function OpenItemRow({
             {item.threadId !== null && environmentId !== null ? (
               <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
             ) : null}
+            {onOpenWorkThread && environmentId !== null && item.workRevision != null ? (
+              <OpenItemPopoverWorkButton
+                item={item}
+                environmentId={environmentId}
+                onNavigate={onOpenWorkThread}
+              />
+            ) : null}
           </div>
         </div>
         {layout === "page" ? actionControls : null}
@@ -1174,20 +1193,20 @@ export function OpenItemRow({
         externalUrl !== null || actionControls !== null ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/45 pt-2 text-xs">
             {externalUrl !== null ? (
-              <InlineButton tone="default" onClick={openExternal}>
+              <Button size="xs" variant="outline" onClick={openExternal}>
                 {gt`Open in ${{ source: sourceName ?? "" }}`}
-                <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
-              </InlineButton>
+                <ExternalLinkIcon aria-hidden />
+              </Button>
             ) : null}
             {actionControls !== null ? <div className="ml-auto">{actionControls}</div> : null}
           </div>
         ) : null
       ) : externalUrl !== null ? (
         <div className="flex min-w-0 items-center text-xs">
-          <InlineButton tone="default" onClick={openExternal}>
+          <Button size="compact" variant="outline" onClick={openExternal}>
             {gt`Open in ${{ source: sourceName ?? "" }}`}
-            <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
-          </InlineButton>
+            <ExternalLinkIcon aria-hidden />
+          </Button>
         </div>
       ) : null}
     </li>

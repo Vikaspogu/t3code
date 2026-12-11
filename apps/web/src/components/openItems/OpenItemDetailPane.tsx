@@ -233,7 +233,7 @@ export function OpenItemDetailPane({
       ) : null}
 
       {canWrite || externalUrl !== null || (environmentId !== null && !isDone) ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-3 empty:hidden">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/50 pt-3 empty:hidden">
           {environmentId !== null && !isDone ? (
             <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
           ) : null}
@@ -286,7 +286,7 @@ export function OpenItemDetailPane({
                 )}
                 <Button
                   size="compact"
-                  variant="ghost-muted"
+                  variant="outline"
                   onClick={() => {
                     const nextDirection =
                       item.direction === "needs_me" ? "waiting_on_other" : "needs_me";
@@ -318,9 +318,7 @@ export function OpenItemDetailPane({
           {canWrite ? (
             <Menu>
               <MenuTrigger
-                render={
-                  <Button size="icon-tiny" variant="ghost-muted" aria-label={gt`More actions`} />
-                }
+                render={<Button size="icon-sm" variant="outline" aria-label={gt`More actions`} />}
               >
                 <MoreHorizontalIcon aria-hidden />
               </MenuTrigger>
@@ -344,12 +342,10 @@ export function OpenItemDetailPane({
           ) : null}
 
           {externalUrl !== null ? (
-            <div className="ml-auto flex items-center text-xs">
-              <InlineButton tone="default" onClick={openExternal}>
-                {gt`Open in ${{ source: sourceName ?? "" }}`}
-                <ExternalLinkIcon aria-hidden className="size-3 text-muted-foreground" />
-              </InlineButton>
-            </div>
+            <Button size="compact" variant="outline" onClick={openExternal}>
+              {gt`Open in ${{ source: sourceName ?? "" }}`}
+              <ExternalLinkIcon aria-hidden />
+            </Button>
           ) : null}
         </div>
       ) : null}

@@ -33,6 +33,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
 /** Claims sources for one held run, the way a scheduled dispatch does before it reports. */
@@ -141,7 +142,7 @@ it.layer(layer)("OpenItemsService", (it) => {
           projectId: ProjectId.make("project:guide"),
           workspaceStrategy: { type: "root" },
           modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
-          runtimeMode: "approval-required",
+          runtimeMode: "full-access",
           interactionMode: "default",
           instruction: "Read the guide and summarize it.",
         },
@@ -152,6 +153,7 @@ it.layer(layer)("OpenItemsService", (it) => {
       let accepted: ThreadLaunch.ThreadLaunchInput | undefined;
       let messageVisible = false;
       const workServices = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest(),
         Layer.mock(ProjectService.ProjectService, {
           getById: () =>
             Effect.sync(() =>
@@ -208,11 +210,11 @@ it.layer(layer)("OpenItemsService", (it) => {
       const start = service.startWork(input).pipe(Effect.provide(workServices));
       const read = service.getWork(item.id).pipe(Effect.provide(workServices));
       yield* start.pipe(Effect.flip);
-      assert.deepStrictEqual(yield* read, { status: "available" });
+      assert.deepStrictEqual(yield* read, { status: "available", selectableRuntimeModes: true });
       assert.strictEqual(attempts, 0);
       projectAvailable = true;
       yield* start.pipe(Effect.flip);
-      assert.deepStrictEqual(yield* read, { status: "available" });
+      assert.deepStrictEqual(yield* read, { status: "available", selectableRuntimeModes: true });
       yield* start.pipe(Effect.flip);
       assert.deepStrictEqual(yield* read, { status: "recovery_needed" });
       assert.deepStrictEqual(yield* start, { status: "recovery_needed" });
@@ -227,6 +229,7 @@ it.layer(layer)("OpenItemsService", (it) => {
         threadId: reservation.threadId,
       });
       assert.strictEqual(accepted?.initialMessage?.messageId, reservation.messageId);
+      assert.strictEqual(accepted?.runtimeMode, "full-access");
       shell = {
         id: reservation.threadId,
         deletedAt: yield* DateTime.now,
@@ -235,6 +238,76 @@ it.layer(layer)("OpenItemsService", (it) => {
       yield* service.update({ id: item.id, status: "done" });
       assert.deepStrictEqual(yield* read, { status: "unavailable" });
       assert.strictEqual(attempts, 2);
+      yield* service.delete({ id: item.id });
+    }),
+  );
+  it.effect("rejects a work start runtime mode above managed policy and releases reservation", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const { item } = yield* service.add({ title: "Rotate secret", direction: "needs_me" });
+      let launchCalls = 0;
+      const policyServices = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest(
+          {},
+          {
+            organization: "Example Corp",
+            lockedSettings: [],
+            limits: { maxRuntimeMode: "approval-required" },
+          },
+        ),
+        Layer.mock(ProjectService.ProjectService, {
+          getById: () => Effect.succeedSome({ archivedAt: null } as Project),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders, { namedProjectsRoot: "/projects" }),
+        Layer.mock(ThreadManagement.ThreadManagementService, {
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadShell: () => Effect.succeed(null),
+          getMessagesById: () => Effect.succeed(new Map()),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService, {
+          launch: () =>
+            Effect.sync(() => {
+              launchCalls += 1;
+              return { threadId: ThreadId.make("thread:unused") } as never;
+            }),
+        }),
+      );
+      const failure = yield* service
+        .startWork({
+          id: item.id,
+          draft: {
+            projectId: ProjectId.make("project:guide"),
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            instruction: "Rotate the exposed credential.",
+          },
+        })
+        .pipe(Effect.provide(policyServices), Effect.flip);
+      assert.instanceOf(failure, OpenItemError);
+      assert.strictEqual(failure.itemId, item.id);
+      assert.strictEqual(launchCalls, 0);
+      assert.deepStrictEqual(yield* service.getWork(item.id).pipe(Effect.provide(policyServices)), {
+        status: "available",
+        selectableRuntimeModes: true,
+      });
+      assert.include(failure.message, "Example Corp");
+
+      const { reservation } = yield* service.reserveWork(item.id, {
+        projectId: ProjectId.make("project:guide"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        instruction: "Review the guide.",
+      });
+      const retryFailure = yield* service
+        .startWork({ id: item.id, retry: { commandId: reservation.commandId, worktree: false } })
+        .pipe(Effect.provide(policyServices), Effect.flip);
+      assert.include(retryFailure.message, "Example Corp");
+      assert.isNull(yield* service.readWork(item.id));
+      assert.strictEqual(launchCalls, 0);
       yield* service.delete({ id: item.id });
     }),
   );

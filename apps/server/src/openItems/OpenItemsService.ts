@@ -27,6 +27,9 @@ import {
   type OpenItemsSlackSocketStatus,
   type ScheduledTaskId,
   OPEN_ITEM_REPORT_MAX_PROPOSALS,
+  isRuntimeModeAbove,
+  managedRuntimeModeCeilingMessage,
+  type RuntimeMode,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
@@ -47,6 +50,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as OpenItemsSlackSocket from "./OpenItemsSlackSocketService.ts";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -171,6 +175,7 @@ export class OpenItemsService extends Context.Service<
       | ThreadLaunch.ThreadLaunchService
       | ManagedProjectFolders.ManagedProjectFolders
       | ProjectService.ProjectService
+      | ServerSettings.ServerSettingsService
     >;
     readonly reserveWork: (
       id: OpenItemId,
@@ -573,7 +578,7 @@ const make = Effect.gen(function* () {
     if (item.status !== "open") return { status: "unavailable" } as const;
     const reservation = yield* readWork(id);
     return reservation === null
-      ? ({ status: "available" } as const)
+      ? ({ status: "available", selectableRuntimeModes: true } as const)
       : yield* workState(id, reservation);
   });
 
@@ -602,6 +607,24 @@ const make = Effect.gen(function* () {
       return yield* new OpenItemError({ message: "That project is unavailable.", itemId: id });
     }
   });
+
+  const requireAllowedRuntimeMode = Effect.fn("OpenItemsService.requireAllowedRuntimeMode")(
+    function* (id: OpenItemId, runtimeMode: RuntimeMode) {
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const managedPolicy = serverSettings.managedPolicy;
+      const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+      if (
+        managedPolicy !== undefined &&
+        maxRuntimeMode !== undefined &&
+        isRuntimeModeAbove(runtimeMode, maxRuntimeMode)
+      ) {
+        return yield* new OpenItemError({
+          message: managedRuntimeModeCeilingMessage(managedPolicy.organization, maxRuntimeMode),
+          itemId: id,
+        });
+      }
+    },
+  );
 
   const launchWork = Effect.fn("OpenItemsService.launchWork")(function* (
     id: OpenItemId,
@@ -665,6 +688,21 @@ const make = Effect.gen(function* () {
       }
       const status = yield* workState(id, current);
       if (status.status !== "recovery_needed" || status.retry === undefined) return status;
+      yield* requireAllowedRuntimeMode(id, current.runtimeMode).pipe(
+        Effect.tapError(() =>
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                // The launch guard uses the same transaction boundary. Recheck after acquiring it.
+                const latest = yield* workState(id, current);
+                if (latest.status !== "recovery_needed" || latest.retry === undefined) return;
+                yield* sql`DELETE FROM open_item_work WHERE command_id = ${current.commandId}`;
+                yield* sql.afterCommit(notifyChanged);
+              }),
+            )
+            .pipe(Effect.mapError(failWith("Could not release the blocked work draft.", id))),
+        ),
+      );
       return yield* requireWorkProject(id, current.projectId).pipe(
         Effect.andThen(launchWork(id, current)),
         Effect.catch((error) =>
@@ -698,6 +736,7 @@ const make = Effect.gen(function* () {
         Effect.mapError(failWith("Could not open No project.", id)),
       )).projectId;
     yield* requireWorkProject(id, projectId);
+    yield* requireAllowedRuntimeMode(id, draft.runtimeMode);
     if (
       !(yield* threads.isProviderInstanceEnabledForProject({
         projectId,

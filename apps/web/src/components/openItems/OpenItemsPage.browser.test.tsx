@@ -1,6 +1,7 @@
 import "~/index.css";
 import {
   EnvironmentId,
+  type ProviderRuntimeModeLimit,
   OpenItemId,
   type OpenItem,
   type OpenItemAddInput,
@@ -11,6 +12,7 @@ import {
   CommandId,
   type OpenItemWorkState,
   ProviderInstanceId,
+  ProjectId,
   type ScheduledTask,
   ScheduledTaskId,
   ThreadId,
@@ -23,6 +25,8 @@ import { useEffect, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { ToastProvider } from "../ui/toast";
 import {
   markOpenItemsSeen,
   readOpenItemsLastSeenAt,
@@ -49,6 +53,17 @@ const state = vi.hoisted(() => ({
   canWrite: true,
   workResult: null as AsyncResult.AsyncResult<OpenItemWorkState, Error> | null,
   workResults: new Map<string, AsyncResult.AsyncResult<OpenItemWorkState, Error>>(),
+  projects: [] as Array<{
+    id: ProjectId;
+    environmentId: EnvironmentId;
+    title: string;
+    workspaceRoot: string;
+    archivedAt: null;
+  }>,
+  limitsByCwd: new Map<
+    string,
+    Atom.Atom<AsyncResult.AsyncResult<{ limits: ReadonlyArray<ProviderRuntimeModeLimit> }>>
+  >(),
   // Set to hold the next store write open, so a test can act while the request is pending.
   hold: null as Promise<void> | null,
   failNextWrite: false,
@@ -159,6 +174,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
     return ref === null || !loaded ? null : { title: "Relay timeout" };
   }) as never,
   useVisibleThreadShells: (() => state.threads) as never,
+  useProjects: (() => state.projects) as never,
 }));
 vi.mock(import("../../hooks/useCopyToClipboard"), () => ({
   useCopyToClipboard: (() => ({ copyToClipboard: state.copy, isCopied: false })) as never,
@@ -198,17 +214,20 @@ vi.mock(import("../../state/server"), async (original) => {
       () =>
         state.workResult ??
         state.workResults.get(key) ??
-        AsyncResult.success({ status: "available" }),
+        AsyncResult.success({ status: "available", selectableRuntimeModes: true }),
     ),
   );
   const startAllowed = Atom.make(true);
   const startDenied = Atom.make(false);
+  const noRuntimeLimits = Atom.make(AsyncResult.success({ limits: [] }));
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       openItemWork: ({ input }: { input: { id: OpenItemId; revision?: string } }) =>
         workAtoms(`${input.id}:${input.revision ?? ""}`),
+      providerRuntimeModeLimits: ({ input }: { input: { cwd: string } }) =>
+        state.limitsByCwd.get(input.cwd) ?? noRuntimeLimits,
       startOpenItemWork: {
         __cmd: state.startWorkCmd,
         permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
@@ -255,6 +274,8 @@ describe("OpenItemsPage", () => {
   const resetState = () => {
     window.localStorage.clear();
     state.items = [];
+    state.projects = [];
+    state.limitsByCwd.clear();
     state.environmentIds = null;
     state.transitions = [];
     state.sourceHealth = [];
@@ -999,6 +1020,28 @@ describe("OpenItemsPage", () => {
     pending.resolve();
     await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
   });
+
+  it("shows the policy error when retrying a saved request is blocked", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("retry-blocked", { title: "Review the guide" })];
+    state.workResult = AsyncResult.success({
+      status: "recovery_needed",
+      retry: { commandId: CommandId.make("work:blocked"), worktree: false },
+    });
+    const message = "Full access is no longer allowed by policy.";
+    state.startWorkCommand.mockImplementation(async () => {
+      state.workResult = AsyncResult.success({ status: "available", selectableRuntimeModes: true });
+      return { _tag: "Failure", cause: Cause.fail(new Error(message)) };
+    });
+    await using screen = await render(
+      <ToastProvider timeout={0}>
+        <OpenItemsPage draftThreadId={null} />
+      </ToastProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry start" }));
+    await expect.element(page.getByText(message)).toBeVisible();
+  });
   it("deep-links to the right item on a narrow screen and cancels the work draft without starting", async () => {
     await using _env = await openTestEnv(480, 800);
     const target = makeItem("work-target", {
@@ -1023,6 +1066,149 @@ describe("OpenItemsPage", () => {
     await expect.element(draft).not.toBeInTheDocument();
     expect(state.startWorkCommand).not.toHaveBeenCalled();
     await expect.element(detail.getByRole("button", { name: "Ask agent" })).toHaveFocus();
+  });
+  it("defaults Ask agent permissions to Full access and submits the chosen runtime mode", async () => {
+    await using _env = await openTestEnv();
+    const first = makeItem("mode-default", {
+      title: "Rotate exposed key",
+      source: {
+        kind: "slack",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        url: "https://example.slack.com/archives/C1/p1",
+        excerpt: "Please rotate it.",
+        conversationKey: "C1:1",
+        messageId: "1",
+      },
+    });
+    const second = makeItem("mode-supervised", { title: "Check prod config" });
+    state.items = [first, second];
+    state.startWorkCommand.mockResolvedValue({
+      _tag: "Success",
+      value: { status: "open_thread", threadId: ThreadId.make("work:1") },
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("button", { name: "Open in Slack" })).toBeVisible();
+
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    const permissions = draft.getByRole("combobox", { name: "Permissions" });
+    await expect.element(permissions).toHaveTextContent("Full access");
+    await userEvent.fill(
+      draft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Rotate the credentials.",
+    );
+    await userEvent.click(draft.getByRole("button", { name: "Start" }));
+    expect(state.startWorkCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: "primary",
+        input: expect.objectContaining({
+          id: first.id,
+          draft: expect.objectContaining({ runtimeMode: "full-access" }),
+        }),
+      }),
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /Check prod config/ }));
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    const secondDraft = screen.getByRole("dialog", { name: "Ask agent" });
+    await userEvent.click(secondDraft.getByRole("combobox", { name: "Permissions" }));
+    await userEvent.click(screen.getByRole("option", { name: /Supervised/ }));
+    await userEvent.fill(
+      secondDraft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Inspect without editing.",
+    );
+    await userEvent.click(secondDraft.getByRole("button", { name: "Start" }));
+    expect(state.startWorkCommand).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        environmentId: "primary",
+        input: expect.objectContaining({
+          id: second.id,
+          draft: expect.objectContaining({ runtimeMode: "approval-required" }),
+        }),
+      }),
+    );
+  });
+
+  it("keeps Ask agent supervised on servers that do not advertise selectable permissions", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("legacy-mode", { title: "Review a draft" })];
+    state.workResult = AsyncResult.success({ status: "available" });
+    state.startWorkCommand.mockResolvedValue({
+      _tag: "Success",
+      value: { status: "open_thread", threadId: ThreadId.make("work:legacy") },
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    await expect
+      .element(draft.getByRole("combobox", { name: "Permissions" }))
+      .toHaveTextContent("Supervised");
+    await userEvent.fill(
+      draft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Review the draft.",
+    );
+    await userEvent.click(draft.getByRole("button", { name: "Start" }));
+    expect(state.startWorkCommand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          draft: expect.objectContaining({ runtimeMode: "approval-required" }),
+        }),
+      }),
+    );
+  });
+
+  it("requires a new choice when the destination cannot run the selected permission mode", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("destination-mode", { title: "Inspect the logs" })];
+    state.projects = [
+      {
+        id: ProjectId.make("limited-project"),
+        environmentId: EnvironmentId.make("primary"),
+        title: "Limited project",
+        workspaceRoot: "/limited-project",
+        archivedAt: null,
+      },
+    ];
+    const limits = Atom.make<
+      AsyncResult.AsyncResult<{ limits: ReadonlyArray<ProviderRuntimeModeLimit> }>
+    >(AsyncResult.initial(true));
+    state.limitsByCwd.set("/limited-project", limits);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <OpenItemsPage draftThreadId={null} />
+      </AppAtomRegistryProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    await userEvent.fill(
+      draft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Inspect the logs.",
+    );
+    const permissions = draft.getByRole("combobox", { name: "Permissions" });
+    await userEvent.click(permissions);
+    await userEvent.click(screen.getByRole("option", { name: /^Auto Supported/ }));
+    await expect.element(draft.getByRole("button", { name: "Start" })).toBeEnabled();
+    await userEvent.click(draft.getByRole("combobox", { name: "Project" }));
+    await userEvent.click(screen.getByRole("option", { name: "Limited project" }));
+    await expect.element(permissions).toHaveTextContent("Auto");
+    await expect.element(draft.getByRole("button", { name: "Start" })).toBeDisabled();
+    await act(() => {
+      appAtomRegistry.set(
+        limits,
+        AsyncResult.success({ limits: [{ mode: "auto", reason: "project-settings" }] }),
+      );
+    });
+    await expect.element(permissions).toHaveTextContent("Choose permissions");
+    await expect.element(draft.getByRole("button", { name: "Start" })).toBeDisabled();
+    await userEvent.click(permissions);
+    await expect
+      .element(screen.getByRole("option", { name: /^Auto / }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(screen.getByRole("option", { name: /Supervised/ }));
+    await expect.element(draft.getByRole("button", { name: "Start" })).toBeEnabled();
+    expect(state.startWorkCommand).not.toHaveBeenCalled();
   });
   it("switches between list and detail with Back focus restoration inside a narrow container", async () => {
     await using _env = await openTestEnv(480, 800);

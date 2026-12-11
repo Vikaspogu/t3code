@@ -292,6 +292,10 @@ function OpenItemsBoard({
                     edit={edit?.id === item.id ? edit : null}
                     setEdit={setEdit}
                     layout="popover"
+                    onOpenWorkThread={() => {
+                      onClosePopover();
+                      onNavigate();
+                    }}
                     onViewDetail={
                       itemEnvironmentId === null
                         ? undefined
