@@ -1250,10 +1250,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         silentSocket = yield* Effect.forkChild(awaitSilentSocket(lease, routeKind, longResume));
         recheck = false;
       });
-      // The web and desktop foreground probe allows a busy host 15 seconds,
-      // and a busy host can answer a fresh request before a queued probe.
       const armSilentSocketCheck = Effect.fnUntraced(function* (signal: ConnectedLeaseSignal) {
-        if (isForegroundProbe(signal)) return;
+        // An unanswered RPC starts a WebSocket probe. A reachable HTTP host and no
+        // inbound frames cannot distinguish a busy server or slow transfer from a dead socket.
+        if (isForegroundProbe(signal) || signal._tag === "RequestUnanswered") return;
         if (silentSocket !== undefined) {
           recheck = true;
           return;

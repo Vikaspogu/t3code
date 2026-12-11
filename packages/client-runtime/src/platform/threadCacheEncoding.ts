@@ -18,7 +18,7 @@ import {
   StoredOrchestrationThreadSnapshot,
 } from "./orchestrationCache.ts";
 
-// Keep the full format for web/desktop; older clients discard compact records. 8 can hold
+// Compact records omit duplicated local turnItems to halve cache size; 8 can hold
 // deferred-turn folds, which a client that reads only 6 would open as work-only folds.
 export const COMPACT_THREAD_CACHE_SCHEMA_VERSION = 8 as const;
 
