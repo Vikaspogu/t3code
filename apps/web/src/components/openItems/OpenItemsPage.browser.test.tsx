@@ -59,6 +59,12 @@ const state = vi.hoisted(() => ({
     title: string;
     workspaceRoot: string;
     archivedAt: null;
+    repositoryIdentity?: {
+      canonicalKey: string;
+      locator: { remoteName: string; remoteUrl: string };
+      provider?: "github" | "gitlab";
+      origin?: { canonicalKey: string };
+    } | null;
   }>,
   limitsByCwd: new Map<
     string,
@@ -1805,5 +1811,100 @@ describe("OpenItemsPage", () => {
     await expect
       .element(screen.getByRole("button", { name: /Paged follow-up 12\b/ }))
       .toBeVisible();
+  });
+
+  it("renders GitHub and GitLab items and auto-matches an unambiguous project in Ask agent", async () => {
+    await using _env = await openTestEnv();
+    state.workResult = AsyncResult.success({ status: "available", selectableRuntimeModes: true });
+    state.projects = [
+      {
+        id: ProjectId.make("proj-horde"),
+        environmentId: EnvironmentId.make("primary"),
+        title: "Horde",
+        workspaceRoot: "/work/horde",
+        archivedAt: null,
+        repositoryIdentity: {
+          canonicalKey: "github.com/nvidia/horde",
+          locator: { remoteName: "origin", remoteUrl: "https://github.com/NVIDIA/horde.git" },
+          provider: "github",
+        },
+      },
+      {
+        id: ProjectId.make("proj-runbooks-a"),
+        environmentId: EnvironmentId.make("primary"),
+        title: "Runbooks A",
+        workspaceRoot: "/work/runbooks-a",
+        archivedAt: null,
+        repositoryIdentity: {
+          canonicalKey: "gitlab-master.nvidia.com/omniverse/devinfra/runbooks",
+          locator: {
+            remoteName: "origin",
+            remoteUrl: "https://gitlab-master.nvidia.com/omniverse/devinfra/runbooks.git",
+          },
+          provider: "gitlab",
+        },
+      },
+      {
+        id: ProjectId.make("proj-runbooks-b"),
+        environmentId: EnvironmentId.make("primary"),
+        title: "Runbooks B",
+        workspaceRoot: "/work/runbooks-b",
+        archivedAt: null,
+        repositoryIdentity: {
+          canonicalKey: "gitlab-master.nvidia.com/omniverse/devinfra/runbooks",
+          locator: {
+            remoteName: "origin",
+            remoteUrl: "https://gitlab-master.nvidia.com/omniverse/devinfra/runbooks.git",
+          },
+          provider: "gitlab",
+        },
+      },
+    ];
+    state.items = [
+      makeItem("gh-item", {
+        title: "Fix GPU quota leak",
+        source: {
+          kind: "github",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "NVIDIA/horde#42",
+          messageId: "issue",
+          url: "https://github.com/NVIDIA/horde/issues/42",
+          excerpt: "Assigned to vpogu-nvidia",
+        },
+      }),
+      makeItem("gl-item", {
+        title: "Update on-call escalation doc",
+        source: {
+          kind: "gitlab",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "omniverse/devinfra/runbooks#19",
+          messageId: "issue",
+          url: "https://gitlab-master.nvidia.com/omniverse/devinfra/runbooks/-/issues/19",
+          excerpt: "Waiting on review",
+        },
+      }),
+    ];
+
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await expect.element(screen.getByRole("button", { name: "GitHub", exact: true })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "GitLab", exact: true })).toBeVisible();
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("button", { name: "Open in GitHub" })).toBeVisible();
+
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    const dialog = page.getByRole("dialog", { name: "Ask agent" });
+    await expect.element(dialog.getByLabelText("Project")).toHaveTextContent("Horde");
+    await expect.element(dialog.getByLabelText("What should the agent do?")).toHaveValue("");
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(screen.getByRole("button", { name: /Update on-call escalation doc/ }));
+    await expect.element(detail.getByRole("button", { name: "Open in GitLab" })).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    // Two matching projects for the same GitLab repo stay unset ("No project").
+    await expect
+      .element(page.getByRole("dialog", { name: "Ask agent" }).getByLabelText("Project"))
+      .toHaveTextContent("No project");
   });
 });

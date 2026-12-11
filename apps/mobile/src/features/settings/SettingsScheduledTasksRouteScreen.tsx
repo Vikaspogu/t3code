@@ -17,6 +17,8 @@ import type {
 } from "@t3tools/contracts";
 import {
   DEFAULT_OPEN_ITEMS_PROMPT,
+  OPEN_ITEM_SOURCE_LABELS,
+  OpenItemsSourceKind,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   resolveEnvironmentMachineKind,
@@ -51,6 +53,7 @@ import { AppState, Platform, Pressable, TextInput as RNTextInput, View } from "r
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
@@ -690,6 +693,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         title: current.draft.title,
                         prompt: current.draft.prompt,
                         openItemsEnabled: current.draft.openItemsEnabled,
+                        openItemsSources: current.draft.openItemsSources,
                         ...(current.draft.openItemsEnabled
                           ? { threadMode: "fresh_session" as const, workspace: "root" as const }
                           : {}),
@@ -891,6 +895,13 @@ function TaskForm({
       );
       return;
     }
+    if (draft.openItemsEnabled && draft.openItemsSources.length === 0) {
+      Dialog.alert(
+        gt`Choose at least one source`,
+        gt`Select at least one Open items source to check.`,
+      );
+      return;
+    }
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),
@@ -901,6 +912,7 @@ function TaskForm({
       schedule,
       enabled: draft.enabled,
       openItemsEnabled: draft.openItemsEnabled,
+      ...(draft.openItemsEnabled ? { openItemsSources: draft.openItemsSources } : {}),
       threadId: draft.threadId,
       ...(draft.threadId === null && draft.task?.threadId != null ? { unbindThread: true } : {}),
       ...(draft.openItemsEnabled
@@ -1022,7 +1034,7 @@ function TaskForm({
         </SettingsSection>
         <SettingsSection
           title={gt`Open items`}
-          footer={gt`Report follow-ups from Slack, Jira, or Outlook to Open items. The source CLI must be installed and signed in on this environment.`}
+          footer={gt`Report follow-ups from Slack, Jira, Outlook, GitHub, or GitLab to Open items. The source CLI must be installed and signed in on this environment.`}
         >
           <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
             <Text textRole="body" className="min-w-0 flex-1 text-foreground">
@@ -1034,6 +1046,42 @@ function TaskForm({
               onValueChange={toggleOpenItems}
             />
           </View>
+          {draft.openItemsEnabled ? (
+            <View className="gap-2 border-t border-border-subtle px-4 py-3">
+              <Text textRole="caption" className="text-foreground-secondary">
+                {gt`Sources`}
+              </Text>
+              <View className="flex-row flex-wrap gap-2">
+                {OpenItemsSourceKind.literals.map((source) => {
+                  const selected = draft.openItemsSources.includes(source);
+                  return (
+                    <Chip
+                      key={source}
+                      size="small"
+                      label={OPEN_ITEM_SOURCE_LABELS[source]}
+                      selected={selected}
+                      onPress={() =>
+                        setDraft((current) => {
+                          const nextSet = new Set(current.openItemsSources);
+                          if (nextSet.has(source)) {
+                            nextSet.delete(source);
+                          } else {
+                            nextSet.add(source);
+                          }
+                          return {
+                            ...current,
+                            openItemsSources: OpenItemsSourceKind.literals.filter((entry) =>
+                              nextSet.has(entry),
+                            ),
+                          };
+                        })
+                      }
+                    />
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
         </SettingsSection>
 
         <SettingsSection title={gt({ context: "section heading: project and model" })`Context`}>

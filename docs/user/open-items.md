@@ -8,9 +8,9 @@ Open **Settings → Open items** and enable **Show Open items**. The list appear
 
 T3 threads with agents waiting for an answer or approval appear automatically. You can also add your own item with **Add item**.
 
-## Connect Slack, Outlook, or Jira
+## Connect work sources
 
-Create or edit a scheduled task in **Settings → Scheduled tasks**. Choose **Continue one thread**, then select **Slack**, **Outlook**, or **Jira** as its Open items source.
+Create or edit a scheduled task in **Settings → Scheduled tasks**, enable **Send to Open items**, and choose the sources to check (**Slack**, **Jira**, and **Outlook** are selected by default; **GitHub** and **GitLab** are opt-in).
 
 Use a task prompt that names the conversations or issues to check. Source tasks run in **Approval-required** mode. By default, the agent reads each source through the CLI or MCP server already installed on your machine, such as `slack-cli` or a Slack MCP server. Review each requested call before allowing it, and approve read-only checks only.
 

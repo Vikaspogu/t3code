@@ -5,6 +5,7 @@ import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-se
 import {
   EnvironmentId,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
+  OpenItemsSourceKind,
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
@@ -12,6 +13,7 @@ import {
   type ScheduledTaskThreadMode,
   ScheduledTaskQuietHours,
   type ScheduledTaskUpsertSchedule,
+  scheduledTaskOpenItemsSources,
   scheduledTaskThreadMode,
   type ModelSelection,
   type RuntimeMode,
@@ -136,6 +138,7 @@ export interface DraftState {
   readonly prompt: string;
   readonly enabled: boolean;
   readonly openItemsEnabled: boolean;
+  readonly openItemsSources: ReadonlyArray<OpenItemsSourceKind>;
   readonly openItemsSlackSocketEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
@@ -193,6 +196,14 @@ export function scheduleDraftErrors(draft: DraftState, resolve: MessageResolver 
       {
         title: resolve(msg("Invalid Open items schedule")),
         description: resolve(msg("Open items tasks must run on an interval or at a fixed time.")),
+      },
+    ];
+  }
+  if (draft.openItemsEnabled && draft.openItemsSources.length === 0) {
+    return [
+      {
+        title: resolve(msg("Choose at least one source")),
+        description: resolve(msg("Select at least one Open items source to check.")),
       },
     ];
   }
@@ -368,6 +379,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     prompt: task.prompt,
     enabled: task.enabled,
     openItemsEnabled: task.openItemsEnabled === true,
+    openItemsSources: scheduledTaskOpenItemsSources(task),
     openItemsSlackSocketEnabled: task.openItemsSlackSocketEnabled !== false,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:

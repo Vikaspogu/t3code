@@ -56,6 +56,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
+import { matchOpenItemProject } from "./openItemsBoard.logic";
 
 const openItemStartsAtom = Atom.make<ReadonlyMap<string, "starting" | number>>(new Map()).pipe(
   Atom.keepAlive,
@@ -270,7 +271,11 @@ function OpenItemWorkForm({
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const [projectId, setProjectId] = useState<ProjectId | null>(null);
+  const matchedProjectId = matchOpenItemProject(item, projects);
+  const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null | undefined>(
+    undefined,
+  );
+  const projectId = selectedProjectId === undefined ? matchedProjectId : selectedProjectId;
   const [workspace, setWorkspace] = useState<"root" | "worktree">("root");
   const [baseRef, setBaseRef] = useState("");
   const [startFromOrigin, setStartFromOrigin] = useState(true);
@@ -400,7 +405,7 @@ function OpenItemWorkForm({
                 <Select
                   value={projectId ?? ""}
                   onValueChange={(value) => {
-                    setProjectId(projects.find((entry) => entry.id === value)?.id ?? null);
+                    setSelectedProjectId(projects.find((entry) => entry.id === value)?.id ?? null);
                     setWorkspace("root");
                     setBaseRef("");
                   }}

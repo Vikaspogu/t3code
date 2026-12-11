@@ -4,6 +4,10 @@ import {
   type OpenItemSourceHealth,
   type OpenItemTransition,
   ScheduledTaskId,
+  GitRefName,
+  ProjectId,
+  SourceControlProviderKind,
+  type RepositoryIdentity,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -15,6 +19,8 @@ import {
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
   isOpenItemUnseen,
+  matchOpenItemProject,
+  OPEN_ITEM_SOURCE_NAMES,
   maxOpenItemCreatedAtMs,
   nextSourceHealthWake,
   openItemOrigins,
@@ -620,5 +626,216 @@ describe("paginateOpenItems", () => {
     expect(pageForPriorityBand(grouped, "now", 10)).toBe(1);
     expect(pageForPriorityBand(grouped, "today", 10)).toBe(1);
     expect(pageForPriorityBand(grouped, "low", 10)).toBe(2);
+  });
+});
+
+describe("GitHub and GitLab Open items helpers", () => {
+  const repoIdentity = (
+    canonicalKey: string,
+    provider: "github" | "gitlab",
+    originKey?: string,
+  ): RepositoryIdentity => ({
+    canonicalKey,
+    locator: {
+      source: "git-remote",
+      remoteName: GitRefName.make("origin"),
+      remoteUrl: `https://${canonicalKey}.git`,
+    },
+    provider: SourceControlProviderKind.make(provider),
+    ...(originKey ? { origin: { canonicalKey: originKey } } : {}),
+  });
+
+  it("exposes GitHub and GitLab names and includes them in filter origins only when present", () => {
+    expect(OPEN_ITEM_SOURCE_NAMES.github).toBe("GitHub");
+    expect(OPEN_ITEM_SOURCE_NAMES.gitlab).toBe("GitLab");
+    const ghItem = item("gh-1", {
+      source: {
+        kind: "github",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        conversationKey: "NVIDIA/horde#42",
+        messageId: "issue",
+        url: "https://github.com/NVIDIA/horde/issues/42",
+        excerpt: "Investigate scheduler race",
+      },
+    });
+    expect(openItemOrigins([ghItem])).toEqual(["github"]);
+    expect(openItemsFilterOrigins([ghItem], [{ source: "gitlab" }])).toEqual(["github", "gitlab"]);
+  });
+
+  it("auto-matches an unambiguous GitHub or GitLab project and stays null when ambiguous", () => {
+    const githubItem = item("gh-match", {
+      source: {
+        kind: "github",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        conversationKey: "NVIDIA/horde#42",
+        messageId: "issue",
+        url: "https://github.com/NVIDIA/horde/issues/42#issuecomment-77",
+        excerpt: "Please check",
+      },
+    });
+    const gitlabItem = item("gl-match", {
+      source: {
+        kind: "gitlab",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        conversationKey: "omniverse/devinfra/runbooks#19",
+        messageId: "issue",
+        url: "https://gitlab-master.nvidia.com/omniverse/devinfra/runbooks/-/issues/19",
+        excerpt: "Waiting on review",
+      },
+    });
+    const horde = {
+      id: ProjectId.make("proj-horde"),
+      repositoryIdentity: repoIdentity("github.com/nvidia/horde", "github"),
+    };
+    const runbooks = {
+      id: ProjectId.make("proj-runbooks"),
+      repositoryIdentity: repoIdentity(
+        "gitlab-master.nvidia.com/omniverse/devinfra/runbooks",
+        "gitlab",
+      ),
+    };
+    const fork = {
+      id: ProjectId.make("proj-fork"),
+      repositoryIdentity: repoIdentity(
+        "github.com/vpogu/horde",
+        "github",
+        "github.com/nvidia/horde",
+      ),
+    };
+
+    expect(matchOpenItemProject(githubItem, [horde, runbooks])).toBe(horde.id);
+    expect(matchOpenItemProject(gitlabItem, [horde, runbooks])).toBe(runbooks.id);
+    // Direct match beats fork origin; fork origin matches when no direct project exists.
+    expect(matchOpenItemProject(githubItem, [horde, fork])).toBe(horde.id);
+    expect(matchOpenItemProject(githubItem, [fork, runbooks])).toBe(fork.id);
+    // Two checkouts for the same repo are ambiguous -> no preselection.
+    expect(
+      matchOpenItemProject(githubItem, [
+        horde,
+        { id: ProjectId.make("proj-horde-2"), repositoryIdentity: horde.repositoryIdentity },
+      ]),
+    ).toBeNull();
+    // Provider mismatch or non-issue item never matches.
+    expect(
+      matchOpenItemProject(githubItem, [
+        {
+          id: ProjectId.make("proj-wrong-provider"),
+          repositoryIdentity: repoIdentity("github.com/nvidia/horde", "gitlab"),
+        },
+      ]),
+    ).toBeNull();
+    expect(matchOpenItemProject(item("manual"), [horde])).toBeNull();
+    // GitLab MCP work_items route matches the same project.
+    expect(
+      matchOpenItemProject(
+        item("gl-work-item", {
+          source: {
+            kind: "gitlab",
+            scheduledTaskId: ScheduledTaskId.make("task-1"),
+            conversationKey: "omniverse/devinfra/runbooks#19",
+            messageId: "issue",
+            url: "https://gitlab-master.nvidia.com/omniverse/devinfra/runbooks/-/work_items/19",
+            excerpt: "Opened via GitLab MCP",
+          },
+        }),
+        [horde, runbooks],
+      ),
+    ).toBe(runbooks.id);
+    // Self-hosted checkouts with unknown provider still match uniquely by host + path.
+    expect(
+      matchOpenItemProject(gitlabItem, [
+        {
+          id: ProjectId.make("proj-self-hosted"),
+          repositoryIdentity: {
+            ...runbooks.repositoryIdentity,
+            provider: SourceControlProviderKind.make("unknown"),
+          },
+        },
+      ]),
+    ).toBe(ProjectId.make("proj-self-hosted"));
+    // Non-default forge ports must match explicitly; wrong or unverifiable ports stay unselected.
+    const port9443Issue = item("gl-port-9443", {
+      source: {
+        kind: "gitlab",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        conversationKey: "team/repo#4",
+        messageId: "issue",
+        url: "https://git.corp.local:9443/team/repo/-/issues/4",
+        excerpt: "Ported forge",
+      },
+    });
+    const makePortedProject = (id: string, webUrl: string | undefined, remoteUrl: string) => ({
+      id: ProjectId.make(id),
+      repositoryIdentity: {
+        canonicalKey: "git.corp.local/team/repo",
+        locator: {
+          source: "git-remote" as const,
+          remoteName: GitRefName.make("origin"),
+          remoteUrl,
+        },
+        ...(webUrl ? { webUrl } : {}),
+        provider: SourceControlProviderKind.make("gitlab"),
+      },
+    });
+    expect(
+      matchOpenItemProject(port9443Issue, [
+        makePortedProject(
+          "proj-8443",
+          "https://git.corp.local:8443/team/repo",
+          "https://git.corp.local:8443/team/repo.git",
+        ),
+      ]),
+    ).toBeNull();
+    expect(
+      matchOpenItemProject(port9443Issue, [
+        makePortedProject("proj-ssh-unknown-port", undefined, "git@git.corp.local:team/repo.git"),
+      ]),
+    ).toBeNull();
+    expect(
+      matchOpenItemProject(port9443Issue, [
+        makePortedProject(
+          "proj-9443",
+          "https://git.corp.local:9443/team/repo",
+          "git@git.corp.local:team/repo.git",
+        ),
+      ]),
+    ).toBe(ProjectId.make("proj-9443"));
+    // Default-port HTTPS issue must not preselect an explicit HTTP remote on a different port,
+    // and GitLab group work items (/groups/...) must not match project repositories.
+    const defaultHttpsGitlabIssue = item("gl-default-https", {
+      source: {
+        kind: "gitlab",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        conversationKey: "team/repo#5",
+        messageId: "issue",
+        url: "https://git.corp.local/team/repo/-/issues/5",
+        excerpt: "Standard HTTPS issue",
+      },
+    });
+    expect(
+      matchOpenItemProject(defaultHttpsGitlabIssue, [
+        makePortedProject("proj-http-8080", undefined, "http://git.corp.local:8080/team/repo.git"),
+      ]),
+    ).toBeNull();
+    expect(
+      matchOpenItemProject(
+        item("gl-group-work-item", {
+          source: {
+            kind: "gitlab",
+            scheduledTaskId: ScheduledTaskId.make("task-1"),
+            conversationKey: "groups/acme#17",
+            messageId: "issue",
+            url: "https://git.corp.local/groups/acme/-/work_items/17",
+            excerpt: "Group epic",
+          },
+        }),
+        [
+          {
+            id: ProjectId.make("proj-groups"),
+            repositoryIdentity: repoIdentity("git.corp.local/groups/acme", "gitlab"),
+          },
+        ],
+      ),
+    ).toBeNull();
   });
 });

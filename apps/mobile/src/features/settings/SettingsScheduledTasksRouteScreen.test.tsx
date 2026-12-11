@@ -44,6 +44,11 @@ vi.mock("@expo/ui/community/datetime-picker", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: ({ label, onPress }: { label: string; onPress?: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
   EnvironmentMachineSymbol: () => null,
@@ -249,6 +254,20 @@ describe("scheduled task batched edits", () => {
         openItemsEnabled: true,
         threadMode: "fresh_session",
         schedule: { type: "fixed_time", timeOfDay: "05:00" },
+      }),
+    });
+  });
+  it("lets mobile Open items tasks opt into GitHub and GitLab sources", async () => {
+    act(() => button("Send to Open items").click());
+    act(() => button("GitHub").click());
+    act(() => button("GitLab").click());
+    await act(async () => button("Save changes").click());
+    expect(mocks.alert).not.toHaveBeenCalled();
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({
+        openItemsEnabled: true,
+        openItemsSources: ["slack", "jira", "outlook", "github", "gitlab"],
       }),
     });
   });

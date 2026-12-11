@@ -1,19 +1,133 @@
 import { compareOpen, openItemDueState } from "@t3tools/client-runtime/state/open-items";
-import type {
-  OpenItem,
-  OpenItemSourceHealth,
+import {
+  OPEN_ITEM_SOURCE_LABELS,
   OpenItemsSourceKind,
-  OpenItemTransition,
+  type OpenItem,
+  type OpenItemSourceHealth,
+  type OpenItemTransition,
+  type ProjectId,
+  type RepositoryIdentity,
 } from "@t3tools/contracts";
 
 export type OpenItemOrigin = OpenItemsSourceKind | "t3";
 export type OpenItemsSourceFilter = OpenItemOrigin | "all";
 
-export const OPEN_ITEM_SOURCE_NAMES: Record<OpenItemsSourceKind, string> = {
-  slack: "Slack",
-  jira: "Jira",
-  outlook: "Outlook",
+export const OPEN_ITEM_SOURCE_NAMES = OPEN_ITEM_SOURCE_LABELS;
+
+const OPEN_ITEM_ORIGIN_ORDER: ReadonlyArray<OpenItemOrigin> = [
+  "t3",
+  ...OpenItemsSourceKind.literals,
+];
+
+const normalizeRepoKey = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/\.git$/i, "");
+
+const knownWebEndpoint = (value: string | undefined): string | null => {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:") return `https:${parsed.port || "443"}`;
+    if (parsed.protocol === "http:") return `http:${parsed.port || "80"}`;
+    return null;
+  } catch {
+    return null;
+  }
 };
+
+const webEndpointMatches = (target: string, project: string | null): boolean =>
+  target === "https:443" ? project === null || project === "https:443" : project === target;
+
+function openItemRepositoryKey(item: OpenItem): {
+  readonly provider: "github" | "gitlab";
+  readonly key: string;
+  readonly endpoint: string;
+} | null {
+  const source = item.source;
+  if (!source || (source.kind !== "github" && source.kind !== "gitlab")) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(source.url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const parts = parsed.pathname.split("/").filter(Boolean);
+  const repoPath =
+    source.kind === "github"
+      ? parts.length === 4 && parts[2] === "issues"
+        ? `${parts[0]}/${parts[1]}`
+        : null
+      : // ponytail: root-only /groups/ exclusion matches OpenItemsService and source-control-gitlab; prefixed GitLab installs need per-host prefix config if ever supported.
+        parts.length >= 5 &&
+          parts[0]?.toLowerCase() !== "groups" &&
+          parts[parts.length - 3] === "-" &&
+          (parts[parts.length - 2] === "issues" || parts[parts.length - 2] === "work_items")
+        ? parts.slice(0, -3).join("/")
+        : null;
+  return repoPath === null
+    ? null
+    : {
+        provider: source.kind,
+        key: `${parsed.hostname.toLowerCase()}/${normalizeRepoKey(repoPath)}`,
+        endpoint: `https:${parsed.port || "443"}`,
+      };
+}
+
+/**
+ * Match a GitHub or GitLab Open item to a single unambiguous project by host + repository path.
+ * Prefers direct repository matches and falls back to fork origin only when no direct match exists.
+ */
+export function matchOpenItemProject(
+  item: OpenItem,
+  projects: ReadonlyArray<{
+    readonly id: ProjectId;
+    readonly repositoryIdentity?: RepositoryIdentity | null | undefined;
+  }>,
+): ProjectId | null {
+  const target = openItemRepositoryKey(item);
+  if (target === null) return null;
+
+  const matching = (
+    matchOf: (
+      identity: RepositoryIdentity,
+    ) => { readonly key: string; readonly endpoint: string | null } | null,
+  ) =>
+    projects.filter(({ repositoryIdentity: id }) => {
+      if (id == null) return false;
+      if (
+        id.provider !== undefined &&
+        id.provider !== "unknown" &&
+        id.provider !== target.provider
+      ) {
+        return false;
+      }
+      const match = matchOf(id);
+      return (
+        match !== null &&
+        match.key === target.key &&
+        webEndpointMatches(target.endpoint, match.endpoint)
+      );
+    });
+
+  const direct = matching((id) => ({
+    key: normalizeRepoKey(id.canonicalKey),
+    endpoint: knownWebEndpoint(id.webUrl) ?? knownWebEndpoint(id.locator.remoteUrl),
+  }));
+  if (direct.length > 0) return direct.length === 1 ? (direct[0]?.id ?? null) : null;
+
+  const origin = matching((id) =>
+    id.origin == null
+      ? null
+      : {
+          key: normalizeRepoKey(id.origin.canonicalKey),
+          endpoint: knownWebEndpoint(id.origin.remoteUrl),
+        },
+  );
+  return origin.length === 1 ? (origin[0]?.id ?? null) : null;
+}
 
 export interface OpenItemsBoardGroups {
   /** Needs you first, then items a source marked uncertain ("Needs review"). */
@@ -104,7 +218,7 @@ export function filterOpenItemsBySource(
 /** Origins present in the list, in a stable order, so filters never show empty choices. */
 export function openItemOrigins(items: ReadonlyArray<OpenItem>): ReadonlyArray<OpenItemOrigin> {
   const present = new Set(items.map(openItemOrigin));
-  return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
+  return OPEN_ITEM_ORIGIN_ORDER.filter((origin) => present.has(origin));
 }
 
 /** Origins present in items or configured in source health, in a stable order. */
@@ -116,7 +230,7 @@ export function openItemsFilterOrigins(
   for (const entry of sourceHealth) {
     present.add(entry.source);
   }
-  return (["t3", "slack", "jira", "outlook"] as const).filter((origin) => present.has(origin));
+  return OPEN_ITEM_ORIGIN_ORDER.filter((origin) => present.has(origin));
 }
 
 /** Transitions from the last 7 local days, today included, newest first. */
@@ -507,7 +621,7 @@ export function summarizeFailingSources(
       });
     }
   }
-  return (["slack", "jira", "outlook"] as const)
+  return OpenItemsSourceKind.literals
     .map((source) => bySource.get(source))
     .filter((entry): entry is FailingSourceSummary => entry !== undefined);
 }

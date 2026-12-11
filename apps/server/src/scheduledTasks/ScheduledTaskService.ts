@@ -2474,7 +2474,7 @@ export const layer = Layer.effect(
           ...(openItemsEnabled ? { openItemsEnabled } : {}),
           ...(input.openItemsSources === undefined
             ? {}
-            : { openItemsSources: input.openItemsSources }),
+            : { openItemsSources: [...new Set(input.openItemsSources)] }),
           ...(!openItemsSlackSocketEnabled ? { openItemsSlackSocketEnabled: false } : {}),
           workspaceStrategy,
           modelSelection: input.modelSelection,

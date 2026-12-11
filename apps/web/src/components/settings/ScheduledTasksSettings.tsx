@@ -27,6 +27,7 @@ import type {
   ScheduledTaskWebhookDeliverySummary,
   ThreadId,
 } from "@t3tools/contracts";
+import { OPEN_ITEM_SOURCE_NAMES } from "../openItems/openItemsBoard.logic";
 import {
   DEFAULT_WEBHOOK_PROMPT,
   emptyWebhookFilterDraft,
@@ -39,9 +40,11 @@ import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-ti
 import { scheduledTaskWorktreeBaseRef } from "@t3tools/client-runtime/scheduled-task-worktree";
 import {
   DEFAULT_OPEN_ITEMS_PROMPT,
+  LEGACY_OPEN_ITEMS_SOURCES,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   MAX_WEBHOOK_FILTERS,
   MIN_SCHEDULED_TASK_INTERVAL_MS,
+  OpenItemsSourceKind,
   ProviderInstanceId,
   resolveEnvironmentMachineKind,
   scheduledTaskThreadMode,
@@ -198,6 +201,7 @@ const EMPTY_DRAFT: DraftState = {
   prompt: "",
   enabled: true,
   openItemsEnabled: false,
+  openItemsSources: LEGACY_OPEN_ITEMS_SOURCES,
   openItemsSlackSocketEnabled: true,
   scheduleMode: "fixed",
   intervalMinutes: "15",
@@ -1683,7 +1687,10 @@ function ScheduledTaskEditorForm({
       enabled: draft.enabled,
       openItemsEnabled: draft.openItemsEnabled,
       ...(draft.openItemsEnabled
-        ? { openItemsSlackSocketEnabled: draft.openItemsSlackSocketEnabled }
+        ? {
+            openItemsSources: draft.openItemsSources,
+            openItemsSlackSocketEnabled: draft.openItemsSlackSocketEnabled,
+          }
         : {}),
       schedule,
       // ponytail: the server swaps in its no-project workspace for Open items tasks, so any id works here.
@@ -1848,7 +1855,7 @@ function ScheduledTaskEditorForm({
                 id="scheduled-task-open-items-description"
                 className="text-sm text-muted-foreground"
               >
-                <T>Report follow-ups from Slack, Jira, or Outlook to Open items.</T>
+                <T>Report follow-ups from Slack, Jira, Outlook, GitHub, or GitLab to Open items.</T>
               </p>
             </div>
             <Switch
@@ -1859,55 +1866,86 @@ function ScheduledTaskEditorForm({
             />
           </div>
           {draft.openItemsEnabled ? (
-            <div className="flex items-center justify-between gap-4 border-l-2 border-border pl-3.5">
-              <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Label htmlFor="scheduled-task-open-items-slack-socket">
-                    <T>Use Slack live events</T>
-                  </Label>
-                  {slackSocket?.state === "connected" ? (
-                    <Badge variant="success" size="sm">
-                      <T>Live</T>
-                    </Badge>
-                  ) : slackSocket?.state === "connecting" ? (
-                    <Badge variant="warning" size="sm">
-                      <T>Connecting</T>
-                    </Badge>
-                  ) : slackSocket?.state === "auth_failed" || slackSocket?.state === "error" ? (
-                    <Badge variant="error" size="sm">
-                      <T>Error</T>
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" size="sm">
-                      <T>Not connected</T>
-                    </Badge>
-                  )}
-                </div>
-                <p
-                  id="scheduled-task-open-items-slack-socket-description"
-                  className="text-sm text-muted-foreground"
+            <div className="space-y-4 border-l-2 border-border pl-3.5">
+              <div className="space-y-2">
+                <Label>
+                  <T>Sources</T>
+                </Label>
+                <ToggleGroup
+                  multiple
+                  variant="outline"
+                  size="sm"
+                  aria-label={gt`Sources`}
+                  value={[...draft.openItemsSources]}
+                  onValueChange={(values) => {
+                    const nextSet = new Set(values);
+                    setDraft((current) => ({
+                      ...current,
+                      openItemsSources: OpenItemsSourceKind.literals.filter((entry) =>
+                        nextSet.has(entry),
+                      ),
+                    }));
+                  }}
                 >
-                  {slackSocket?.configured ? (
-                    <T>
-                      Trigger this task from incoming Slack DMs and mentions instead of polling
-                      slack-cli.
-                    </T>
-                  ) : (
-                    <T>
-                      Uses incoming Slack DMs and mentions instead of polling slack-cli once
-                      connected in Open items.
-                    </T>
-                  )}
-                </p>
+                  {OpenItemsSourceKind.literals.map((source) => (
+                    <Toggle key={source} value={source}>
+                      {OPEN_ITEM_SOURCE_NAMES[source]}
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
               </div>
-              <Switch
-                id="scheduled-task-open-items-slack-socket"
-                aria-describedby="scheduled-task-open-items-slack-socket-description"
-                checked={draft.openItemsSlackSocketEnabled}
-                onCheckedChange={(checked) =>
-                  setDraft((current) => ({ ...current, openItemsSlackSocketEnabled: checked }))
-                }
-              />
+              {draft.openItemsSources.includes("slack") ? (
+                <div className="flex items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Label htmlFor="scheduled-task-open-items-slack-socket">
+                        <T>Use Slack live events</T>
+                      </Label>
+                      {slackSocket?.state === "connected" ? (
+                        <Badge variant="success" size="sm">
+                          <T>Live</T>
+                        </Badge>
+                      ) : slackSocket?.state === "connecting" ? (
+                        <Badge variant="warning" size="sm">
+                          <T>Connecting</T>
+                        </Badge>
+                      ) : slackSocket?.state === "auth_failed" || slackSocket?.state === "error" ? (
+                        <Badge variant="error" size="sm">
+                          <T>Error</T>
+                        </Badge>
+                      ) : (
+                        <Badge variant="outline" size="sm">
+                          <T>Not connected</T>
+                        </Badge>
+                      )}
+                    </div>
+                    <p
+                      id="scheduled-task-open-items-slack-socket-description"
+                      className="text-sm text-muted-foreground"
+                    >
+                      {slackSocket?.configured ? (
+                        <T>
+                          Trigger this task from incoming Slack DMs and mentions instead of polling
+                          slack-cli.
+                        </T>
+                      ) : (
+                        <T>
+                          Uses incoming Slack DMs and mentions instead of polling slack-cli once
+                          connected in Open items.
+                        </T>
+                      )}
+                    </p>
+                  </div>
+                  <Switch
+                    id="scheduled-task-open-items-slack-socket"
+                    aria-describedby="scheduled-task-open-items-slack-socket-description"
+                    checked={draft.openItemsSlackSocketEnabled}
+                    onCheckedChange={(checked) =>
+                      setDraft((current) => ({ ...current, openItemsSlackSocketEnabled: checked }))
+                    }
+                  />
+                </div>
+              ) : null}
             </div>
           ) : null}
 

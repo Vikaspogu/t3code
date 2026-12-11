@@ -13,7 +13,10 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  OPEN_ITEM_SOURCE_LABELS,
+  OpenItemsSourceKind,
   ThreadId,
+  scheduledTaskOpenItemsSources,
   type EnvironmentId,
   type OpenItem,
   type OpenItemTransition,
@@ -63,12 +66,10 @@ import { useOpenItemsClock } from "./useOpenItemsClock";
 
 // Product names stay untranslated.
 const SOURCE_LABEL: Record<OpenItemSourceFilter, string> = {
-  slack: "Slack",
-  jira: "Jira",
-  outlook: "Outlook",
+  ...OPEN_ITEM_SOURCE_LABELS,
   t3: "T3",
 };
-const SOURCE_FILTERS = ["all", "slack", "jira", "outlook", "t3"] as const;
+const SOURCE_FILTERS = ["all", ...OpenItemsSourceKind.literals, "t3"] as const;
 type SourceFilter = (typeof SOURCE_FILTERS)[number];
 
 type Variant = "page" | "sheet";
@@ -445,6 +446,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
   const { items, transitions, environmentIdByItem, isPending, failure } =
     useAtomValue(openItemsAtom);
   const environmentIds = useAtomValue(openItemsEnvironmentIdsAtom);
+  const sourceTasks = useAtomValue(openItemsSourceTasksAtom);
   const threads = useVisibleThreadShells().filter((thread) =>
     environmentIds.includes(thread.environmentId),
   );
@@ -455,8 +457,8 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
       ? items.filter((item) => openItemSourceKind(item) === filter)
       : items;
   const groups = openItemSections(visibleItems, now);
-  const waiting =
-    variant === "sheet" || filter === "all" || filter === "t3" ? agentsWaiting(threads, now) : [];
+  const allWaiting = agentsWaiting(threads, now);
+  const waiting = variant === "sheet" || filter === "all" || filter === "t3" ? allWaiting : [];
   const sections = [
     { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
     { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
@@ -498,7 +500,20 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
       {variant === "page" ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false}>
           <View className="flex-row gap-2">
-            {SOURCE_FILTERS.map((value) => (
+            {SOURCE_FILTERS.filter((value) => {
+              if (value === "all" || value === filter) return true;
+              if (value === "t3") {
+                return (
+                  allWaiting.length > 0 || items.some((item) => openItemSourceKind(item) === "t3")
+                );
+              }
+              return (
+                items.some((item) => openItemSourceKind(item) === value) ||
+                sourceTasks.some((entry) =>
+                  scheduledTaskOpenItemsSources(entry.task).includes(value),
+                )
+              );
+            }).map((value) => (
               <Chip
                 key={value}
                 size="small"

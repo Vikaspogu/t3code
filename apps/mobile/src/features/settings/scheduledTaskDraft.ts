@@ -1,6 +1,12 @@
-import { isWebhookDedupeTemplate, scheduledTaskThreadMode } from "@t3tools/contracts";
+import {
+  isWebhookDedupeTemplate,
+  LEGACY_OPEN_ITEMS_SOURCES,
+  scheduledTaskOpenItemsSources,
+  scheduledTaskThreadMode,
+} from "@t3tools/contracts";
 import type {
   ModelSelection,
+  OpenItemsSourceKind,
   ServerConfig,
   ProjectId,
   RuntimeMode,
@@ -204,6 +210,7 @@ export type ScheduledTaskDraft = {
   readonly prompt: string;
   readonly projectId: ProjectId | null;
   readonly openItemsEnabled: boolean;
+  readonly openItemsSources: ReadonlyArray<OpenItemsSourceKind>;
   readonly threadId: ThreadId | null;
   readonly modelSelection: ModelSelection | null;
   readonly modelSelectionIsExplicit: boolean;
@@ -222,6 +229,7 @@ function draftSignature(draft: ScheduledTaskDraft): string {
     draft.title,
     draft.prompt,
     draft.openItemsEnabled,
+    draft.openItemsSources,
     draft.projectId,
     draft.threadId,
     draft.modelSelection?.instanceId,
@@ -297,6 +305,7 @@ export function createDraft(
     title: "",
     prompt: "",
     openItemsEnabled: false,
+    openItemsSources: LEGACY_OPEN_ITEMS_SOURCES,
     projectId,
     threadId: null,
     modelSelection,
@@ -318,6 +327,7 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     title: task.title,
     prompt: task.prompt,
     openItemsEnabled: task.openItemsEnabled === true,
+    openItemsSources: scheduledTaskOpenItemsSources(task),
     projectId: task.projectId,
     threadId: task.threadId,
     modelSelection: task.modelSelection,
