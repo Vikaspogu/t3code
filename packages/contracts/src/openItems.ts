@@ -16,6 +16,7 @@ import { RuntimeMode } from "./providerPolicy.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
+export const OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE = 20;
 
 const OpenItemTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(OPEN_ITEM_TITLE_MAX_LENGTH));
 // IsoDateTime is any string, and engines disagree on non-ISO formats, so a stored date that
@@ -36,8 +37,28 @@ const OpenItemDate = IsoDateTime.check(
   ),
 );
 
-export const OpenItemsSourceKind = Schema.Literals(["slack", "jira", "outlook"]);
+export const OpenItemsSourceKind = Schema.Literals([
+  "slack",
+  "jira",
+  "outlook",
+  "github",
+  "gitlab",
+]);
 export type OpenItemsSourceKind = typeof OpenItemsSourceKind.Type;
+/** Tasks created before GitHub/GitLab opt-in stored NULL for sources and stay on these three. */
+export const LEGACY_OPEN_ITEMS_SOURCES: ReadonlyArray<OpenItemsSourceKind> = [
+  "slack",
+  "jira",
+  "outlook",
+];
+export const OPEN_ITEM_SOURCE_LABELS: Record<OpenItemsSourceKind, string> = {
+  slack: "Slack",
+  jira: "Jira",
+  outlook: "Outlook",
+  github: "GitHub",
+  gitlab: "GitLab",
+};
+const OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH = 400;
 
 export const OpenItemDirection = Schema.Literals(["needs_me", "waiting_on_other", "maybe"]);
 export type OpenItemDirection = typeof OpenItemDirection.Type;
@@ -60,11 +81,11 @@ export const OpenItemSlackSource = Schema.Struct({
 export type OpenItemSlackSource = typeof OpenItemSlackSource.Type;
 
 export const OpenItemExternalSource = Schema.Struct({
-  kind: Schema.Literals(["jira", "outlook"]),
+  kind: Schema.Literals(["jira", "outlook", "github", "gitlab"]),
   scheduledTaskId: ScheduledTaskId,
-  /** Jira issue key or Outlook conversation ID. */
-  conversationKey: sourceText(200),
-  /** Jira comment ID or Outlook immutable internet message ID. */
+  /** Jira issue key, Outlook conversation ID, or GitHub/GitLab <repo>#<number>. */
+  conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),
+  /** Jira comment ID, Outlook immutable internet message ID, or "issue" for GitHub/GitLab. */
   messageId: sourceText(320),
   url: sourceText(2048),
   excerpt: sourceText(280),
@@ -221,7 +242,7 @@ export const OpenItemReportProposal = Schema.Struct({
   title: OpenItemTitle,
   direction: OpenItemDirection,
   source: OpenItemsSourceKind,
-  conversationKey: sourceText(200),
+  conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),
   messageId: sourceText(320),
   url: sourceText(2048),
   excerpt: sourceText(280),
@@ -245,6 +266,9 @@ export const OpenItemReportCheck = Schema.Struct({
 });
 export type OpenItemReportCheck = typeof OpenItemReportCheck.Type;
 
+export const OPEN_ITEM_REPORT_MAX_CHECKS =
+  OpenItemsSourceKind.literals.length * OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE;
+
 /** Task identity comes from the authenticated scheduled task; each link is checked against its source. */
 export const OpenItemReportInput = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
@@ -253,9 +277,13 @@ export const OpenItemReportInput = Schema.Struct({
   ),
   /** One status per source this run read; sending it finishes the run's check. */
   sources: Schema.optionalKey(
-    Schema.Array(OpenItemReportSourceStatus).check(Schema.isMaxLength(3)),
+    Schema.Array(OpenItemReportSourceStatus).check(
+      Schema.isMaxLength(OpenItemsSourceKind.literals.length),
+    ),
   ),
-  checks: Schema.optionalKey(Schema.Array(OpenItemReportCheck).check(Schema.isMaxLength(60))),
+  checks: Schema.optionalKey(
+    Schema.Array(OpenItemReportCheck).check(Schema.isMaxLength(OPEN_ITEM_REPORT_MAX_CHECKS)),
+  ),
 });
 export type OpenItemReportInput = typeof OpenItemReportInput.Type;
 

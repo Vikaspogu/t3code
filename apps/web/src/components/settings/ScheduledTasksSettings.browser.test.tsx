@@ -411,4 +411,33 @@ describe("ScheduledTasksSettings", () => {
       }),
     );
   });
+
+  it("lets Open items tasks opt into GitHub and GitLab sources", async () => {
+    setupEffortTask();
+    await using screen = await render(<ScheduledTasksSettings />);
+    await screen.getByRole("button", { name: "New task" }).click();
+    await page.getByRole("switch", { name: "Send to Open items" }).click();
+
+    const sourcesGroup = page.getByRole("group", { name: "Sources" });
+    const githubButton = sourcesGroup.getByRole("button", { name: "GitHub" });
+    const gitlabButton = sourcesGroup.getByRole("button", { name: "GitLab" });
+    await expect.element(githubButton).toHaveAttribute("aria-pressed", "false");
+    await expect.element(gitlabButton).toHaveAttribute("aria-pressed", "false");
+
+    await githubButton.click();
+    await gitlabButton.click();
+    await expect.element(githubButton).toHaveAttribute("aria-pressed", "true");
+    await expect.element(gitlabButton).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByRole("button", { name: "Create task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          openItemsEnabled: true,
+          openItemsSources: ["slack", "jira", "outlook", "github", "gitlab"],
+        }),
+      }),
+    );
+  });
 });

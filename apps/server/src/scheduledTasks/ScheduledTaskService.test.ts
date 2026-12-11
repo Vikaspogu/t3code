@@ -1868,7 +1868,7 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
         ...input,
         threadMode: "new_thread",
         openItemsEnabled: true,
-        openItemsSources: ["slack"],
+        openItemsSources: ["slack", "slack"],
         threadId: ThreadId.make("thread:caller-in-project"),
       });
       assert.equal(sourced.task.openItemsEnabled, true);

@@ -7,6 +7,7 @@ import {
   type OpenItemStartWorkInput,
   OpenItemId,
   type OpenItemReportInput,
+  type OpenItemsSourceKind,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -39,7 +40,7 @@ import * as OpenItems from "./OpenItemsService.ts";
 /** Claims sources for one held run, the way a scheduled dispatch does before it reports. */
 const claimRun = (
   scheduledTaskId: ScheduledTaskId,
-  sources: ReadonlyArray<"slack" | "jira" | "outlook"> = ["slack", "jira", "outlook"],
+  sources: ReadonlyArray<OpenItemsSourceKind> = ["slack", "jira", "outlook"],
 ) =>
   Effect.gen(function* () {
     const service = yield* OpenItems.OpenItemsService;
@@ -1336,6 +1337,270 @@ it.layer(layer)("OpenItemsService", (it) => {
       );
       assert.notStrictEqual(yield* cursor, afterSmallReport);
     }),
+  );
+
+  it.effect(
+    "validates, deduplicates, re-checks, and isolates GitHub and GitLab issue proposals across all five sources",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:gh-gl");
+        const run = yield* claimRun(scheduledTaskId, [
+          "slack",
+          "jira",
+          "outlook",
+          "github",
+          "gitlab",
+        ]);
+
+        const first = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [
+              {
+                title: "Fix Horde quota leak",
+                direction: "needs_me",
+                source: "github",
+                conversationKey: "NVIDIA/horde#42",
+                messageId: "issue",
+                url: "https://github.com/NVIDIA/horde/issues/42",
+                excerpt: "Assigned to vpogu-nvidia for cluster quota fix.",
+              },
+              // Same GitHub issue reported via a comment permalink must deduplicate.
+              {
+                title: "Fix Horde quota leak (new comment)",
+                direction: "needs_me",
+                source: "github",
+                conversationKey: "nvidia/horde#42",
+                messageId: "issue",
+                url: "https://github.com/NVIDIA/horde/issues/42#issuecomment-998877",
+                excerpt: "Can you confirm the rollout ETA?",
+              },
+              // Enterprise GitHub host with explicit port is accepted.
+              {
+                title: "Enterprise port issue",
+                direction: "waiting_on_other",
+                source: "github",
+                conversationKey: "Core/Platform#7",
+                messageId: "issue",
+                url: "https://git.corp.example:8443/Core/Platform/issues/7",
+                excerpt: "Waiting on SRE review.",
+              },
+              // Same host and repo path on GitLab must not collide with GitHub.
+              {
+                title: "Same host GitLab issue",
+                direction: "waiting_on_other",
+                source: "gitlab",
+                conversationKey: "Core/Platform#7",
+                messageId: "issue",
+                url: "https://git.corp.example:8443/Core/Platform/-/issues/7",
+                excerpt: "Waiting on GitLab review.",
+              },
+              // Nested GitLab subgroup issue with original casing preserved for display.
+              {
+                title: "OneTrust RoPA blocker",
+                direction: "waiting_on_other",
+                source: "gitlab",
+                conversationKey: "DevInfra/Platform/Horde#17",
+                messageId: "issue",
+                url: "https://gitlab-master.nvidia.com/DevInfra/Platform/Horde/-/issues/17",
+                excerpt: "Waiting on security sign-off.",
+              },
+              // Same GitLab issue reported via a note permalink must deduplicate.
+              {
+                title: "OneTrust RoPA blocker (note)",
+                direction: "needs_me",
+                source: "gitlab",
+                conversationKey: "devinfra/platform/horde#17",
+                messageId: "issue",
+                url: "https://gitlab-master.nvidia.com/DevInfra/Platform/Horde/-/issues/17#note_554433",
+                excerpt: "Pinged vpogu for follow-up.",
+              },
+              // Same GitLab issue reported via GitLab MCP work_items route must also deduplicate.
+              {
+                title: "OneTrust RoPA blocker (work item)",
+                direction: "needs_me",
+                source: "gitlab",
+                conversationKey: "DevInfra/Platform/Horde#17",
+                messageId: "issue",
+                url: "https://gitlab-master.nvidia.com/DevInfra/Platform/Horde/-/work_items/17",
+                excerpt: "Updated via GitLab MCP work_items.",
+              },
+              // Rejections: PR, MR, legacy GitLab /issues/, bad messageId, HTTP, query, dot-segment, encoded slash, localhost, IP, single-label, .git, trailing slash, mismatched key.
+              ...[
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#43",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/horde/pull/43",
+                },
+                {
+                  source: "gitlab" as const,
+                  conversationKey: "DevInfra/Horde#18",
+                  messageId: "issue",
+                  url: "https://gitlab-master.nvidia.com/DevInfra/Horde/-/merge_requests/18",
+                },
+                {
+                  source: "gitlab" as const,
+                  conversationKey: "DevInfra/Horde#19",
+                  messageId: "issue",
+                  url: "https://gitlab-master.nvidia.com/DevInfra/Horde/issues/19",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#44",
+                  messageId: "issuecomment-123",
+                  url: "https://github.com/NVIDIA/horde/issues/44#issuecomment-123",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#45",
+                  messageId: "issue",
+                  url: "http://github.com/NVIDIA/horde/issues/45",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#46",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/horde/issues/46?tab=1",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#47",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/horde/issues/47/",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#48",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/../NVIDIA/horde/issues/48",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#49",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA%2fhorde/issues/49",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#50",
+                  messageId: "issue",
+                  url: "https://localhost/NVIDIA/horde/issues/50",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#51",
+                  messageId: "issue",
+                  url: "https://127.0.0.1/NVIDIA/horde/issues/51",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde#52",
+                  messageId: "issue",
+                  url: "https://intranet/NVIDIA/horde/issues/52",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/horde.git#53",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/horde.git/issues/53",
+                },
+                {
+                  source: "github" as const,
+                  conversationKey: "NVIDIA/other#54",
+                  messageId: "issue",
+                  url: "https://github.com/NVIDIA/horde/issues/54",
+                },
+                {
+                  source: "gitlab" as const,
+                  conversationKey: "groups/acme#17",
+                  messageId: "issue",
+                  url: "https://gitlab.example.com/groups/acme/-/work_items/17",
+                },
+              ].map((bad, idx) => ({
+                title: `Bad proposal ${idx}`,
+                direction: "needs_me" as const,
+                excerpt: "Invalid URL or identity.",
+                ...bad,
+              })),
+            ],
+            sources: [
+              { source: "slack", status: "ok" },
+              { source: "jira", status: "ok" },
+              { source: "outlook", status: "ok" },
+              { source: "github", status: "ok" },
+              { source: "gitlab", status: "ok" },
+            ],
+          },
+          run.authorize,
+        );
+
+        assert.strictEqual(first.accepted, 4);
+        assert.strictEqual(first.duplicates, 3);
+        assert.strictEqual(first.rejected.length, 15);
+        assert.strictEqual(first.sources.length, 5);
+
+        const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const ghItem = snapshot?.items.find((item) => item.source?.kind === "github");
+        const glItems = (snapshot?.items ?? []).filter((item) => item.source?.kind === "gitlab");
+        const glItem = glItems.find((item) =>
+          item.source?.url.includes("gitlab-master.nvidia.com"),
+        );
+        assert.isDefined(ghItem);
+        assert.strictEqual(glItems.length, 2);
+        assert.isDefined(glItem);
+        assert.strictEqual(glItem?.source?.conversationKey, "DevInfra/Platform/Horde#17");
+
+        // Re-check dispatches open GitHub/GitLab items and closes with evidence.
+        const sql = yield* SqlClient.SqlClient;
+        const [taskRow] = yield* sql<{ readonly created_at: string }>`
+          SELECT created_at FROM scheduled_tasks WHERE task_id = ${scheduledTaskId}
+        `;
+        const prepared = yield* service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: taskRow!.created_at,
+          sources: ["github", "gitlab"],
+          runId: "run:recheck-gh-gl",
+          startedAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 })),
+        });
+        assert.isTrue(
+          prepared !== null && "contextBlock" in prepared && prepared.contextBlock !== undefined,
+        );
+        if (
+          prepared !== null &&
+          "contextBlock" in prepared &&
+          prepared.contextBlock !== undefined
+        ) {
+          assert.include(prepared.contextBlock, ghItem!.id);
+          assert.include(prepared.contextBlock, glItem!.id);
+        }
+
+        const recheck = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [],
+            sources: [
+              { source: "github", status: "ok" },
+              { source: "gitlab", status: "auth_failed", error: "glab: token expired" },
+            ],
+            checks: [
+              {
+                itemId: ghItem!.id,
+                result: "resolved",
+                evidence: "Issue #42 closed in commit abc123.",
+              },
+            ],
+          },
+          () => Effect.succeed("run:recheck-gh-gl"),
+        );
+        assert.strictEqual(recheck.closed, 1);
+
+        const retried = yield* service.retrySource({ scheduledTaskId, source: "gitlab" });
+        assert.strictEqual(retried.source, "gitlab");
+        assert.strictEqual(retried.consecutiveFailures, 0);
+        assert.strictEqual(retried.lastError, null);
+      }),
   );
 });
 

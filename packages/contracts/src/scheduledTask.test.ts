@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { ScheduledTaskUpsertSchedule, scheduledTaskPrompt } from "./scheduledTask.ts";
+import {
+  LEGACY_OPEN_ITEMS_SOURCES,
+  OPEN_ITEM_REPORT_MAX_CHECKS,
+  OpenItemReportInput,
+} from "./openItems.ts";
+import {
+  ScheduledTaskUpsertInput,
+  ScheduledTaskUpsertSchedule,
+  scheduledTaskOpenItemsSources,
+  scheduledTaskPrompt,
+} from "./scheduledTask.ts";
 import { ScheduledTaskId } from "./baseSchemas.ts";
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
 
@@ -51,11 +61,71 @@ describe("scheduledTaskPrompt", () => {
     expect(prompt).toContain("never invent records");
     expect(prompt).toContain("buffered live events");
     expect(prompt).toContain("Never send, reply, comment, edit");
-    for (const id of ["for slack", "for jira", "for outlook", "focusedCommentId"]) {
+    for (const id of [
+      "for slack",
+      "for jira",
+      "for outlook",
+      "focusedCommentId",
+      "for github",
+      "for gitlab",
+      "/-/issues/",
+    ]) {
       expect(prompt).toContain(id);
     }
     expect(scheduledTaskPrompt({ ...task, openItemsEnabled: false })).toBe(task.prompt);
     expect(scheduledTaskPrompt({ id: task.id, prompt: task.prompt })).toBe(task.prompt);
+  });
+});
+
+describe("scheduledTaskOpenItemsSources", () => {
+  it("keeps omitted sources on the legacy three so upgraded tasks do not claim GitHub or GitLab", () => {
+    expect(scheduledTaskOpenItemsSources({})).toEqual(LEGACY_OPEN_ITEMS_SOURCES);
+    expect(scheduledTaskOpenItemsSources({})).toEqual(["slack", "jira", "outlook"]);
+    expect(
+      scheduledTaskOpenItemsSources({
+        openItemsSources: ["slack", "jira", "outlook", "github", "gitlab"],
+      }),
+    ).toEqual(["slack", "jira", "outlook", "github", "gitlab"]);
+  });
+
+  it("allows up to five sources on upsert and rejects more", () => {
+    const decodeSources = Schema.decodeUnknownSync(
+      ScheduledTaskUpsertInput.fields.openItemsSources,
+    );
+    expect(decodeSources(["slack", "jira", "outlook", "github", "gitlab"])).toEqual([
+      "slack",
+      "jira",
+      "outlook",
+      "github",
+      "gitlab",
+    ]);
+    expect(() =>
+      decodeSources(["slack", "jira", "outlook", "github", "gitlab", "slack"]),
+    ).toThrow();
+  });
+
+  it("scales OpenItemReportInput check capacity with supported source count", () => {
+    const decodeReport = Schema.decodeUnknownSync(OpenItemReportInput);
+    const makeChecks = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        itemId: `item-${index}`,
+        result: "still_open" as const,
+      }));
+    expect(OPEN_ITEM_REPORT_MAX_CHECKS).toBe(100);
+    expect(
+      decodeReport({
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        proposals: [],
+        checks: makeChecks(OPEN_ITEM_REPORT_MAX_CHECKS),
+      }).checks,
+    ).toHaveLength(OPEN_ITEM_REPORT_MAX_CHECKS);
+    expect(() =>
+      decodeReport({
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        proposals: [],
+        checks: makeChecks(OPEN_ITEM_REPORT_MAX_CHECKS + 1),
+      }),
+    ).toThrow();
   });
 });
 

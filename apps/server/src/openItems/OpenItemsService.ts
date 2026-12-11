@@ -3,6 +3,7 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
+  OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE,
   OpenItem,
   OpenItemSource,
   OpenItemReportProposal,
@@ -57,7 +58,6 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 /** Closed items stay listed this long so recently done work stays visible and can be reopened. */
 export const OPEN_ITEMS_CLOSED_WINDOW_DAYS = 14;
 
-const OPEN_ITEM_RECHECK_LIMIT = 20;
 const OPEN_ITEM_SOURCE_OVERLAP_MINUTES = 10;
 const OPEN_ITEM_SOURCE_FIRST_RUN_HOURS = 24;
 const OPEN_ITEM_SOURCE_MAX_BACKOFF_MINUTES = 4 * 60;
@@ -271,23 +271,147 @@ const jiraIssueOrigin = (proposal: OpenItemReportProposal) => {
     : null;
 };
 
-const isSourceMessageUrl = (proposal: OpenItemReportProposal) => {
-  if (proposal.source === "slack")
-    return isSlackMessageUrl(proposal.url, proposal.conversationKey, proposal.messageId);
+const SAFE_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
+const POSITIVE_ISSUE_NUMBER = /^[1-9]\d*$/;
+const IPV4_LITERAL = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const UNSAFE_RAW_URL_CHARS = /[\p{Cc}\\]|%(?:2e|2f|5c)/iu;
+
+const isSafeIssueHost = (hostname: string) => {
+  const lower = hostname.toLowerCase();
+  return (
+    lower.length > 0 &&
+    lower !== "localhost" &&
+    !lower.endsWith(".localhost") &&
+    !lower.endsWith(".") &&
+    lower.includes(".") &&
+    !lower.includes(":") &&
+    !lower.startsWith("[") &&
+    !IPV4_LITERAL.test(lower)
+  );
+};
+
+const parseStrictIssueUrl = (value: string) => {
+  if (UNSAFE_RAW_URL_CHARS.test(value)) return null;
+  const rawMatch = /^https:\/\/([^/?#]+)(\/[^?#]*)(#[^?]*)?$/i.exec(value);
+  if (rawMatch === null) return null;
+  const rawPathname = rawMatch[2] ?? "";
+  if (rawPathname.length <= 1 || rawPathname.endsWith("/")) return null;
+  const rawSegments = rawPathname.slice(1).split("/");
+  if (rawSegments.some((segment) => segment.length === 0 || segment === "." || segment === "..")) {
+    return null;
+  }
   try {
-    if (proposal.source === "jira") return jiraIssueOrigin(proposal) !== null;
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username !== "" ||
+      url.password !== "" ||
+      url.search !== "" ||
+      !isSafeIssueHost(url.hostname)
+    ) {
+      return null;
+    }
+    return { url, segments: rawSegments };
+  } catch {
+    return null;
+  }
+};
+
+const isSafeRepoSegment = (segment: string, disallowGitSuffix: boolean) =>
+  SAFE_REPO_SEGMENT.test(segment) &&
+  segment !== "." &&
+  segment !== ".." &&
+  (!disallowGitSuffix || !segment.toLowerCase().endsWith(".git"));
+
+/** Validates a GitHub or GitLab issue proposal once and returns its canonical dedupe key. */
+const gitHostIssueDedupeKey = (proposal: OpenItemReportProposal): string | null => {
+  if (proposal.messageId !== "issue") return null;
+  if (proposal.source !== "github" && proposal.source !== "gitlab") return null;
+  const parsed = parseStrictIssueUrl(proposal.url);
+  if (parsed === null) return null;
+  const { url, segments } = parsed;
+  let repoSegments: ReadonlyArray<string>;
+  let numberText: string | undefined;
+  if (proposal.source === "github") {
+    if (url.hash !== "" && !/^#issuecomment-[1-9]\d*$/.test(url.hash)) return null;
+    if (segments.length !== 4 || segments[2] !== "issues") return null;
+    repoSegments = segments.slice(0, 2);
+    numberText = segments[3];
+  } else {
+    if (url.hash !== "" && !/^#note_[1-9]\d*$/.test(url.hash)) return null;
+    const dashIndex = segments.length - 3;
+    if (
+      segments.length < 5 ||
+      segments[dashIndex] !== "-" ||
+      (segments[dashIndex + 1] !== "issues" && segments[dashIndex + 1] !== "work_items")
+    ) {
+      return null;
+    }
+    repoSegments = segments.slice(0, dashIndex);
+    // ponytail: root-only /groups/ exclusion matches source-control-gitlab; relative-URL GitLab installs need per-host prefix config if ever supported.
+    if (
+      repoSegments.length < 2 ||
+      repoSegments[0]?.toLowerCase() === "groups" ||
+      repoSegments.includes("-")
+    ) {
+      return null;
+    }
+    numberText = segments[dashIndex + 2];
+  }
+  if (
+    numberText === undefined ||
+    !POSITIVE_ISSUE_NUMBER.test(numberText) ||
+    !Number.isSafeInteger(Number(numberText)) ||
+    !repoSegments.every((segment, index) =>
+      isSafeRepoSegment(segment, index === repoSegments.length - 1),
+    )
+  ) {
+    return null;
+  }
+  const expectedKey = `${repoSegments.join("/")}#${numberText}`;
+  if (proposal.conversationKey.toLowerCase() !== expectedKey.toLowerCase()) return null;
+  return `${proposal.source} ${url.origin.toLowerCase()} ${expectedKey.toLowerCase()}`;
+};
+
+const canonicalReportIdentity = (
+  proposal: OpenItemReportProposal,
+): { readonly conversationKey: string; readonly messageId: string } | null => {
+  if (proposal.source === "slack") {
+    return isSlackMessageUrl(proposal.url, proposal.conversationKey, proposal.messageId)
+      ? {
+          conversationKey: canonicalSlackConversationKey(proposal.conversationKey),
+          messageId: canonicalSlackMessageId(proposal.messageId),
+        }
+      : null;
+  }
+  if (proposal.source === "github" || proposal.source === "gitlab") {
+    const conversationKey = gitHostIssueDedupeKey(proposal);
+    return conversationKey === null ? null : { conversationKey, messageId: "issue" };
+  }
+  try {
+    if (proposal.source === "jira") {
+      const origin = jiraIssueOrigin(proposal);
+      return origin === null
+        ? null
+        : {
+            conversationKey: `${origin} ${proposal.conversationKey}`,
+            messageId: proposal.messageId,
+          };
+    }
     const url = new URL(proposal.url);
-    return (
+    const valid =
       url.protocol === "https:" &&
       url.username === "" &&
       url.password === "" &&
       (url.hostname === "outlook.office.com" || url.hostname === "outlook.office365.com") &&
       (url.pathname.startsWith("/mail/") ||
         ((url.pathname === "/owa" || url.pathname === "/owa/") &&
-          Boolean(url.searchParams.get("ItemID")?.trim())))
-    );
+          Boolean(url.searchParams.get("ItemID")?.trim())));
+    return valid
+      ? { conversationKey: proposal.conversationKey, messageId: proposal.messageId }
+      : null;
   } catch {
-    return false;
+    return null;
   }
 };
 const itemColumns = (sql: SqlClient.SqlClient) => sql`
@@ -904,7 +1028,11 @@ const make = Effect.gen(function* () {
               ? dispatched.map((row) => row.source)
               : []),
           ]);
-          const valid = input.proposals.filter((proposal) => {
+          const valid: Array<{
+            readonly proposal: OpenItemReportProposal;
+            readonly identity: { readonly conversationKey: string; readonly messageId: string };
+          }> = [];
+          for (const proposal of input.proposals) {
             const unapplied = finalizing
               ? !okSources.has(proposal.source)
               : !dispatched.some((row) => row.source === proposal.source);
@@ -915,16 +1043,19 @@ const make = Effect.gen(function* () {
                   ? `Source ${proposal.source} did not report ok, so its proposals were not applied.`
                   : `Source ${proposal.source} was not dispatched to this run.`,
               });
-              return false;
+              continue;
             }
-            if (isSourceMessageUrl(proposal)) return true;
+            const identity = canonicalReportIdentity(proposal);
+            if (identity !== null) {
+              valid.push({ proposal, identity });
+              continue;
+            }
             heldSources.add(proposal.source);
             rejected.push({
               messageId: proposal.messageId,
               message: `Expected a ${proposal.source} link matching the source's native IDs.`,
             });
-            return false;
-          });
+          }
           if (!finalizing) {
             for (const source of heldSources) {
               yield* sql`
@@ -935,21 +1066,13 @@ const make = Effect.gen(function* () {
           }
           const now = yield* DateTime.now;
           const reportedAt = DateTime.formatIso(now);
-          for (const proposal of valid) {
+          for (const { proposal, identity: canonical } of valid) {
             const uuid = yield* uuidV4;
             const itemId = OpenItemId.make(`open-item:${uuid}`);
             const inserted = yield* insertReport({
               scheduledTaskId: input.scheduledTaskId,
-              conversationKey:
-                proposal.source === "slack"
-                  ? canonicalSlackConversationKey(proposal.conversationKey)
-                  : proposal.source === "jira"
-                    ? `${jiraIssueOrigin(proposal)} ${proposal.conversationKey}`
-                    : proposal.conversationKey,
-              messageId:
-                proposal.source === "slack"
-                  ? canonicalSlackMessageId(proposal.messageId)
-                  : proposal.messageId,
+              conversationKey: canonical.conversationKey,
+              messageId: canonical.messageId,
               itemId,
               reportedAt,
             });
@@ -1309,7 +1432,7 @@ const make = Effect.gen(function* () {
                 AND json_extract(source_json, '$.kind') = ${source}
                 AND id NOT IN (SELECT item_id FROM open_item_transitions WHERE kind = 'reopened')
               ORDER BY last_checked_at IS NOT NULL, last_checked_at, id
-              LIMIT ${OPEN_ITEM_RECHECK_LIMIT}
+              LIMIT ${OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE}
             `;
             const sent = items.map((item) => ({
               id: item.id,

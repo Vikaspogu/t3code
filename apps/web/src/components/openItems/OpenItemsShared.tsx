@@ -76,6 +76,8 @@ export const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind, string> = {
   outlook: "#3b82f6",
   slack: "#a855f7",
   jira: "#14b8a6",
+  github: "#64748b",
+  gitlab: "#f97316",
 };
 
 type OpenItemsSectionTone = "urgent" | "neutral" | "muted";
