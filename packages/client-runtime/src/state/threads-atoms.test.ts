@@ -239,19 +239,29 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
       Layer.succeed(
         ThreadSnapshotLoader.ThreadSnapshotLoader,
         ThreadSnapshotLoader.ThreadSnapshotLoader.of({
-          load: () =>
+          load: (_prepared, threadId) =>
             Effect.sync(() => {
               httpLoads += 1;
+              if (options?.socketSnapshot === false) {
+                return { _tag: "unavailable" as const };
+              }
+              const resolved =
+                options?.snapshotsByThread !== undefined
+                  ? options.snapshotsByThread.get(threadId)
+                  : snapshot;
+              if (resolved === undefined) {
+                return { _tag: "unavailable" as const };
+              }
               return {
                 _tag: "present" as const,
-                snapshot,
-                ...(snapshot.historyCursor === undefined
+                snapshot: resolved,
+                ...(resolved.historyCursor === undefined
                   ? {}
                   : {
                       history: {
-                        historyCursor: snapshot.historyCursor,
-                        hasMoreHistory: snapshot.hasMoreHistory ?? false,
-                        latestLocalTurnOrdinal: snapshot.latestLocalTurnOrdinal ?? null,
+                        historyCursor: resolved.historyCursor,
+                        hasMoreHistory: resolved.hasMoreHistory ?? false,
+                        latestLocalTurnOrdinal: resolved.latestLocalTurnOrdinal ?? null,
                       },
                     }),
               };
@@ -344,7 +354,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
       expect(currentThread(h.registry, h.stateAtom)).toBe(before);
       const next = yield* Queue.take(h.subscriptions);
       expect(next.afterSequence).toBe(8);
-      expect(h.counts()).toEqual({ httpLoads: 0, diskLoads: 1, opened: 2, active: 1 });
+      expect(h.counts()).toEqual({ httpLoads: 1, diskLoads: 1, opened: 2, active: 1 });
       remount();
       yield* Deferred.await(next.closed);
     }),
@@ -376,7 +386,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
       const retrying = yield* h.loadEarlier().pipe(Effect.forkScoped);
       const retried = yield* Queue.take(h.olderLoads);
       expect(retried.cursor).toBe("older-1");
-      expect(h.counts().httpLoads).toBe(0);
+      expect(h.counts().httpLoads).toBe(1);
       remount();
       yield* Deferred.await(next.closed);
       yield* Deferred.await(retried.closed);
@@ -384,84 +394,86 @@ describe("createEnvironmentThreadStateAtoms", () => {
     }),
   );
 
-  it.effect("opens from the bounded socket snapshot without HTTP and merges older history", () =>
-    Effect.gen(function* () {
-      const h = yield* makeHarness({ socketSnapshot: false });
-      const unmount = h.registry.mount(h.stateAtom);
-      const subscription = yield* Queue.take(h.subscriptions);
-      expect(subscription.afterSequence).toBeUndefined();
+  it.effect(
+    "opens from the bounded socket snapshot when HTTP is unavailable and merges older history",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({ socketSnapshot: false });
+        const unmount = h.registry.mount(h.stateAtom);
+        const subscription = yield* Queue.take(h.subscriptions);
+        expect(subscription.afterSequence).toBeUndefined();
 
-      yield* Queue.offer(subscription.events, {
-        kind: "snapshot",
-        snapshotSequence: 12,
-        projection: THREAD,
-        historyCursor: "socket-older-1",
-        hasMoreHistory: true,
-        latestLocalTurnOrdinal: 4,
-      });
-      yield* Queue.offer(subscription.events, { kind: "synchronized" });
-      yield* observeState(
-        h.registry,
-        h.stateAtom,
-        (state) => state.status === "live" && state.history.historyCursor === "socket-older-1",
-      );
+        yield* Queue.offer(subscription.events, {
+          kind: "snapshot",
+          snapshotSequence: 12,
+          projection: THREAD,
+          historyCursor: "socket-older-1",
+          hasMoreHistory: true,
+          latestLocalTurnOrdinal: 4,
+        });
+        yield* Queue.offer(subscription.events, { kind: "synchronized" });
+        yield* observeState(
+          h.registry,
+          h.stateAtom,
+          (state) => state.status === "live" && state.history.historyCursor === "socket-older-1",
+        );
 
-      const loading = yield* h.loadEarlier().pipe(Effect.forkScoped);
-      const request = yield* Queue.take(h.olderLoads);
-      expect(request.cursor).toBe("socket-older-1");
-      const olderItem = {
-        id: TurnItemId.make("socket-fallback-older-item"),
-        type: "command_execution" as const,
-        threadId: THREAD_ID,
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 1,
-        status: "completed" as const,
-        title: "Earlier command",
-        input: "pwd",
-        output: "/workspace",
-        exitCode: 0,
-        startedAt: THREAD.thread.createdAt,
-        completedAt: THREAD.thread.createdAt,
-        updatedAt: THREAD.thread.createdAt,
-      };
-      yield* Deferred.succeed(request.response, {
-        snapshotSequence: 12,
-        items: [
-          {
-            position: 0,
-            visibility: "local",
-            sourceThreadId: THREAD_ID,
-            sourceItemId: olderItem.id,
-            item: olderItem,
-          },
-        ],
-        nextCursor: null,
-        hasMoreHistory: false,
-      });
-      expect(yield* Fiber.join(loading)).toEqual({ _tag: "loaded" });
+        const loading = yield* h.loadEarlier().pipe(Effect.forkScoped);
+        const request = yield* Queue.take(h.olderLoads);
+        expect(request.cursor).toBe("socket-older-1");
+        const olderItem = {
+          id: TurnItemId.make("socket-fallback-older-item"),
+          type: "command_execution" as const,
+          threadId: THREAD_ID,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed" as const,
+          title: "Earlier command",
+          input: "pwd",
+          output: "/workspace",
+          exitCode: 0,
+          startedAt: THREAD.thread.createdAt,
+          completedAt: THREAD.thread.createdAt,
+          updatedAt: THREAD.thread.createdAt,
+        };
+        yield* Deferred.succeed(request.response, {
+          snapshotSequence: 12,
+          items: [
+            {
+              position: 0,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: olderItem.id,
+              item: olderItem,
+            },
+          ],
+          nextCursor: null,
+          hasMoreHistory: false,
+        });
+        expect(yield* Fiber.join(loading)).toEqual({ _tag: "loaded" });
 
-      const state = h.registry.get(h.stateAtom);
-      expect(Option.getOrThrow(state.data).visibleTurnItems.map((row) => row.sourceItemId)).toEqual(
-        [olderItem.id],
-      );
-      expect(state.history).toMatchObject({
-        historyCursor: null,
-        hasMoreHistory: false,
-        loading: false,
-        error: null,
-        expanded: true,
-        latestLocalTurnOrdinal: 4,
-      });
-      expect(h.counts().httpLoads).toBe(0);
+        const state = h.registry.get(h.stateAtom);
+        expect(
+          Option.getOrThrow(state.data).visibleTurnItems.map((row) => row.sourceItemId),
+        ).toEqual([olderItem.id]);
+        expect(state.history).toMatchObject({
+          historyCursor: null,
+          hasMoreHistory: false,
+          loading: false,
+          error: null,
+          expanded: true,
+          latestLocalTurnOrdinal: 4,
+        });
+        expect(h.counts().httpLoads).toBe(1);
 
-      unmount();
-      yield* Deferred.await(subscription.closed);
-    }),
+        unmount();
+        yield* Deferred.await(subscription.closed);
+      }),
   );
 
   it.effect(
@@ -536,7 +548,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
         const unmount2Again = h.registry.mount(atom2);
         expect(Option.isNone(h.registry.get(atom2).data)).toBe(true);
         const sub2Again = yield* Queue.take(h.subscriptions);
-        expect(sub2Again.afterSequence).toBeUndefined();
+        expect(sub2Again.afterSequence).toBe(t2.snapshotSequence);
         unmount2Again();
         yield* Deferred.await(sub2Again.closed);
       }),
@@ -993,7 +1005,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
         const unmount1 = h.registry.mount(atom1);
         expect(Option.isNone(h.registry.get(atom1).data)).toBe(true);
         const sub1 = yield* Queue.take(h.subscriptions);
-        expect(sub1.afterSequence).toBeUndefined();
+        expect(sub1.afterSequence).toBe(SNAPSHOT.snapshotSequence);
         unmount1();
         yield* Deferred.await(sub1.closed);
 
@@ -1001,7 +1013,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
         const unmount2 = h.registry.mount(atom2);
         expect(Option.isNone(h.registry.get(atom2).data)).toBe(true);
         const sub2 = yield* Queue.take(h.subscriptions);
-        expect(sub2.afterSequence).toBeUndefined();
+        expect(sub2.afterSequence).toBe(SNAPSHOT.snapshotSequence);
         unmount2();
         yield* Deferred.await(sub2.closed);
 
@@ -1139,7 +1151,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
         const unmount1Again = h.registry.mount(atom1);
         expect(Option.isNone(h.registry.get(atom1).data)).toBe(true);
         const sub1Again = yield* Queue.take(h.subscriptions);
-        expect(sub1Again.afterSequence).toBeUndefined();
+        expect(sub1Again.afterSequence).toBe(t1.snapshotSequence);
         unmount1Again();
         yield* Deferred.await(sub1Again.closed);
       }),
@@ -1513,7 +1525,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
         );
         const sub = yield* Queue.take(h.subscriptions);
         expect(h.counts().diskLoads).toBe(loadsBeforeMount + 1);
-        expect(sub.afterSequence).toBeUndefined();
+        expect(sub.afterSequence).toBe(SNAPSHOT.snapshotSequence);
         unmount1();
         yield* Deferred.await(sub.closed);
         unmountPrewarm();
@@ -1529,6 +1541,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
       const h = yield* makeHarness({
         maxRetainedThreads: 1,
         diskSnapshots: new Map(),
+        socketSnapshot: false,
       });
       const shellsAtom = Atom.make<ReadonlyArray<ThreadResumePrewarmCandidate>>([]);
       const knownRefsAtom = Atom.make<ReadonlyArray<ScopedThreadRef>>([
@@ -1682,7 +1695,7 @@ describe("createEnvironmentThreadStateAtoms", () => {
       expect(Option.map(h.registry.get(atomP1).data, (d) => d.thread.title)).toEqual(Option.none());
       expect(h.counts().diskLoads).toBe(loadsBeforeP1 + 1);
       const subP1Again = yield* Queue.take(h.subscriptions);
-      expect(subP1Again.afterSequence).toBeUndefined();
+      expect(subP1Again.afterSequence).toBe(SNAPSHOT.snapshotSequence);
       remountP1();
       yield* Deferred.await(subP1Again.closed);
 
