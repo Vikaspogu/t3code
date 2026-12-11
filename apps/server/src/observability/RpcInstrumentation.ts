@@ -143,6 +143,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: "scheduledTasks",
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: "scheduledTasks",
   [WS_METHODS.openItemsSubscribe]: "openItems",
+  [WS_METHODS.openItemsGetWork]: "openItems",
+  [WS_METHODS.openItemsStartWork]: "openItems",
   [WS_METHODS.openItemsAdd]: "openItems",
   [WS_METHODS.openItemsUpdate]: "openItems",
   [WS_METHODS.openItemsDelete]: "openItems",

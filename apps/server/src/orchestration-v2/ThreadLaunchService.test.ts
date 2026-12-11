@@ -406,6 +406,317 @@ const forkSideChat = (
     .pipe(Effect.as(targetThreadId));
 };
 
+it.effect("does not start an Open item work thread after Done revokes its reservation", () =>
+  Effect.gen(function* () {
+    const reachedLaunch = yield* Deferred.make<void>();
+    const resumeLaunch = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      git: {
+        currentBranch: () =>
+          Deferred.succeed(reachedLaunch, undefined).pipe(
+            Effect.andThen(Deferred.await(resumeLaunch)),
+            Effect.as("main"),
+          ),
+      },
+    });
+    const layer = OpenItems.layer.pipe(
+      Layer.provide(SecureRandom.layerWebCrypto),
+      Layer.provideMerge(harness.layer),
+    );
+    yield* Effect.gen(function* () {
+      const items = yield* OpenItems.OpenItemsService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { item } = yield* items.add({ title: "Check the guide", direction: "needs_me" });
+      const start = yield* items
+        .startWork({
+          id: item.id,
+          draft: {
+            projectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            instruction: "Read the guide.",
+          },
+        })
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Deferred.await(reachedLaunch);
+      const reservation = yield* items.readWork(item.id);
+      assert.isNotNull(reservation);
+      yield* items.update({ id: item.id, status: "done" });
+      yield* items.update({ id: item.id, status: "open" });
+      yield* Deferred.succeed(resumeLaunch, undefined);
+      const revoked = yield* Fiber.join(start);
+      assert.isNull(yield* threads.getThreadShell(reservation!.threadId));
+      assert.isTrue(Result.isFailure(revoked));
+      assert.deepStrictEqual(yield* items.getWork(item.id), { status: "available" });
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("recovers an interrupted Open item start with the frozen request exactly once", () =>
+  Effect.gen(function* () {
+    const beforeClaim = yield* Deferred.make<void>();
+    const retriesReady = yield* Deferred.make<void>();
+    const branchReads = yield* Ref.make(0);
+    const harness = makeHarness({
+      git: {
+        currentBranch: () =>
+          Ref.getAndUpdate(branchReads, (count) => count + 1).pipe(
+            Effect.flatMap((count) => {
+              if (count === 0) {
+                return Deferred.succeed(beforeClaim, undefined).pipe(Effect.andThen(Effect.never));
+              }
+              return (
+                count === 1
+                  ? Deferred.await(retriesReady)
+                  : Deferred.succeed(retriesReady, undefined)
+              ).pipe(Effect.as("main"));
+            }),
+          ),
+      },
+    });
+    const layer = OpenItems.layer.pipe(
+      Layer.provide(SecureRandom.layerWebCrypto),
+      Layer.provideMerge(harness.layer),
+    );
+    yield* Effect.gen(function* () {
+      const items = yield* OpenItems.OpenItemsService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { item } = yield* items.add({ title: "Check the guide", direction: "needs_me" });
+      const start = yield* items
+        .startWork({
+          id: item.id,
+          draft: {
+            projectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            instruction: "Read the original guide.",
+          },
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(beforeClaim);
+      yield* Fiber.interrupt(start);
+      const reservation = (yield* items.readWork(item.id))!;
+      assert.isNull(yield* threads.getThreadShell(reservation.threadId));
+      const retry = { commandId: reservation.commandId, worktree: false };
+      assert.deepStrictEqual(yield* items.getWork(item.id), { status: "recovery_needed", retry });
+      assert.deepStrictEqual(
+        yield* items.startWork({ id: item.id, retry: { ...retry, worktree: true } }),
+        { status: "unavailable" },
+      );
+      const recover = items.startWork({ id: item.id, retry });
+      const linked = { status: "open_thread" as const, threadId: reservation.threadId };
+      assert.deepStrictEqual(yield* Effect.all([recover, recover], { concurrency: "unbounded" }), [
+        linked,
+        linked,
+      ]);
+      assert.deepStrictEqual(yield* recover, linked);
+      const projection = yield* threads.getThreadProjection(reservation.threadId);
+      assert.lengthOf(projection.runs, 1);
+      assert.deepStrictEqual(
+        projection.messages.map(({ id, text }) => ({ id, text })),
+        [{ id: reservation.messageId, text: reservation.message }],
+      );
+      yield* items.update({ id: item.id, status: "done" });
+      yield* items.update({ id: item.id, status: "open" });
+      assert.deepStrictEqual(yield* recover, { status: "unavailable" });
+      assert.deepStrictEqual(yield* items.getWork(item.id), { status: "available" });
+    }).pipe(Effect.provide(layer));
+  }),
+);
+it.effect(
+  "returns unavailable when Done beats retry and omits retry after a rejected receipt",
+  () =>
+    Effect.gen(function* () {
+      const beforeClaim = yield* Deferred.make<void>();
+      const retryInFlight = yield* Deferred.make<void>();
+      const resumeRetry = yield* Deferred.make<void>();
+      const rejectedBeforeClaim = yield* Deferred.make<void>();
+      const disabledBeforeClaim = yield* Deferred.make<void>();
+      const branchReads = yield* Ref.make(0);
+      const harness = makeHarness({
+        git: {
+          currentBranch: () =>
+            Ref.getAndUpdate(branchReads, (count) => count + 1).pipe(
+              Effect.flatMap((count) => {
+                if (count === 0) {
+                  return Deferred.succeed(beforeClaim, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                  );
+                }
+                if (count === 1) {
+                  return Deferred.succeed(retryInFlight, undefined).pipe(
+                    Effect.andThen(Deferred.await(resumeRetry)),
+                    Effect.as("main"),
+                  );
+                }
+                if (count === 2) {
+                  return Deferred.succeed(rejectedBeforeClaim, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                  );
+                }
+                if (count === 3) {
+                  return Deferred.succeed(disabledBeforeClaim, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                  );
+                }
+                return Effect.succeed("main");
+              }),
+            ),
+        },
+      });
+      const layer = OpenItems.layer.pipe(
+        Layer.provide(SecureRandom.layerWebCrypto),
+        Layer.provideMerge(CommandReceiptStore.layer),
+        Layer.provideMerge(harness.layer),
+      );
+      yield* Effect.gen(function* () {
+        const items = yield* OpenItems.OpenItemsService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const draft = {
+          projectId,
+          workspaceStrategy: { type: "root" as const },
+          modelSelection,
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+          instruction: "Read the guide.",
+        };
+
+        const { item: doneItem } = yield* items.add({
+          title: "Done beats retry",
+          direction: "needs_me",
+        });
+        const firstStart = yield* items
+          .startWork({ id: doneItem.id, draft })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(beforeClaim);
+        yield* Fiber.interrupt(firstStart);
+        const doneReservation = (yield* items.readWork(doneItem.id))!;
+        const doneRetry = { commandId: doneReservation.commandId, worktree: false };
+        const retryFiber = yield* items
+          .startWork({ id: doneItem.id, retry: doneRetry })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(retryInFlight);
+        yield* items.update({ id: doneItem.id, status: "done" });
+        yield* Deferred.succeed(resumeRetry, undefined);
+        assert.deepStrictEqual(yield* Fiber.join(retryFiber), { status: "unavailable" });
+        assert.isNull(yield* threads.getThreadShell(doneReservation.threadId));
+        assert.deepStrictEqual(yield* items.startWork({ id: doneItem.id, retry: doneRetry }), {
+          status: "unavailable",
+        });
+
+        const { item: rejectedItem } = yield* items.add({
+          title: "Rejected receipt",
+          direction: "needs_me",
+        });
+        const rejectedStart = yield* items
+          .startWork({ id: rejectedItem.id, draft })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(rejectedBeforeClaim);
+        yield* Fiber.interrupt(rejectedStart);
+        const rejectedReservation = (yield* items.readWork(rejectedItem.id))!;
+        yield* receipts.upsert({
+          commandId: rejectedReservation.commandId,
+          threadId: rejectedReservation.threadId,
+          commandType: "thread.create",
+          acceptedAt: yield* DateTime.now,
+          resultSequence: 0,
+          status: "rejected",
+          error: "Policy rejected",
+        });
+        assert.deepStrictEqual(yield* items.getWork(rejectedItem.id), {
+          status: "recovery_needed",
+        });
+        assert.deepStrictEqual(
+          yield* items.startWork({
+            id: rejectedItem.id,
+            retry: { commandId: rejectedReservation.commandId, worktree: false },
+          }),
+          { status: "recovery_needed" },
+        );
+        assert.isNull(yield* threads.getThreadShell(rejectedReservation.threadId));
+
+        const { item: disabledItem } = yield* items.add({
+          title: "Disabled provider retry",
+          direction: "needs_me",
+        });
+        const disabledStart = yield* items
+          .startWork({ id: disabledItem.id, draft })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(disabledBeforeClaim);
+        yield* Fiber.interrupt(disabledStart);
+        const disabledReservation = (yield* items.readWork(disabledItem.id))!;
+        yield* settings.updateSettings({
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [modelSelection.instanceId]: { enabled: false } } },
+          },
+        });
+        const failedRetry = yield* items
+          .startWork({
+            id: disabledItem.id,
+            retry: { commandId: disabledReservation.commandId, worktree: false },
+          })
+          .pipe(Effect.result);
+        assert.isTrue(Result.isFailure(failedRetry));
+        assert.deepStrictEqual(yield* items.getWork(disabledItem.id), { status: "available" });
+      }).pipe(Effect.provide(layer));
+    }),
+);
+it.effect("publishes linked Open item work to an already-subscribed viewer", () => {
+  const harness = makeHarness();
+  const layer = OpenItems.layer.pipe(
+    Layer.provide(SecureRandom.layerWebCrypto),
+    Layer.provideMerge(harness.layer),
+  );
+  return Effect.gen(function* () {
+    const items = yield* OpenItems.OpenItemsService;
+    const { item } = yield* items.add({ title: "Check the guide", direction: "needs_me" });
+    const viewing = yield* Deferred.make<void>();
+    const linked = yield* items.subscribe().pipe(
+      Stream.mapEffect(({ items: snapshot }) =>
+        Effect.gen(function* () {
+          const current = snapshot.find(({ id }) => id === item.id)!;
+          if (!current.workRevision) {
+            assert.deepStrictEqual(yield* items.getWork(item.id), { status: "available" });
+            yield* Deferred.succeed(viewing, undefined);
+            return null;
+          }
+          assert.strictEqual(current.updatedAt, item.updatedAt);
+          const work = yield* items.getWork(item.id);
+          return work.status === "open_thread" ? work.threadId : null;
+        }),
+      ),
+      Stream.filter((threadId) => threadId !== null),
+      Stream.runHead,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(viewing);
+    const work = yield* items.startWork({
+      id: item.id,
+      draft: {
+        projectId,
+        workspaceStrategy: { type: "root" },
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        instruction: "Read the guide.",
+      },
+    });
+    assert.strictEqual(work.status, "open_thread");
+    assert.deepStrictEqual(
+      Option.map(yield* Fiber.join(linked), (threadId) => ({
+        status: "open_thread" as const,
+        threadId,
+      })),
+      Option.some(work),
+    );
+  }).pipe(Effect.provide(layer));
+});
 it.effect.each(
   (["new", "existing"] as const).flatMap((target) =>
     (["user", "agent"] as const).map((createdBy) => ({ target, createdBy })),

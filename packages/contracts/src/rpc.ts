@@ -512,6 +512,9 @@ import {
   OpenItemListResult,
   OpenItemMutationResult,
   OpenItemUpdateInput,
+  OpenItemStartWorkInput,
+  OpenItemWorkInput,
+  OpenItemWorkState,
 } from "./openItems.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
@@ -739,6 +742,8 @@ export const WS_METHODS = {
   openItemsAdd: "openItems.add",
   openItemsUpdate: "openItems.update",
   openItemsDelete: "openItems.delete",
+  openItemsGetWork: "openItems.getWork",
+  openItemsStartWork: "openItems.startWork",
   openItemsRetrySource: "openItems.retrySource",
   openItemsSlackConfigure: "openItems.slackConfigure",
   openItemsSlackDisconnect: "openItems.slackDisconnect",
@@ -2756,6 +2761,17 @@ const WsOpenItemsDeleteRpc = Rpc.make(WS_METHODS.openItemsDelete, {
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 
+const WsOpenItemsGetWorkRpc = Rpc.make(WS_METHODS.openItemsGetWork, {
+  payload: OpenItemWorkInput,
+  success: OpenItemWorkState,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
+const WsOpenItemsStartWorkRpc = Rpc.make(WS_METHODS.openItemsStartWork, {
+  payload: OpenItemStartWorkInput,
+  success: OpenItemWorkState,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
 const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {
   payload: OpenItemRetrySourceInput,
   success: OpenItemSourceHealth,
@@ -2909,6 +2925,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenItemsAddRpc,
   WsOpenItemsUpdateRpc,
   WsOpenItemsDeleteRpc,
+  WsOpenItemsGetWorkRpc,
+  WsOpenItemsStartWorkRpc,
   WsOpenItemsRetrySourceRpc,
   WsOpenItemsSlackConfigureRpc,
   WsOpenItemsSlackDisconnectRpc,

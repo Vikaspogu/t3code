@@ -29,6 +29,7 @@ import {
   type OpenItemTitleEdit,
   OpenItemTitleEditor,
 } from "./OpenItemsShared";
+import { OpenItemWorkAction } from "./OpenItemWorkAction";
 
 export function OpenItemDetailPane({
   item,
@@ -231,8 +232,11 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {canWrite || externalUrl !== null ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-3">
+      {canWrite || externalUrl !== null || (environmentId !== null && !isDone) ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/50 pt-3 empty:hidden">
+          {environmentId !== null && !isDone ? (
+            <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
+          ) : null}
           {canWrite ? (
             isDone ? (
               <Button
@@ -302,7 +306,7 @@ export function OpenItemDetailPane({
                 </Button>
                 <Button
                   size="compact"
-                  variant="ghost-muted"
+                  variant="destructive-outline"
                   onClick={() => runRemovalMutation(() => actions.remove(item.id), true)}
                 >
                   {gt`Dismiss`}

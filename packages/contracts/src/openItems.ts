@@ -1,13 +1,17 @@
 import * as Schema from "effect/Schema";
 
 import {
+  CommandId,
   ForwardCompatibleArray,
   IsoDateTime,
   OpenItemId,
+  ProjectId,
   ScheduledTaskId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
@@ -76,6 +80,7 @@ export const OpenItem = Schema.Struct({
   dueAt: Schema.NullOr(IsoDateTime),
   snoozedUntil: Schema.NullOr(IsoDateTime),
   threadId: Schema.NullOr(ThreadId),
+  workRevision: Schema.optionalKey(Schema.NullOr(Schema.String)),
   source: Schema.optionalKey(Schema.NullOr(OpenItemSource)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -175,6 +180,37 @@ export type OpenItemMutationResult = typeof OpenItemMutationResult.Type;
 
 export const OpenItemDeleteResult = Schema.Struct({ id: OpenItemId });
 export type OpenItemDeleteResult = typeof OpenItemDeleteResult.Type;
+
+export const OpenItemWorkDraft = Schema.Struct({
+  projectId: Schema.NullOr(ProjectId),
+  workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  modelSelection: ModelSelection,
+  runtimeMode: Schema.Literal("approval-required"),
+  interactionMode: Schema.Literal("default"),
+  instruction: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
+});
+export type OpenItemWorkDraft = typeof OpenItemWorkDraft.Type;
+
+export const OpenItemWorkInput = Schema.Struct({ id: OpenItemId });
+export type OpenItemWorkInput = typeof OpenItemWorkInput.Type;
+
+const OpenItemWorkRetry = Schema.Struct({ commandId: CommandId, worktree: Schema.Boolean });
+
+export const OpenItemStartWorkInput = Schema.Union([
+  Schema.Struct({ ...OpenItemWorkInput.fields, draft: OpenItemWorkDraft }),
+  Schema.Struct({ ...OpenItemWorkInput.fields, retry: OpenItemWorkRetry }),
+]);
+export type OpenItemStartWorkInput = typeof OpenItemStartWorkInput.Type;
+
+export const OpenItemWorkState = Schema.Union([
+  Schema.Struct({ status: Schema.Literals(["available", "unavailable"]) }),
+  Schema.Struct({
+    status: Schema.Literal("recovery_needed"),
+    retry: Schema.optionalKey(OpenItemWorkRetry),
+  }),
+  Schema.Struct({ status: Schema.Literal("open_thread"), threadId: ThreadId }),
+]);
+export type OpenItemWorkState = typeof OpenItemWorkState.Type;
 
 export const OpenItemReportProposal = Schema.Struct({
   title: OpenItemTitle,

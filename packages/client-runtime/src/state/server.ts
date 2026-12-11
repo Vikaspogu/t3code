@@ -2559,6 +2559,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:open-item:add",
       tag: WS_METHODS.openItemsAdd,
     }),
+    openItemWork: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:open-item:work",
+      // A reopened item has the same id, but its work reservation is no longer active.
+      execute: ({
+        id,
+      }: EnvironmentRpcInput<typeof WS_METHODS.openItemsGetWork> & { revision: string }) =>
+        request(WS_METHODS.openItemsGetWork, { id }),
+    }),
+    startOpenItemWork: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-item:start-work",
+      tag: WS_METHODS.openItemsStartWork,
+    }),
     updateOpenItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:open-item:update",
       tag: WS_METHODS.openItemsUpdate,
