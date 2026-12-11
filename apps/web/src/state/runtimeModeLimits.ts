@@ -36,7 +36,14 @@ export function useProviderRuntimeModeLimits(
   target: RuntimeModeLimitsTarget | null,
   mountScope?: "picker",
 ): ReadonlyArray<ProviderRuntimeModeLimit> {
-  const { data } = useEnvironmentQuery(
+  return useProviderRuntimeModeLimitsQuery(target, mountScope).limits;
+}
+
+export function useProviderRuntimeModeLimitsQuery(
+  target: RuntimeModeLimitsTarget | null,
+  mountScope?: "picker",
+) {
+  const { data, isPending } = useEnvironmentQuery(
     target === null
       ? null
       : serverEnvironment.providerRuntimeModeLimits(
@@ -47,5 +54,5 @@ export function useProviderRuntimeModeLimits(
           mountScope,
         ),
   );
-  return data?.limits ?? NO_LIMITS;
+  return { limits: data?.limits ?? NO_LIMITS, isPending };
 }

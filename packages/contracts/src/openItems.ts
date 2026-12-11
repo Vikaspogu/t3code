@@ -12,6 +12,7 @@ import {
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
@@ -185,7 +186,7 @@ export const OpenItemWorkDraft = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
-  runtimeMode: Schema.Literal("approval-required"),
+  runtimeMode: RuntimeMode,
   interactionMode: Schema.Literal("default"),
   instruction: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
 });
@@ -203,7 +204,11 @@ export const OpenItemStartWorkInput = Schema.Union([
 export type OpenItemStartWorkInput = typeof OpenItemStartWorkInput.Type;
 
 export const OpenItemWorkState = Schema.Union([
-  Schema.Struct({ status: Schema.Literals(["available", "unavailable"]) }),
+  Schema.Struct({
+    status: Schema.Literal("available"),
+    selectableRuntimeModes: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.Struct({ status: Schema.Literal("unavailable") }),
   Schema.Struct({
     status: Schema.Literal("recovery_needed"),
     retry: Schema.optionalKey(OpenItemWorkRetry),

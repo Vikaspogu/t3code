@@ -6,6 +6,7 @@ import {
   type OpenItemsSlackSocketStatus,
   type ScheduledTask,
   ScheduledTaskId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { RegistryProvider } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -74,10 +75,17 @@ vi.mock(import("../../state/environments"), async (original) => ({
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
+  const linkedWork = Atom.make(
+    AsyncResult.success({
+      status: "open_thread",
+      threadId: ThreadId.make("work:popover"),
+    }),
+  );
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      openItemWork: () => linkedWork,
       runScheduledTaskNow: {
         __cmd: state.runCmd,
         permissionAtom: () => Atom.make(() => state.canRun),
@@ -392,6 +400,38 @@ describe("OpenItemsPopover Sources", () => {
     expect(state.removeItem).toHaveBeenCalledWith(OpenItemId.make("outlook-1"));
   });
 
+  it("opens a confirmed Ask agent thread from its popover card", async () => {
+    setup();
+    const stamp = state.now.toISOString();
+    state.items = [
+      {
+        id: OpenItemId.make("with-work"),
+        title: "Check the deployment",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        workRevision: "work:popover:accepted",
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+    ];
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
+    await userEvent.click(screen.getByRole("button", { name: "Open work thread" }));
+    expect(state.navigate).toHaveBeenLastCalledWith({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "primary", threadId: "work:popover" },
+    });
+  });
   it("shows compact Slack live events status in the popover when configured", async () => {
     setup();
     state.slackSocketByEnvironment = new Map([

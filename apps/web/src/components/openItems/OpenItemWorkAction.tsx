@@ -1,7 +1,15 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { useNavigate } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 import {
   AuthSourceControlWriteScope,
+  DEFAULT_RUNTIME_MODE,
   GitRefName,
   type EnvironmentId,
   type OpenItem,
@@ -9,21 +17,30 @@ import {
   type OpenItemStartWorkInput,
   type OpenItemWorkState,
   type ProjectId,
+  type RuntimeMode,
+  type ThreadId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
-import { MessageSquarePlusIcon } from "lucide-react";
+import { useGT, useMessages } from "gt-react";
+import { ExternalLinkIcon, MessageSquareIcon, MessageSquarePlusIcon } from "lucide-react";
 import { useContext, useId, useState } from "react";
 
 import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
-import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useProjects } from "../../state/entities";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
+import {
+  runtimeModeLimitsTarget,
+  useProviderRuntimeModeLimitsQuery,
+} from "../../state/runtimeModeLimits";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { resolveCompatibleRuntimeMode, resolveRuntimeModeOptions } from "../chat/runtimeModeConfig";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import {
   Dialog,
   DialogClose,
@@ -37,12 +54,75 @@ import {
 } from "../ui/dialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
-import { OpenItemThreadLink } from "./OpenItemsShared";
 
 const openItemStartsAtom = Atom.make<ReadonlyMap<string, "starting" | number>>(new Map()).pipe(
   Atom.keepAlive,
 );
+
+function OpenWorkThreadButton({
+  environmentId,
+  threadId,
+  size,
+  onNavigate,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly size: "xs" | "compact" | "sm";
+  readonly onNavigate?: () => void;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  return (
+    <Button
+      size={size}
+      variant="outline"
+      onClick={() => {
+        onNavigate?.();
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+        });
+      }}
+    >
+      <MessageSquareIcon aria-hidden />
+      {gt`Open work thread`}
+    </Button>
+  );
+}
+
+function useOpenItemWork(item: OpenItem, environmentId: EnvironmentId) {
+  return useEnvironmentQuery(
+    serverEnvironment.openItemWork({
+      environmentId,
+      input: {
+        id: item.id,
+        revision: item.workRevision ? `${item.updatedAt}/${item.workRevision}` : item.updatedAt,
+      },
+    }),
+  );
+}
+
+export function OpenItemPopoverWorkButton({
+  item,
+  environmentId,
+  onNavigate,
+}: {
+  readonly item: OpenItem;
+  readonly environmentId: EnvironmentId;
+  readonly onNavigate: () => void;
+}) {
+  const work = useOpenItemWork(item, environmentId);
+  return work.isSuccess && !work.isPending && work.data?.status === "open_thread" ? (
+    <OpenWorkThreadButton
+      environmentId={environmentId}
+      threadId={work.data.threadId}
+      size="xs"
+      onNavigate={onNavigate}
+    />
+  ) : null;
+}
 
 export function OpenItemWorkAction({
   item,
@@ -52,23 +132,16 @@ export function OpenItemWorkAction({
   environmentId: EnvironmentId;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
-  const work = useEnvironmentQuery(
-    serverEnvironment.openItemWork({
-      environmentId,
-      input: {
-        id: item.id,
-        revision: item.workRevision ? `${item.updatedAt}/${item.workRevision}` : item.updatedAt,
-      },
-    }),
-  );
+  const work = useOpenItemWork(item, environmentId);
   const [open, setOpen] = useState(false);
   const registry = useContext(RegistryContext);
   const starts = useAtomValue(openItemStartsAtom);
   const key = JSON.stringify([environmentId, item.id]);
   const attempt = starts.get(key);
   const saving = attempt === "starting";
-  const start = useAtomCommand(serverEnvironment.startOpenItemWork, { reportFailure: false });
+  const start = useAtomCommand(serverEnvironment.startOpenItemWork);
   const status = work.isSuccess && !work.isPending ? work.data : null;
   const needsCheck =
     typeof attempt === "number" &&
@@ -89,6 +162,15 @@ export function OpenItemWorkAction({
       new Map(registry.get(openItemStartsAtom)).set(key, Date.now()),
     );
     if (result?._tag === "Success" && result.value.status === "open_thread") setOpen(false);
+    if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Start not confirmed`,
+          description: errorDisplayMessage(squashAtomCommandFailure(result), messages),
+        }),
+      );
+    }
     work.refresh();
   };
 
@@ -109,11 +191,10 @@ export function OpenItemWorkAction({
 
   if (!open && status?.status === "open_thread") {
     return (
-      <OpenItemThreadLink
+      <OpenWorkThreadButton
         threadId={status.threadId}
         environmentId={environmentId}
-        label={gt`Open work thread`}
-        className="text-sm font-medium"
+        size="compact"
       />
     );
   }
@@ -177,6 +258,8 @@ function OpenItemWorkForm({
   retryStart: React.ReactNode;
 }) {
   const gt = useGT();
+  const messages = useMessages();
+  const managedPolicy = useManagedPolicy(environmentId);
   const canCreateWorktree = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const sourceUrl = item.source?.url;
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
@@ -191,22 +274,57 @@ function OpenItemWorkForm({
   const [workspace, setWorkspace] = useState<"root" | "worktree">("root");
   const [baseRef, setBaseRef] = useState("");
   const [startFromOrigin, setStartFromOrigin] = useState(true);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode | null>(null);
   const [instruction, setInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((entry) => entry.id === projectId) ?? null;
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
   const modelSelection = scheduledTaskDefaultModel(settings, project, entries);
+  const selectedProvider = modelSelection
+    ? providers.find((entry) => entry.instanceId === modelSelection.instanceId)
+    : undefined;
   const freshStatus = work.isSuccess && !work.isPending ? work.data : null;
+  const selectableRuntimeModes =
+    freshStatus?.status === "available" && freshStatus.selectableRuntimeModes === true;
+  const requestedMode = selectableRuntimeModes
+    ? (runtimeMode ?? DEFAULT_RUNTIME_MODE)
+    : "approval-required";
+  const limitsTarget = runtimeModeLimitsTarget(
+    environmentId,
+    modelSelection?.instanceId,
+    project?.workspaceRoot ?? null,
+  );
+  const { limits, isPending: checkingPermissions } =
+    useProviderRuntimeModeLimitsQuery(limitsTarget);
+  const { modes: compatibleRuntimeModes } = resolveCompatibleRuntimeMode(
+    requestedMode,
+    selectedProvider?.supportedRuntimeModes,
+  );
+  const runtimeModeItems = resolveRuntimeModeOptions(
+    selectableRuntimeModes ? compatibleRuntimeModes : ["approval-required"],
+    managedPolicy,
+    messages,
+    limits,
+  );
+  const selectedRuntimeModeOption =
+    runtimeModeItems.find(
+      (option) => option.mode === requestedMode && option.disabledReason === undefined,
+    ) ??
+    (runtimeMode === null
+      ? runtimeModeItems.findLast((option) => option.disabledReason === undefined)
+      : undefined);
+  const effectiveRuntimeMode = selectedRuntimeModeOption?.mode ?? null;
   const recoveredThread = freshStatus?.status === "open_thread" ? freshStatus.threadId : null;
   const canSubmit =
     !needsCheck &&
     freshStatus?.status === "available" &&
     !saving &&
+    !checkingPermissions &&
     instruction.trim().length > 0 &&
     modelSelection !== null &&
+    effectiveRuntimeMode !== null &&
     (projectId === null || project !== null) &&
     (workspace === "root" || (canCreateWorktree && baseRef !== ""));
-
   return (
     <>
       <DialogHeader>
@@ -218,7 +336,7 @@ function OpenItemWorkForm({
           id={fieldId}
           onSubmit={(event) => {
             event.preventDefault();
-            if (!canSubmit || modelSelection === null) return;
+            if (!canSubmit || modelSelection === null || effectiveRuntimeMode === null) return;
             void submit({
               projectId,
               workspaceStrategy:
@@ -226,7 +344,7 @@ function OpenItemWorkForm({
                   ? { type: "root" }
                   : { type: "worktree", baseRef: GitRefName.make(baseRef), startFromOrigin },
               modelSelection,
-              runtimeMode: "approval-required",
+              runtimeMode: effectiveRuntimeMode,
               interactionMode: "default",
               instruction: instruction.trim(),
             });
@@ -244,13 +362,20 @@ function OpenItemWorkForm({
                 </div>
               ) : null}
               {sourceUrl ? (
-                <InlineButton
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="mt-1"
                   onClick={() =>
                     void openInSystemBrowser(sourceUrl).catch(() => {
                       setError(gt`Could not open link`);
                     })
                   }
-                >{gt`Open source conversation`}</InlineButton>
+                >
+                  {gt`Open source conversation`}
+                  <ExternalLinkIcon aria-hidden />
+                </Button>
               ) : null}
             </div>
             <div className="space-y-1.5">
@@ -335,6 +460,64 @@ function OpenItemWorkForm({
                 />
               </div>
             ) : null}
+            <div className="min-w-0 space-y-1.5">
+              <label className="text-sm font-medium" htmlFor={`${fieldId}-permissions`}>
+                {gt`Permissions`}
+              </label>
+              <Select
+                value={effectiveRuntimeMode ?? ""}
+                disabled={!selectableRuntimeModes}
+                onValueChange={(value) => {
+                  const picked = runtimeModeItems.find(
+                    (option) => option.mode === value && option.disabledReason === undefined,
+                  );
+                  if (picked) setRuntimeMode(picked.mode);
+                }}
+              >
+                <SelectTrigger id={`${fieldId}-permissions`} size="sm" className="w-full">
+                  {selectedRuntimeModeOption ? (
+                    <selectedRuntimeModeOption.icon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  ) : null}
+                  <SelectValue>
+                    {selectedRuntimeModeOption?.label ?? gt`Choose permissions`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {runtimeModeItems.map((option) => {
+                    const OptionIcon = option.icon;
+                    return (
+                      <SelectItem
+                        key={option.mode}
+                        value={option.mode}
+                        disabled={option.disabledReason !== undefined}
+                        className="min-w-64"
+                      >
+                        <div className="grid gap-0.5">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <OptionIcon
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            {option.label}
+                          </span>
+                          <span className="text-muted-foreground text-xs leading-snug">
+                            {option.disabledReason ?? option.description}
+                          </span>
+                        </div>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            </div>
+            {checkingPermissions ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {gt`Checking permissions…`}
+              </p>
+            ) : null}
             {modelSelection === null ? (
               <p role="status" className="text-sm text-muted-foreground">
                 {gt`No agent model is available on this environment.`}
@@ -355,11 +538,10 @@ function OpenItemWorkForm({
       </DialogPanel>
       <DialogFooter>
         {recoveredThread !== null ? (
-          <OpenItemThreadLink
+          <OpenWorkThreadButton
             threadId={recoveredThread}
             environmentId={environmentId}
-            label={gt`Open work thread`}
-            className="text-sm font-medium"
+            size="sm"
           />
         ) : needsCheck ? (
           <Button size="sm" variant="outline" disabled={work.isPending} onClick={work.refresh}>
