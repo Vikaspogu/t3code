@@ -85,6 +85,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
+  OpenItemError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationProjectShell,
@@ -3176,6 +3177,40 @@ export const layerWsRpc = (
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.openItemsSubscribe]: (_input) => openItems.subscribe(),
+        [WS_METHODS.openItemsGetWork]: ({ id }) =>
+          openItems
+            .getWork(id)
+            .pipe(
+              Effect.provideService(
+                ThreadManagementService.ThreadManagementService,
+                threadManagement,
+              ),
+            ),
+        [WS_METHODS.openItemsStartWork]: (input) =>
+          startup
+            .enqueueCommand(
+              openItems
+                .startWork(input)
+                .pipe(
+                  Effect.provide(intakeContext),
+                  Effect.provideService(
+                    ManagedProjectFolders.ManagedProjectFolders,
+                    managedFolders,
+                  ),
+                  Effect.provideService(ProjectService.ProjectService, projectService),
+                ),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "OpenItemError"
+                  ? cause
+                  : new OpenItemError({
+                      message: "Could not start the work thread.",
+                      itemId: input.id,
+                      cause,
+                    }),
+              ),
+            ),
         [WS_METHODS.openItemsAdd]: (input) => openItems.add(input),
         [WS_METHODS.openItemsUpdate]: (input) =>
           Effect.annotateCurrentSpan({ "open_item.id": input.id }).pipe(

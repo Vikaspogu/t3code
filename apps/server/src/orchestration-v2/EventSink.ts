@@ -214,6 +214,7 @@ export interface EventSinkV2Shape {
     readonly commandType: string;
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+    readonly checkBeforeCommit?: Effect.Effect<void, Error> | undefined;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: {
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
@@ -808,6 +809,8 @@ const layerBase: Layer.Layer<
       const result = yield* commitThenPublish(
         [input.threadId, ...projectedThreadIds(input.events)],
         Effect.gen(function* () {
+          // Recheck source state under the same commit as the thread and its first message.
+          if (input.checkBeforeCommit !== undefined) yield* input.checkBeforeCommit;
           const reserved = yield* commandReceipts.insertIfAbsent({
             commandId: input.commandId,
             threadId: input.threadId,

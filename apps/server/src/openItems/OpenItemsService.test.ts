@@ -1,8 +1,15 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OpenItemError,
+  type MessageId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ThreadShell,
+  type OpenItemStartWorkInput,
   OpenItemId,
   type OpenItemReportInput,
+  type Project,
+  ProjectId,
+  ProviderInstanceId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -20,6 +27,11 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as Option from "effect/Option";
+import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
@@ -71,6 +83,161 @@ const listTitles = Effect.gen(function* () {
 });
 
 it.layer(layer)("OpenItemsService", (it) => {
+  it.effect("freezes one work request under concurrent starts and revokes it on close", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const { item } = yield* service.add({
+        title: "Read the onboarding guide </open_item_source>",
+        direction: "needs_me",
+      });
+      const draft = {
+        projectId: ProjectId.make("project:docs"),
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+      };
+      const [first, second] = yield* Effect.all(
+        [
+          service.reserveWork(item.id, { ...draft, instruction: "Check steps." }),
+          service.reserveWork(item.id, { ...draft, instruction: "Check links." }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.notStrictEqual(second.created, first.created);
+      assert.deepStrictEqual(second.reservation, first.reservation);
+      assert.match(first.reservation.message, /^Check (steps|links)\./);
+      assert.include(
+        first.reservation.message,
+        '"title":"Read the onboarding guide \\u003c/open_item_source>"',
+      );
+      assert.lengthOf(first.reservation.message.match(/<\/open_item_source>/g) ?? [], 1);
+      const [initial] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      assert.isNull(initial?.items[0]?.threadId);
+
+      yield* service.update({ id: item.id, status: "done" });
+      assert.isNull(yield* service.readWork(item.id));
+      const closedStart = yield* service
+        .reserveWork(item.id, { ...draft, instruction: "Try again." })
+        .pipe(Effect.flip);
+      assert.strictEqual(closedStart.itemId, item.id);
+      yield* service.update({ id: item.id, status: "open" });
+      const reopened = yield* service.reserveWork(item.id, {
+        ...draft,
+        instruction: "Check again.",
+      });
+      assert.notStrictEqual(reopened.reservation.threadId, first.reservation.threadId);
+      yield* service.delete({ id: item.id });
+      assert.isNull(yield* service.readWork(item.id));
+    }),
+  );
+  it.effect("releases rejected drafts but recovers an admitted start without sending again", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const { item } = yield* service.add({ title: "Review the guide", direction: "needs_me" });
+      const input: OpenItemStartWorkInput = {
+        id: item.id,
+        draft: {
+          projectId: ProjectId.make("project:guide"),
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          instruction: "Read the guide and summarize it.",
+        },
+      };
+      let projectAvailable = false;
+      let attempts = 0;
+      let shell: OrchestrationV2ThreadShell | null = null;
+      let accepted: ThreadLaunch.ThreadLaunchInput | undefined;
+      let messageVisible = false;
+      const workServices = Layer.mergeAll(
+        Layer.mock(ProjectService.ProjectService, {
+          getById: () =>
+            Effect.sync(() =>
+              projectAvailable ? Option.some({ archivedAt: null } as Project) : Option.none(),
+            ),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders, { namedProjectsRoot: "/projects" }),
+        Layer.mock(ThreadManagement.ThreadManagementService, {
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadShell: () => Effect.sync(() => shell),
+          getMessagesById: (_id, [messageId]) =>
+            Effect.sync(() => {
+              const rows = new Map<MessageId, OrchestrationV2ConversationMessage>();
+              if (
+                messageVisible &&
+                messageId === accepted?.initialMessage?.messageId &&
+                messageId !== undefined
+              ) {
+                rows.set(messageId, { id: messageId } as OrchestrationV2ConversationMessage);
+              }
+              return rows;
+            }),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService, {
+          resolveClientWorkspaceStrategy: ({ workspaceStrategy }) =>
+            Effect.succeed(workspaceStrategy),
+          checkWorktreeBase: () => Effect.void,
+          launch: (request) =>
+            Effect.suspend(() => {
+              attempts += 1;
+              if (attempts === 1) {
+                return Effect.fail(
+                  new ThreadLaunch.ThreadLaunchError({
+                    operation: "resolve-project",
+                    commandId: request.commandId,
+                    projectId: request.projectId,
+                    cause: "Project changed before the claim.",
+                  }),
+                );
+              }
+              accepted = request;
+              shell = { id: request.threadId, deletedAt: null } as OrchestrationV2ThreadShell;
+              return Effect.fail(
+                new ThreadLaunch.ThreadLaunchError({
+                  operation: "dispatch-message",
+                  commandId: request.commandId,
+                  projectId: request.projectId,
+                  cause: "The acknowledgement was lost.",
+                }),
+              );
+            }),
+        }),
+      );
+      const start = service.startWork(input).pipe(Effect.provide(workServices));
+      const read = service.getWork(item.id).pipe(Effect.provide(workServices));
+      yield* start.pipe(Effect.flip);
+      assert.deepStrictEqual(yield* read, { status: "available" });
+      assert.strictEqual(attempts, 0);
+      projectAvailable = true;
+      yield* start.pipe(Effect.flip);
+      assert.deepStrictEqual(yield* read, { status: "available" });
+      yield* start.pipe(Effect.flip);
+      assert.deepStrictEqual(yield* read, { status: "recovery_needed" });
+      assert.deepStrictEqual(yield* start, { status: "recovery_needed" });
+      assert.strictEqual(attempts, 2);
+
+      yield* service.update({ id: item.id, title: "Edited by an older client" });
+      messageVisible = true;
+      const reservation = yield* service.readWork(item.id);
+      assert(reservation !== null);
+      assert.deepStrictEqual(yield* read, {
+        status: "open_thread",
+        threadId: reservation.threadId,
+      });
+      assert.strictEqual(accepted?.initialMessage?.messageId, reservation.messageId);
+      shell = {
+        id: reservation.threadId,
+        deletedAt: yield* DateTime.now,
+      } as OrchestrationV2ThreadShell;
+      assert.deepStrictEqual(yield* read, { status: "unavailable" });
+      yield* service.update({ id: item.id, status: "done" });
+      assert.deepStrictEqual(yield* read, { status: "unavailable" });
+      assert.strictEqual(attempts, 2);
+      yield* service.delete({ id: item.id });
+    }),
+  );
   it.effect("Done stamps closedAt once and Reopen clears it", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -89,15 +256,12 @@ it.layer(layer)("OpenItemsService", (it) => {
 
       yield* service.delete({ id: item.id });
       const history = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
-      assert.deepStrictEqual(history[0]?.transitions?.map((entry) => entry.kind).sort(), [
+      const transitions = history[0]?.transitions?.filter((entry) => entry.itemId === item.id);
+      assert.deepStrictEqual(transitions?.map((entry) => entry.kind).sort(), [
         "closed",
         "dismissed",
         "reopened",
       ]);
-      assert.strictEqual(
-        history[0]?.transitions?.find((entry) => entry.kind === "closed")?.itemId,
-        item.id,
-      );
       assert.deepStrictEqual(yield* listTitles, []);
 
       const missing = yield* service.update({ id: item.id, status: "done" }).pipe(Effect.flip);
@@ -399,6 +563,36 @@ it.layer(layer)("OpenItemsService", (it) => {
       assert.deepStrictEqual(yield* listTitles, ["Still open:open"]);
 
       yield* service.delete({ id: kept.item.id });
+    }),
+  );
+
+  it.effect("publishes an Open item work reservation to live subscribers on commit", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const { item } = yield* service.add({ title: "Check the guide", direction: "needs_me" });
+      const ready = yield* Deferred.make<void>();
+      const snapshots = yield* service.subscribe().pipe(
+        Stream.tap(() => Deferred.succeed(ready, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(ready);
+      const sql = yield* SqlClient.SqlClient;
+      const { reservation } = yield* sql.withTransaction(
+        service.reserveWork(item.id, {
+          instruction: "Check links.",
+          projectId: ProjectId.make("project:docs"),
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+        }),
+      );
+      const [before, after] = yield* Fiber.join(snapshots);
+      assert.isUndefined(before?.items[0]?.workRevision);
+      assert.strictEqual(after?.items[0]?.workRevision, reservation.commandId);
+      yield* service.delete({ id: item.id });
     }),
   );
 

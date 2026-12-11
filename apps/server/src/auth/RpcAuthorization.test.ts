@@ -10,6 +10,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProjectId,
+  GitRefName,
+  OpenItemId,
   IssueTrackerKind,
   SecretProviderId,
   ThreadId,
@@ -702,6 +704,53 @@ it.effect("answering a secret request with a reference needs provider management
   }),
 );
 
+it.effect("requires source control permission to start or retry an Open item worktree", () =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.openItemsStartWork;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const handler = group.toLayerHandler(method, () => Effect.succeed({ status: "available" }));
+    const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+      );
+    const input = {
+      id: OpenItemId.make("open-item:worktree"),
+      draft: {
+        projectId: ProjectId.make("project:repo"),
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+        runtimeMode: "approval-required" as const,
+        interactionMode: "default" as const,
+        instruction: "Review the changes.",
+        workspaceStrategy: { type: "worktree" as const, baseRef: GitRefName.make("main") },
+      },
+    };
+    const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope] as const;
+    const operator = yield* clientWith(...scopes);
+    expect(yield* operator[method](input).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthSourceControlWriteScope,
+    });
+    expect(
+      yield* operator[method]({
+        ...input,
+        draft: { ...input.draft, workspaceStrategy: { type: "root" } },
+      }),
+    ).toEqual({ status: "available" });
+    const writer = yield* clientWith(...scopes, AuthSourceControlWriteScope);
+    expect(yield* writer[method](input)).toEqual({ status: "available" });
+    const retry = {
+      id: input.id,
+      retry: { commandId: CommandId.make("work:reserved"), worktree: true },
+    };
+    expect(yield* operator[method](retry).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthSourceControlWriteScope,
+    });
+    expect(yield* writer[method](retry)).toEqual({ status: "available" });
+  }),
+);
 it.effect("requires task permission before attaching a prepared worktree to a thread", () =>
   Effect.gen(function* () {
     const group = WsRpcGroup.omit(

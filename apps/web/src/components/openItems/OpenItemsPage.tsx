@@ -120,7 +120,13 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: ThreadId | null }) {
+export function OpenItemsPage({
+  draftThreadId,
+  focusItem,
+}: {
+  readonly draftThreadId: ThreadId | null;
+  readonly focusItem?: string | undefined;
+}) {
   const gt = useGT();
   const {
     environmentId,
@@ -176,11 +182,11 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     };
   }, [items, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
 
-  const [activeTab, setActiveTab] = useState<OpenItemsTab>("needs-you");
+  const [explicitTab, setActiveTab] = useState<OpenItemsTab | null>(null);
   const [sourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
   const [page, setPage] = useState(1);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string | null>(focusItem ?? null);
+  const [detailOpen, setDetailOpen] = useState(focusItem !== undefined);
   const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemPriority>>(
     () => new Set(),
   );
@@ -216,6 +222,19 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
 
   const resolveEnvironmentId = (item: OpenItem): EnvironmentId | null =>
     itemEnvironmentById?.get(item.id) ?? environmentId;
+  const focusedItem =
+    focusItem === undefined
+      ? undefined
+      : items.find(
+          (item) => openItemSelectionKey(resolveEnvironmentId(item), item.id) === focusItem,
+        );
+  const activeTab =
+    explicitTab ??
+    (focusedItem?.status === "done"
+      ? "done"
+      : focusedItem?.direction === "waiting_on_other"
+        ? "waiting"
+        : "needs-you");
 
   const origins = openItemsFilterOrigins(items, sourceHealth);
   const effectiveFilter =
@@ -303,7 +322,12 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     board.later.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
   );
   let effectiveSelectedKey: string | null = null;
-  if (selectedKey !== null && (visibleKeySet.has(selectedKey) || snoozedKeySet.has(selectedKey))) {
+  if (
+    selectedKey !== null &&
+    ((selectedKey === focusItem && allVisibleKeySet.has(selectedKey) && removalIntent === null) ||
+      visibleKeySet.has(selectedKey) ||
+      snoozedKeySet.has(selectedKey))
+  ) {
     effectiveSelectedKey = selectedKey;
   } else if (removalIntent !== null && removalIntent.confirmed) {
     effectiveSelectedKey = pickNextSelectionKey(
@@ -315,7 +339,8 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
     effectiveSelectedKey = visibleKeys[0] ?? null;
   }
 
-  const effectiveDetailOpen = detailOpen && effectiveSelectedKey !== null;
+  const effectiveDetailOpen =
+    detailOpen && effectiveSelectedKey !== null && allInspectableByKey.has(effectiveSelectedKey);
   const selectedItem =
     effectiveSelectedKey === null ? null : (allInspectableByKey.get(effectiveSelectedKey) ?? null);
   const selectedEnvironmentId = selectedItem === null ? null : resolveEnvironmentId(selectedItem);
@@ -472,6 +497,7 @@ export function OpenItemsPage({ draftThreadId }: { readonly draftThreadId: Threa
   };
 
   const handleBeforeRemoveSelected = (key: string): number => {
+    if (key === focusItem && explicitTab === null) setActiveTab(activeTab);
     const token = ++removalTokenRef.current;
     setSnoozeMenuTarget(null);
     const active = document.activeElement;

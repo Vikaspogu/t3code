@@ -980,6 +980,7 @@ export function OpenItemRow({
   setEdit,
   layout = "page",
   isNew = false,
+  onViewDetail,
 }: {
   readonly item: OpenItem;
   readonly now: Date;
@@ -989,6 +990,7 @@ export function OpenItemRow({
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
   readonly layout?: "page" | "popover";
   readonly isNew?: boolean;
+  readonly onViewDetail?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
@@ -1058,6 +1060,9 @@ export function OpenItemRow({
           <MoreHorizontalIcon aria-hidden />
         </MenuTrigger>
         <MenuPopup align="end">
+          {onViewDetail ? (
+            <MenuItem onClick={onViewDetail}>{gt`View item details`}</MenuItem>
+          ) : null}
           <MenuItem
             onClick={() =>
               setEdit((current) =>

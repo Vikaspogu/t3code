@@ -26,7 +26,12 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
-import { groupOpenItemsBoard, isOpenItemUnseen, openItemsBoardBadge } from "./openItemsBoard.logic";
+import {
+  groupOpenItemsBoard,
+  isOpenItemUnseen,
+  openItemSelectionKey,
+  openItemsBoardBadge,
+} from "./openItemsBoard.logic";
 import {
   OpenItemRow,
   OpenItemsSectionHeader,
@@ -287,6 +292,20 @@ function OpenItemsBoard({
                     edit={edit?.id === item.id ? edit : null}
                     setEdit={setEdit}
                     layout="popover"
+                    onViewDetail={
+                      itemEnvironmentId === null
+                        ? undefined
+                        : () => {
+                            onClosePopover();
+                            onNavigate();
+                            void navigate({
+                              to: "/open-items",
+                              search: {
+                                focusItem: openItemSelectionKey(itemEnvironmentId, item.id),
+                              },
+                            });
+                          }
+                    }
                     isNew={isOpenItemUnseen(
                       item,
                       lookupOpenItemsLastSeenAt(lastSeenMap, itemEnvironmentId),

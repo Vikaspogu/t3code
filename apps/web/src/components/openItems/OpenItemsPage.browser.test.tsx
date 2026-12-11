@@ -8,10 +8,15 @@ import {
   type OpenItemsSlackSocketStatus,
   type OpenItemTransition,
   type OpenItemUpdateInput,
+  CommandId,
+  type OpenItemWorkState,
+  ProviderInstanceId,
   type ScheduledTask,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useEffect, useState } from "react";
@@ -39,6 +44,11 @@ const state = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   now: new Date(2026, 11, 3, 10, 0),
   navigate: vi.fn(),
+  startWorkCommand: vi.fn(),
+  startWorkCmd: Symbol("startWork"),
+  canWrite: true,
+  workResult: null as AsyncResult.AsyncResult<OpenItemWorkState, Error> | null,
+  workResults: new Map<string, AsyncResult.AsyncResult<OpenItemWorkState, Error>>(),
   // Set to hold the next store write open, so a test can act while the request is pending.
   hold: null as Promise<void> | null,
   failNextWrite: false,
@@ -92,8 +102,8 @@ vi.mock(import("../../state/openItems"), async () => {
     useOpenItemsClock: () => state.now,
     useOpenItemsSourceHealthClock: () => state.now,
     useOpenItemActions: () => ({
-      canWrite: true,
-      canWriteItem: () => true,
+      canWrite: state.canWrite,
+      canWriteItem: () => state.canWrite,
       add: (input: OpenItemAddInput) =>
         commit([
           ...state.items,
@@ -117,6 +127,7 @@ vi.mock(import("../../state/openItems"), async () => {
               ? {
                   ...item,
                   ...patch,
+                  updatedAt: new Date(Date.parse(item.updatedAt) + 1).toISOString(),
                   closedAt:
                     patch.status === undefined
                       ? item.closedAt
@@ -173,12 +184,35 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentIdentities: () => [],
 }));
+vi.mock(import("../settings/scheduledTasksSettings.logic"), async (original) => ({
+  ...(await original()),
+  scheduledTaskDefaultModel: () => ({
+    instanceId: ProviderInstanceId.make("test"),
+    model: "test",
+  }),
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
+  const workAtoms = Atom.family((key: string) =>
+    Atom.make(
+      () =>
+        state.workResult ??
+        state.workResults.get(key) ??
+        AsyncResult.success({ status: "available" }),
+    ),
+  );
+  const startAllowed = Atom.make(true);
+  const startDenied = Atom.make(false);
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      openItemWork: ({ input }: { input: { id: OpenItemId; revision?: string } }) =>
+        workAtoms(`${input.id}:${input.revision ?? ""}`),
+      startOpenItemWork: {
+        __cmd: state.startWorkCmd,
+        permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
+      },
       runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
       retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
       configureOpenItemsSlack: {
@@ -194,6 +228,7 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) => {
+    if (command.__cmd === state.startWorkCmd) return state.startWorkCommand;
     if (command.__cmd === state.configureSlackCmd) return state.configureSlackCommand;
     if (command.__cmd === state.disconnectSlackCmd) return state.disconnectSlackCommand;
     return vi.fn();
@@ -227,6 +262,10 @@ describe("OpenItemsPage", () => {
     state.tasksLoaded = true;
     state.threads = [];
     state.hold = null;
+    state.canWrite = true;
+    state.workResult = null;
+    state.workResults.clear();
+    state.startWorkCommand.mockReset();
     state.failNextWrite = false;
     state.lastWrite = null;
     state.navigate.mockClear();
@@ -847,6 +886,144 @@ describe("OpenItemsPage", () => {
     }
   });
 
+  it("reopens an item without retaining its revoked work thread", async () => {
+    await using _env = await openTestEnv();
+    const item = makeItem("worked", { title: "Check the guide" });
+    const linked = AsyncResult.success({
+      status: "open_thread" as const,
+      threadId: ThreadId.make("old-work"),
+    });
+    state.items = [item];
+    state.workResults.set(`${item.id}:`, linked);
+    state.workResults.set(`${item.id}:${item.updatedAt}`, linked);
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "Done", exact: true }));
+    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
+    await userEvent.click(detail.getByRole("button", { name: "Reopen" }));
+    await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+    await expect.element(detail.getByRole("button", { name: "Ask agent" })).toBeVisible();
+    await expect.element(detail.getByText("Open work thread")).not.toBeInTheDocument();
+  });
+
+  it("shows a linked work thread on a source-less read-only item", async () => {
+    await using _env = await openTestEnv();
+    state.canWrite = false;
+    const item = makeItem("read-only-work", { title: "Check the guide" });
+    state.items = [item];
+    const workRevision = "new-work:accepted";
+    state.workResults.set(
+      `${item.id}:${item.updatedAt}/${workRevision}`,
+      AsyncResult.success({
+        status: "open_thread",
+        threadId: ThreadId.make("work"),
+      }),
+    );
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText(item.title)).toBeVisible();
+    await expect
+      .element(detail.getByRole("button", { name: "Open work thread" }))
+      .not.toBeInTheDocument();
+    state.items = [{ ...item, workRevision }];
+    await screen.rerender(<OpenItemsPage draftThreadId={null} />);
+    await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Ask agent" })).not.toBeInTheDocument();
+  });
+
+  it("offers a status check instead of resending when the start and refresh fail", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("work", { title: "Check the guide" }),
+      makeItem("other", { title: "Check the appendix" }),
+    ];
+    const pending = Promise.withResolvers<void>();
+    state.startWorkCommand.mockImplementation(async () => {
+      await pending.promise;
+      state.workResult = AsyncResult.failure(Cause.fail(new Error("Connection lost")), {
+        previousSuccess: Option.some(AsyncResult.success({ status: "available" })),
+      });
+      throw new Error("Connection lost");
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    await userEvent.fill(
+      draft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Check links.",
+    );
+    const start = draft.getByRole("button", { name: "Start", exact: true });
+    await userEvent.click(start);
+    await expect.element(draft.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(draft).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Check the appendix/ }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Check the appendix" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /Check the guide/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    await expect.element(draft.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    pending.resolve();
+    await expect.element(start).toBeDisabled();
+    await expect.element(draft.getByRole("button", { name: "Check status" })).toBeEnabled();
+    expect(state.startWorkCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the saved request from item details without opening a new draft", async () => {
+    await using _env = await openTestEnv();
+    const item = makeItem("recovery", { title: "Check the guide" });
+    const retry = { commandId: CommandId.make("work:interrupted"), worktree: false };
+    state.items = [item];
+    state.workResult = AsyncResult.success({ status: "recovery_needed", retry });
+    const pending = Promise.withResolvers<void>();
+    state.startWorkCommand.mockImplementation(async () => {
+      await pending.promise;
+      const linked = { status: "open_thread" as const, threadId: ThreadId.make("work:recovered") };
+      state.workResult = AsyncResult.success(linked);
+      return { _tag: "Success", value: linked };
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    const retryButton = detail.getByRole("button", { name: "Retry start" });
+    await userEvent.click(retryButton);
+    await expect.element(retryButton).toBeDisabled();
+    expect(state.startWorkCommand).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "primary",
+      input: { id: item.id, retry },
+    });
+    expect(screen.getByRole("dialog").elements()).toHaveLength(0);
+    pending.resolve();
+    await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
+  });
+  it("deep-links to the right item on a narrow screen and cancels the work draft without starting", async () => {
+    await using _env = await openTestEnv(480, 800);
+    const target = makeItem("work-target", {
+      title: "Check the onboarding link",
+      direction: "waiting_on_other",
+    });
+    state.items = [makeItem("other", { title: "Unrelated item" }), target];
+    await using screen = await render(
+      <OpenItemsPage draftThreadId={null} focusItem={`primary:${target.id}`} />,
+    );
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText(target.title)).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    await expect.element(draft.getByText(target.title)).toBeVisible();
+    await userEvent.fill(
+      draft.getByRole("textbox", { name: "What should the agent do?" }),
+      "Check the link.",
+    );
+    await userEvent.click(draft.getByRole("button", { name: "Cancel" }));
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(state.startWorkCommand).not.toHaveBeenCalled();
+    await expect.element(detail.getByRole("button", { name: "Ask agent" })).toHaveFocus();
+  });
   it("switches between list and detail with Back focus restoration inside a narrow container", async () => {
     await using _env = await openTestEnv(480, 800);
     state.items = [makeItem("narrow-1", { title: "Narrow container item" })];
