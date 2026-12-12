@@ -51,7 +51,7 @@ const FATAL_SLACK_AUTH_ERRORS = new Set([
   "app_not_installed",
 ]);
 
-const ALLOWED_MESSAGE_SUBTYPES = new Set(["file_share", "thread_broadcast"]);
+const ALLOWED_MESSAGE_SUBTYPES = new Set(["file_share", "thread_broadcast", "bot_message"]);
 
 const StoredSlackSocketCredentials = Schema.Struct({
   appToken: Schema.String,
@@ -198,6 +198,7 @@ export interface SlackMessageEvent {
   readonly channel?: unknown;
   readonly channel_type?: unknown;
   readonly user?: unknown;
+  readonly username?: unknown;
   readonly text?: unknown;
   readonly ts?: unknown;
   readonly thread_ts?: unknown;
@@ -207,6 +208,7 @@ export interface TrackedSlackOpenItem {
   readonly conversationKey: string;
   readonly messageId: string;
   readonly url: string;
+  readonly fromOpenItem?: boolean;
 }
 
 export interface FilteredSlackEvent {
@@ -220,7 +222,22 @@ export interface FilteredSlackEvent {
   readonly threadTs: string | null;
 }
 
-const canonicalSlackChannel = (value: string) => value.slice(value.lastIndexOf(":") + 1);
+const SLACK_TS_SEGMENT = /^\d+\.\d+$/;
+
+export const canonicalSlackChannel = (value: string): string => {
+  const parts = value.split(":");
+  const trimmed =
+    parts.length > 1 && SLACK_TS_SEGMENT.test(parts[parts.length - 1]!)
+      ? parts.slice(0, -1)
+      : parts;
+  return trimmed[trimmed.length - 1] ?? value;
+};
+
+const isBotMessage = (event: SlackMessageEvent) =>
+  (typeof event.bot_id === "string" && event.bot_id.length > 0) || event.subtype === "bot_message";
+
+const slackMessageSenderId = (event: SlackMessageEvent): string | null =>
+  asNonEmptyString(event.user) ?? asNonEmptyString(event.bot_id);
 
 const inferChannelType = (channelId: string): "im" | "mpim" | "group" | "channel" => {
   if (channelId.startsWith("D")) return "im";
@@ -246,6 +263,19 @@ const extractThreadTsFromUrl = (rawUrl: string): string | null => {
   } catch {
     return null;
   }
+};
+
+// A reported child reply may carry its parent thread only in a composite `channel:thread_ts` key.
+export const slackItemThreadTs = (item: {
+  readonly url: string;
+  readonly conversationKey: string;
+}): string | null => {
+  const urlTs = extractThreadTsFromUrl(item.url);
+  if (urlTs !== null && SLACK_TS_SEGMENT.test(urlTs)) return urlTs;
+  const keyTs = item.conversationKey.split(":").at(-1);
+  return item.conversationKey.includes(":") && keyTs !== undefined && SLACK_TS_SEGMENT.test(keyTs)
+    ? keyTs
+    : null;
 };
 
 const canonicalSlackTs = (value: string) => value.replace(".", "");
@@ -283,14 +313,15 @@ export function filterSlackMessageEvent(input: {
 }): FilteredSlackEvent | null {
   const { event, selfUserId, trackedItems, selfSubteamIds } = input;
   if (event.type !== "message") return null;
-  if (event.bot_id !== undefined && event.bot_id !== null && event.bot_id !== "") return null;
+  const hasBotId = isBotMessage(event);
   if (event.subtype !== undefined && event.subtype !== null) {
     if (typeof event.subtype !== "string" || !ALLOWED_MESSAGE_SUBTYPES.has(event.subtype)) {
       return null;
     }
   }
   if (typeof event.channel !== "string" || event.channel.length === 0) return null;
-  if (typeof event.user !== "string" || event.user.length === 0) return null;
+  const senderId = slackMessageSenderId(event);
+  if (senderId === null) return null;
   if (typeof event.ts !== "string" || event.ts.length === 0) return null;
 
   const rawText = typeof event.text === "string" ? event.text.trim() : "";
@@ -304,7 +335,7 @@ export function filterSlackMessageEvent(input: {
 
   const channelId = event.channel;
   const channelType = normalizeChannelType(event.channel_type, channelId);
-  const isSelf = event.user === selfUserId;
+  const isSelf = asNonEmptyString(event.user) === selfUserId;
   const threadTs =
     typeof event.thread_ts === "string" && event.thread_ts.length > 0 ? event.thread_ts : null;
 
@@ -312,27 +343,55 @@ export function filterSlackMessageEvent(input: {
   const mentionsMe =
     text.includes(`<@${selfUserId}>`) ||
     (selfSubteamIds !== undefined && matchesSubteamMention(text, selfSubteamIds));
-  const isSelfThreadReply =
-    isSelf && threadTs !== null && canonicalSlackTs(threadTs) !== canonicalSlackTs(event.ts);
+  const isTopLevelMessage =
+    threadTs === null || canonicalSlackTs(threadTs) === canonicalSlackTs(event.ts);
+  const isSelfThreadReply = isSelf && !isTopLevelMessage;
 
   let matchesTrackedThread = false;
-  if (!isDirect && threadTs !== null) {
-    const incomingThreadCanonical = canonicalSlackTs(threadTs);
+  let matchesOpenItemThread = false;
+  let matchesTrackedChannel = false;
+  if (!isDirect) {
+    const incomingThreadCanonical = !isTopLevelMessage ? canonicalSlackTs(threadTs) : null;
     for (const item of trackedItems) {
       if (canonicalSlackChannel(item.conversationKey) !== channelId) continue;
-      if (canonicalSlackTs(item.messageId) === incomingThreadCanonical) {
-        matchesTrackedThread = true;
-        break;
+      const isOpenItem = item.fromOpenItem !== false;
+      if (isOpenItem) {
+        matchesTrackedChannel = true;
       }
-      const urlThreadTs = extractThreadTsFromUrl(item.url);
-      if (urlThreadTs !== null && canonicalSlackTs(urlThreadTs) === incomingThreadCanonical) {
+      if (incomingThreadCanonical === null) {
+        if (matchesTrackedChannel) break;
+        continue;
+      }
+      const itemThreadTs = slackItemThreadTs(item);
+      if (
+        canonicalSlackTs(item.messageId) === incomingThreadCanonical ||
+        (itemThreadTs !== null && canonicalSlackTs(itemThreadTs) === incomingThreadCanonical)
+      ) {
         matchesTrackedThread = true;
-        break;
+        if (isOpenItem) {
+          matchesOpenItemThread = true;
+          break;
+        }
       }
     }
   }
 
-  if (!isDirect && !isSelfThreadReply && !(!isSelf && mentionsMe) && !matchesTrackedThread) {
+  // Allow user-token app/MCP replies by self or inside a persisted open-item thread,
+  // while still dropping automated bot DMs, workspace bot chatter, and bot replies in
+  // buffered-only threads that never became an open item.
+  if (hasBotId && !isSelf && !matchesOpenItemThread) {
+    return null;
+  }
+
+  const isSelfChannelReply = isSelf && isTopLevelMessage && matchesTrackedChannel;
+
+  if (
+    !isDirect &&
+    !isSelfThreadReply &&
+    !isSelfChannelReply &&
+    !(!isSelf && mentionsMe) &&
+    !matchesTrackedThread
+  ) {
     return null;
   }
 
@@ -340,7 +399,7 @@ export function filterSlackMessageEvent(input: {
     eventId: input.eventId && input.eventId.length > 0 ? input.eventId : `${channelId}:${event.ts}`,
     channelId,
     channelType,
-    userId: event.user,
+    userId: senderId,
     isSelf,
     text,
     ts: event.ts,
@@ -799,6 +858,7 @@ const make = Effect.gen(function* () {
           conversationKey: row.channel_id,
           messageId: row.thread_ts ?? row.ts,
           url: row.permalink,
+          fromOpenItem: false,
         })),
       ]),
     );
@@ -827,7 +887,8 @@ const make = Effect.gen(function* () {
     }
     const slackEvent = rawEvent as SlackMessageEvent;
     if (slackEvent.type !== "message") return true;
-    if (slackEvent.bot_id !== undefined && slackEvent.bot_id !== null && slackEvent.bot_id !== "") {
+    const hasThreadTs = typeof slackEvent.thread_ts === "string" && slackEvent.thread_ts.length > 0;
+    if (isBotMessage(slackEvent) && slackEvent.user !== input.selfUserId && !hasThreadTs) {
       return true;
     }
     if (slackEvent.subtype !== undefined && slackEvent.subtype !== null) {
@@ -838,7 +899,7 @@ const make = Effect.gen(function* () {
         return true;
       }
     }
-    if (typeof slackEvent.user !== "string" || slackEvent.user.length === 0) return true;
+    if (slackMessageSenderId(slackEvent) === null) return true;
     if (typeof slackEvent.ts !== "string" || slackEvent.ts.length === 0) return true;
 
     const eventId = asNonEmptyString(input.payload.event_id) ?? undefined;
@@ -852,11 +913,7 @@ const make = Effect.gen(function* () {
       ...(selfSubteamIds !== undefined ? { selfSubteamIds } : {}),
     });
     let filtered = fastFiltered;
-    if (
-      filtered === null &&
-      typeof slackEvent.thread_ts === "string" &&
-      slackEvent.thread_ts.length > 0
-    ) {
+    if (filtered === null && (hasThreadTs || slackEvent.user === input.selfUserId)) {
       const cutoffIso = yield* slackRetentionCutoffIso;
       const trackedItems = yield* loadTrackedSlackOpenItems(
         input.teamId,
@@ -896,7 +953,10 @@ const make = Effect.gen(function* () {
     }
 
     const nowMs = yield* Clock.currentTimeMillis;
-    const cachedUserName = getCached(userNameCache, filtered.userId, nowMs);
+    const hasSlackUserId = asNonEmptyString(slackEvent.user) !== null;
+    const cachedUserName = hasSlackUserId
+      ? getCached(userNameCache, filtered.userId, nowMs)
+      : asNonEmptyString(slackEvent.username);
     const cachedChannelName =
       filtered.channelType === "im" ? null : getCached(channelNameCache, filtered.channelId, nowMs);
     const permalink = buildSlackPermalink({
@@ -930,12 +990,12 @@ const make = Effect.gen(function* () {
       yield* scheduleDebouncedTriage();
       // Enrich uncached display names off the ack path so Slack's 3s ack window never waits on HTTP calls.
       if (
-        cachedUserName === null ||
+        (hasSlackUserId && cachedUserName === null) ||
         (filtered.channelType !== "im" && cachedChannelName === null)
       ) {
         yield* Effect.gen(function* () {
           const [resolvedUserName, resolvedChannelName] = yield* Effect.all([
-            cachedUserName === null
+            hasSlackUserId && cachedUserName === null
               ? resolveUserName(filtered.userId, input.userToken)
               : Effect.succeed(cachedUserName),
             filtered.channelType !== "im" && cachedChannelName === null

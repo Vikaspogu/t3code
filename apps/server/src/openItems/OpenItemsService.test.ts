@@ -397,6 +397,12 @@ it.layer(layer)("OpenItemsService", (it) => {
               messageId: "mismatch",
               url: "https://app.slack.com/client/T123/D999/p1712345678000100",
             },
+            {
+              ...proposal,
+              conversationKey: "$(id)",
+              messageId: "1712345679.000100",
+              url: "https://app.slack.com/archives/$(id)/p1712345679000100",
+            },
           ],
         },
         authorize,
@@ -411,6 +417,10 @@ it.layer(layer)("OpenItemsService", (it) => {
           },
           {
             messageId: "mismatch",
+            message: "Expected a slack link matching the source's native IDs.",
+          },
+          {
+            messageId: "1712345679.000100",
             message: "Expected a slack link matching the source's native IDs.",
           },
         ],
