@@ -6,7 +6,14 @@ import {
 import type { EnvironmentId, OpenItemsSlackSocketStatus } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { TriangleAlertIcon } from "lucide-react";
+import {
+  KeyRoundIcon,
+  PlugIcon,
+  Settings2Icon,
+  TriangleAlertIcon,
+  UnplugIcon,
+  ZapIcon,
+} from "lucide-react";
 import { type FormEvent, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -235,32 +242,23 @@ export function OpenItemsSlackSocketSection({
               )}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                {state === "connected" ? (
-                  <span
-                    aria-hidden
-                    className="inline-flex size-3.5 shrink-0 items-center justify-center"
-                  >
-                    <span className="size-1.5 rounded-full bg-success" />
-                  </span>
-                ) : state === "connecting" ? (
-                  <span
-                    aria-hidden
-                    className="inline-flex size-3.5 shrink-0 items-center justify-center"
-                  >
-                    <span className="size-1.5 rounded-full bg-warning" />
-                  </span>
-                ) : isErrorState ? (
+                {isErrorState ? (
                   <TriangleAlertIcon
                     aria-hidden
                     className="size-3.5 shrink-0 text-destructive-foreground"
                   />
                 ) : (
-                  <span
+                  <ZapIcon
                     aria-hidden
-                    className="inline-flex size-3.5 shrink-0 items-center justify-center"
-                  >
-                    <span className="size-1.5 rounded-full bg-muted-foreground/40" />
-                  </span>
+                    className={cn(
+                      "size-3.5 shrink-0",
+                      state === "connected"
+                        ? "text-success-foreground"
+                        : state === "connecting"
+                          ? "text-warning-foreground"
+                          : "text-muted-foreground",
+                    )}
+                  />
                 )}
                 <span className="font-medium text-foreground">{gt`Slack live events`}</span>
                 {envLabel ? (
@@ -289,11 +287,6 @@ export function OpenItemsSlackSocketSection({
                     {gt`Off`}
                   </Badge>
                 )}
-                {layout === "page" && detailParts.length > 0 ? (
-                  <span className="min-w-0 truncate text-muted-foreground tabular-nums">
-                    {detailParts.join(" · ")}
-                  </span>
-                ) : null}
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   {layout === "popover" ? (
                     canConfigure ? (
@@ -305,12 +298,14 @@ export function OpenItemsSlackSocketSection({
                           void navigate({ to: "/open-items" });
                         }}
                       >
+                        <Settings2Icon aria-hidden />
                         {state === "disabled" ? gt`Set up` : gt`Manage`}
                       </Button>
                     ) : null
                   ) : state === "disabled" ? (
                     canConfigure ? (
                       <Button size="xs" variant="outline" onClick={() => openDialog(envId)}>
+                        <PlugIcon aria-hidden />
                         {gt`Connect Slack`}
                       </Button>
                     ) : null
@@ -318,6 +313,7 @@ export function OpenItemsSlackSocketSection({
                     <>
                       {canConfigure ? (
                         <Button size="xs" variant="outline" onClick={() => openDialog(envId)}>
+                          <KeyRoundIcon aria-hidden />
                           {gt`Update tokens`}
                         </Button>
                       ) : null}
@@ -328,6 +324,7 @@ export function OpenItemsSlackSocketSection({
                           disabled={isDisconnecting}
                           onClick={() => void handleDisconnect(envId)}
                         >
+                          <UnplugIcon aria-hidden />
                           {isDisconnecting ? gt`Disconnecting…` : gt`Disconnect`}
                         </Button>
                       ) : null}
@@ -335,7 +332,7 @@ export function OpenItemsSlackSocketSection({
                   )}
                 </div>
               </div>
-              {layout === "popover" && detailParts.length > 0 ? (
+              {detailParts.length > 0 ? (
                 <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
                   {detailParts.join(" · ")}
                 </p>

@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   agentsWaiting,
   groupOpenItems,
+  isOpenItemInProgress,
+  openItemWorkNeedsAttention,
+  openItemWorkStatus,
+  type OpenItemWorkThreadInput,
   nextOpenItemsBoundary,
   openItemDueAtFromLocalDate,
   openItemDueState,
@@ -262,5 +266,213 @@ describe("open items", () => {
     ]);
     expect(week.waitingOnOther.map((entry) => entry.id)).toEqual(["waiting"]);
     expect(week.openLongest.map((entry) => entry.id)).toEqual(["oldest", "waiting", "snoozed"]);
+  });
+
+  it("excludes in-progress items from weekly needsMe and waitingOnOther counts", () => {
+    const week = openItemsWeek(
+      [
+        item("needs-open", { createdAt: local(2026, 3, 9).toISOString() }),
+        item("needs-in-progress", {
+          createdAt: local(2026, 2, 1).toISOString(),
+          inProgressAt: local(2026, 3, 10, 8).toISOString(),
+        }),
+        item("waiting-in-progress", {
+          direction: "waiting_on_other",
+          createdAt: local(2026, 2, 10).toISOString(),
+          inProgressAt: local(2026, 3, 10, 9).toISOString(),
+        }),
+      ],
+      now,
+    );
+    expect(week.needsMe.map((entry) => entry.id)).toEqual(["needs-open"]);
+    expect(week.waitingOnOther).toEqual([]);
+    expect(week.openLongest.map((entry) => entry.id)).toEqual([
+      "needs-in-progress",
+      "waiting-in-progress",
+      "needs-open",
+    ]);
+  });
+
+  it("groups in-progress items separately, sorts attention first, and excludes them from badge", () => {
+    const t = (overrides: Partial<OpenItemWorkThreadInput>): OpenItemWorkThreadInput => ({
+      archivedAt: null,
+      deletedAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      latestRun: null,
+      runtime: null,
+      remoteWorking: false,
+      ...overrides,
+    });
+    expect(openItemWorkStatus(undefined)).toBeNull();
+    expect(
+      openItemWorkStatus(t({ archivedAt: now.toISOString(), hasPendingApprovals: true })),
+    ).toBeNull();
+    expect(
+      openItemWorkStatus(t({ deletedAt: now.toISOString(), hasPendingUserInput: true })),
+    ).toBeNull();
+    expect(openItemWorkStatus(t({ hasPendingApprovals: true }))).toBe("needs_approval");
+    expect(openItemWorkStatus(t({ pendingSubagentRequest: "user_input" }))).toBe("needs_input");
+    expect(
+      openItemWorkStatus(
+        t({
+          latestRun: {
+            runId: "r1" as never,
+            status: "failed",
+            requestedAt: now.toISOString(),
+            startedAt: now.toISOString(),
+            completedAt: now.toISOString(),
+            assistantMessageId: null,
+          },
+        }),
+      ),
+    ).toBe("failed");
+    expect(
+      openItemWorkStatus(
+        t({
+          runtime: {
+            status: "running",
+            activeRunId: "r2" as never,
+            providerInstanceId: "pi" as never,
+            providerName: "Pi",
+            lastError: null,
+            updatedAt: now.toISOString(),
+          },
+        }),
+      ),
+    ).toBe("working");
+    expect(openItemWorkStatus(t({ remoteWorking: true }))).toBe("working");
+    expect(
+      openItemWorkStatus(
+        t({
+          latestRun: {
+            runId: "r3" as never,
+            status: "completed",
+            requestedAt: now.toISOString(),
+            startedAt: now.toISOString(),
+            completedAt: now.toISOString(),
+            assistantMessageId: null,
+          },
+        }),
+      ),
+    ).toBe("finished");
+    expect(
+      openItemWorkStatus(
+        t({
+          runtime: {
+            status: "idle",
+            activeRunId: null,
+            providerInstanceId: "pi" as never,
+            providerName: "Pi",
+            lastError: null,
+            updatedAt: now.toISOString(),
+          },
+          latestRun: {
+            runId: "r4" as never,
+            status: "completed",
+            requestedAt: now.toISOString(),
+            startedAt: now.toISOString(),
+            completedAt: now.toISOString(),
+            assistantMessageId: null,
+          },
+          pendingBackgroundTasks: [
+            {
+              id: "subagent:1",
+              kind: "subagent",
+              title: "Review PR",
+              status: "running",
+              startedAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+              awaited: false,
+            } as never,
+          ],
+        }),
+      ),
+    ).toBe("working");
+    expect(
+      openItemWorkStatus(
+        t({
+          runtime: {
+            status: "idle",
+            activeRunId: null,
+            providerInstanceId: "pi" as never,
+            providerName: "Pi",
+            lastError: null,
+            updatedAt: now.toISOString(),
+          },
+          latestRun: {
+            runId: "r5" as never,
+            status: "completed",
+            requestedAt: now.toISOString(),
+            startedAt: now.toISOString(),
+            completedAt: now.toISOString(),
+            assistantMessageId: null,
+          },
+          pendingBackgroundTasks: [
+            {
+              id: "cmd:1",
+              kind: "command",
+              title: "Dev server",
+              status: "running",
+              startedAt: now.toISOString(),
+              updatedAt: now.toISOString(),
+              awaited: false,
+            } as never,
+          ],
+        }),
+      ),
+    ).toBe("finished");
+    expect(openItemWorkNeedsAttention("needs_approval")).toBe(true);
+    expect(openItemWorkNeedsAttention("failed")).toBe(true);
+    expect(openItemWorkNeedsAttention("working")).toBe(false);
+    expect(openItemWorkNeedsAttention("finished")).toBe(false);
+
+    const overdueInProgress = item("ip-older", {
+      direction: "needs_me",
+      dueAt: local(2026, 3, 9).toISOString(),
+      inProgressAt: local(2026, 3, 10, 8).toISOString(),
+    });
+    const attentionNewer = item("ip-attention", {
+      direction: "waiting_on_other",
+      inProgressAt: local(2026, 3, 10, 11).toISOString(),
+    });
+    const workingOldest = item("ip-working", {
+      direction: "needs_me",
+      inProgressAt: local(2026, 3, 10, 7).toISOString(),
+    });
+    const snoozedInProgress = item("ip-snoozed", {
+      inProgressAt: local(2026, 3, 10, 6).toISOString(),
+      snoozedUntil: local(2026, 3, 10, 18).toISOString(),
+    });
+    const plainNeedsMe = item("plain");
+
+    expect(isOpenItemInProgress(overdueInProgress, now)).toBe(true);
+    expect(isOpenItemInProgress(snoozedInProgress, now)).toBe(false);
+
+    const statusById = new Map<string, ReturnType<typeof openItemWorkStatus>>([
+      ["ip-attention", "needs_approval"],
+      ["ip-working", "working"],
+      ["ip-older", "finished"],
+    ]);
+    const items = [
+      overdueInProgress,
+      attentionNewer,
+      workingOldest,
+      snoozedInProgress,
+      plainNeedsMe,
+    ];
+    const groups = groupOpenItems(items, now, {
+      workStatusOf: (entry) => statusById.get(entry.id) ?? null,
+    });
+    expect(groups.inProgress.map((entry) => entry.id)).toEqual([
+      "ip-attention",
+      "ip-working",
+      "ip-older",
+    ]);
+    expect(groups.needsMe.map((entry) => entry.id)).toEqual(["plain"]);
+    expect(groups.waitingOnOther).toEqual([]);
+    expect(groups.snoozed.map((entry) => entry.id)).toEqual(["ip-snoozed"]);
+    expect(openItemsBadge(items, now)).toEqual({ count: 1, overdue: false });
   });
 });

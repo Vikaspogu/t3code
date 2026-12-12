@@ -103,12 +103,24 @@ it("groups needs review into Needs you and snoozed items into Later", () => {
   const now = new Date("2026-03-05T12:00:00.000Z");
   const needsMe = openItem("needs-me");
   const review = openItem("review", { direction: "maybe" });
+  const inProgress = openItem("in-progress", {
+    direction: "needs_me",
+    inProgressAt: "2026-03-05T10:00:00.000Z",
+  });
+  const inProgressReview = openItem("in-progress-review", {
+    direction: "maybe",
+    inProgressAt: "2026-03-05T11:00:00.000Z",
+  });
   const waiting = openItem("waiting", { direction: "waiting_on_other" });
   const snoozed = openItem("snoozed", { snoozedUntil: "2026-03-06T09:00:00.000Z" });
 
-  const sections = openItemSections([needsMe, review, waiting, snoozed], now);
+  const sections = openItemSections(
+    [needsMe, review, inProgress, inProgressReview, waiting, snoozed],
+    now,
+  );
 
   expect(sections.needsMe).toEqual([needsMe, review]);
+  expect(sections.inProgress).toEqual([inProgress, inProgressReview]);
   expect([...sections.needsReview]).toEqual([review]);
   expect(sections.waitingOnOther).toEqual([waiting]);
   expect(sections.later).toEqual([snoozed]);

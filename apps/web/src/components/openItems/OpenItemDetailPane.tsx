@@ -1,6 +1,26 @@
-import { openItemLinkHost } from "@t3tools/client-runtime/state/open-items";
+import {
+  isOpenItemInProgress,
+  openItemLinkHost,
+  type OpenItemWorkStatus,
+} from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
-import { ArrowLeftIcon, CheckIcon, ExternalLinkIcon, MoreHorizontalIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  BellRingIcon,
+  BotIcon,
+  CalendarX2Icon,
+  CheckIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  EyeIcon,
+  HourglassIcon,
+  InboxIcon,
+  MoreHorizontalIcon,
+  PencilIcon,
+  PlayIcon,
+  RotateCcwIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useGT } from "gt-react";
 import type { Dispatch, SetStateAction } from "react";
 
@@ -28,6 +48,7 @@ import {
   OpenItemThreadLink,
   type OpenItemTitleEdit,
   OpenItemTitleEditor,
+  OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
 
@@ -43,6 +64,7 @@ export function OpenItemDetailPane({
   isManualPriority,
   onSetPriority,
   doneMeta,
+  workStatus,
   snoozeMenuOpen,
   onSnoozeMenuOpenChange,
   onBack,
@@ -60,6 +82,7 @@ export function OpenItemDetailPane({
   readonly isManualPriority: boolean;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
+  readonly workStatus?: OpenItemWorkStatus | null | undefined;
   readonly snoozeMenuOpen: boolean;
   readonly onSnoozeMenuOpenChange: (open: boolean) => void;
   readonly onBack?: (() => void) | undefined;
@@ -83,8 +106,12 @@ export function OpenItemDetailPane({
   const externalExcerpt = item.source?.excerpt ?? null;
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
+  const inProgress = isOpenItemInProgress(item, now);
   const isNeedsYouOpen =
-    !isDone && !snoozed && (item.direction === "needs_me" || item.direction === "maybe");
+    !isDone &&
+    !snoozed &&
+    !inProgress &&
+    (item.direction === "needs_me" || item.direction === "maybe");
   const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
   const itemEdit = edit?.id === item.id ? edit : null;
 
@@ -139,24 +166,41 @@ export function OpenItemDetailPane({
           <span className="shrink-0 tabular-nums">
             {gt`Done · ${{ day: formatHistoryDay(item.closedAt) }}`}
           </span>
+        ) : inProgress && item.inProgressAt != null ? (
+          <span className="shrink-0 tabular-nums">
+            {gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`}
+          </span>
         ) : (
           <span className="shrink-0 tabular-nums">
             {formatRelativeTimeLabel(item.createdAt, now.getTime())}
           </span>
         )}
+        {inProgress ? (
+          workStatus != null ? (
+            <OpenItemWorkStatusBadge status={workStatus} />
+          ) : (
+            <Badge size="sm" variant="info" className="shrink-0">
+              <PlayIcon aria-hidden />
+              {gt`In progress`}
+            </Badge>
+          )
+        ) : null}
         {item.direction === "maybe" && !isDone ? (
           <Badge size="sm" variant="warning" className="shrink-0">
+            <EyeIcon aria-hidden />
             {gt`Needs review`}
           </Badge>
         ) : null}
         {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
         {snoozed && item.snoozedUntil !== null ? (
           <Badge size="sm" variant="outline" className="shrink-0">
+            <ClockIcon aria-hidden />
             {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
           </Badge>
         ) : null}
         {doneMeta?.closedBy === "agent" ? (
           <Badge size="sm" variant="info" className="shrink-0">
+            <BotIcon aria-hidden />
             {gt`Closed by agent`}
           </Badge>
         ) : null}
@@ -233,119 +277,204 @@ export function OpenItemDetailPane({
       ) : null}
 
       {canWrite || externalUrl !== null || (environmentId !== null && !isDone) ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/50 pt-3 empty:hidden">
-          {environmentId !== null && !isDone ? (
-            <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
-          ) : null}
-          {canWrite ? (
-            isDone ? (
-              <Button
-                size="compact"
-                variant="outline"
-                onClick={() =>
-                  runRemovalMutation(() => actions.update({ id: item.id, status: "open" }))
-                }
-              >
-                {gt`Reopen`}
-              </Button>
-            ) : (
-              <>
-                <Button
-                  size="compact"
-                  variant="success-outline"
-                  onClick={() =>
-                    runRemovalMutation(() => actions.update({ id: item.id, status: "done" }))
-                  }
-                >
-                  <CheckIcon aria-hidden />
-                  {gt`Done`}
-                </Button>
-                {snoozed ? (
+        <div className="grid min-w-0 grid-cols-1 gap-2.5 border-t border-border/50 pt-3 empty:hidden">
+          {canWrite || (environmentId !== null && !isDone) ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden">
+              {environmentId !== null && !isDone ? (
+                <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
+              ) : null}
+              {canWrite ? (
+                isDone ? (
                   <Button
                     size="compact"
                     variant="outline"
-                    onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
+                    onClick={() =>
+                      runRemovalMutation(() => actions.update({ id: item.id, status: "open" }))
+                    }
                   >
-                    {gt`Wake`}
+                    <RotateCcwIcon aria-hidden />
+                    {gt`Reopen`}
                   </Button>
                 ) : (
-                  <OpenItemSnoozeMenu
-                    itemId={item.id}
-                    environmentId={environmentId}
-                    actions={actions}
-                    variant="warning-outline"
-                    open={snoozeMenuOpen}
-                    onOpenChange={onSnoozeMenuOpenChange}
-                    onSnoozeRequested={() => onBeforeRemoveSelected(itemKey)}
-                    onSnoozeSettled={(ok, token) => {
-                      if (token !== undefined) {
-                        onAfterRemoveSelected(itemKey, ok, token);
+                  <>
+                    <Button
+                      size="compact"
+                      variant="success-outline"
+                      onClick={() =>
+                        runRemovalMutation(() => actions.update({ id: item.id, status: "done" }))
+                      }
+                    >
+                      <CheckIcon aria-hidden />
+                      {gt`Done`}
+                    </Button>
+                    {snoozed ? (
+                      <Button
+                        size="compact"
+                        variant="outline"
+                        onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
+                      >
+                        <BellRingIcon aria-hidden />
+                        {gt`Wake`}
+                      </Button>
+                    ) : (
+                      <OpenItemSnoozeMenu
+                        itemId={item.id}
+                        environmentId={environmentId}
+                        actions={actions}
+                        variant="warning-outline"
+                        open={snoozeMenuOpen}
+                        onOpenChange={onSnoozeMenuOpenChange}
+                        onSnoozeRequested={() => onBeforeRemoveSelected(itemKey)}
+                        onSnoozeSettled={(ok, token) => {
+                          if (token !== undefined) {
+                            onAfterRemoveSelected(itemKey, ok, token);
+                          }
+                        }}
+                      />
+                    )}
+                    {!inProgress ? (
+                      <Button
+                        size="compact"
+                        variant="outline"
+                        onClick={() =>
+                          runRemovalMutation(() =>
+                            actions.update({ id: item.id, inProgress: true }),
+                          )
+                        }
+                      >
+                        <PlayIcon aria-hidden />
+                        {gt`In progress`}
+                      </Button>
+                    ) : null}
+                  </>
+                )
+              ) : null}
+            </div>
+          ) : null}
+
+          {canWrite || externalUrl !== null ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/40 pt-2.5 empty:hidden">
+              {canWrite && !isDone ? (
+                inProgress ? (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        runRemovalMutation(() =>
+                          actions.update({ id: item.id, direction: "needs_me", inProgress: false }),
+                        )
+                      }
+                    >
+                      <InboxIcon aria-hidden />
+                      {gt`Move to Needs you`}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        runRemovalMutation(() =>
+                          actions.update({
+                            id: item.id,
+                            direction: "waiting_on_other",
+                            inProgress: false,
+                          }),
+                        )
+                      }
+                    >
+                      <HourglassIcon aria-hidden />
+                      {gt`Move to Waiting on others`}
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      const nextDirection =
+                        item.direction === "needs_me" ? "waiting_on_other" : "needs_me";
+                      const leavesCurrentTab = item.direction !== "maybe";
+                      if (leavesCurrentTab) {
+                        runRemovalMutation(() =>
+                          actions.update({
+                            id: item.id,
+                            direction: nextDirection,
+                            inProgress: false,
+                          }),
+                        );
+                      } else {
+                        void actions.update({
+                          id: item.id,
+                          direction: nextDirection,
+                          inProgress: false,
+                        });
                       }
                     }}
-                  />
-                )}
-                <Button
-                  size="compact"
-                  variant="outline"
-                  onClick={() => {
-                    const nextDirection =
-                      item.direction === "needs_me" ? "waiting_on_other" : "needs_me";
-                    const leavesCurrentTab = item.direction !== "maybe";
-                    if (leavesCurrentTab) {
-                      runRemovalMutation(() =>
-                        actions.update({ id: item.id, direction: nextDirection }),
-                      );
-                    } else {
-                      void actions.update({ id: item.id, direction: nextDirection });
-                    }
-                  }}
-                >
-                  {item.direction === "needs_me"
-                    ? gt`Move to Waiting on others`
-                    : gt`Move to Needs you`}
-                </Button>
-                <Button
-                  size="compact"
-                  variant="destructive-outline"
-                  onClick={() => runRemovalMutation(() => actions.remove(item.id), true)}
-                >
-                  {gt`Dismiss`}
-                </Button>
-              </>
-            )
-          ) : null}
-
-          {canWrite ? (
-            <Menu>
-              <MenuTrigger
-                render={<Button size="icon-sm" variant="outline" aria-label={gt`More actions`} />}
-              >
-                <MoreHorizontalIcon aria-hidden />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem onClick={startEdit}>{gt`Edit`}</MenuItem>
-                {item.dueAt !== null && !isDone ? (
-                  <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
-                    {gt`Clear due date`}
-                  </MenuItem>
-                ) : null}
-                {!isDone ? (
-                  <MenuItem
-                    variant="destructive"
-                    onClick={() => runRemovalMutation(() => actions.remove(item.id), true)}
                   >
-                    {gt`Dismiss`}
-                  </MenuItem>
-                ) : null}
-              </MenuPopup>
-            </Menu>
-          ) : null}
+                    {item.direction === "needs_me" ? (
+                      <HourglassIcon aria-hidden />
+                    ) : (
+                      <InboxIcon aria-hidden />
+                    )}
+                    {item.direction === "needs_me"
+                      ? gt`Move to Waiting on others`
+                      : gt`Move to Needs you`}
+                  </Button>
+                )
+              ) : null}
 
-          {externalUrl !== null ? (
-            <Button size="compact" variant="outline" onClick={openExternal}>
-              {gt`Open in ${{ source: sourceName ?? "" }}`}
-              <ExternalLinkIcon aria-hidden />
-            </Button>
+              {externalUrl !== null ? (
+                <Button size="xs" variant="outline" onClick={openExternal}>
+                  <ExternalLinkIcon aria-hidden />
+                  {gt`Open in ${{ source: sourceName ?? "" }}`}
+                </Button>
+              ) : null}
+
+              {canWrite ? (
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {!isDone ? (
+                    <Button
+                      size="xs"
+                      variant="destructive-outline"
+                      onClick={() => runRemovalMutation(() => actions.remove(item.id), true)}
+                    >
+                      <Trash2Icon aria-hidden />
+                      {gt`Dismiss`}
+                    </Button>
+                  ) : null}
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <Button size="icon-xs" variant="outline" aria-label={gt`More actions`} />
+                      }
+                    >
+                      <MoreHorizontalIcon aria-hidden />
+                    </MenuTrigger>
+                    <MenuPopup align="end">
+                      <MenuItem onClick={startEdit}>
+                        <PencilIcon aria-hidden />
+                        {gt`Edit`}
+                      </MenuItem>
+                      {item.dueAt !== null && !isDone ? (
+                        <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
+                          <CalendarX2Icon aria-hidden />
+                          {gt`Clear due date`}
+                        </MenuItem>
+                      ) : null}
+                      {!isDone ? (
+                        <MenuItem
+                          variant="destructive"
+                          onClick={() => runRemovalMutation(() => actions.remove(item.id), true)}
+                        >
+                          <Trash2Icon aria-hidden />
+                          {gt`Dismiss`}
+                        </MenuItem>
+                      ) : null}
+                    </MenuPopup>
+                  </Menu>
+                </div>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}

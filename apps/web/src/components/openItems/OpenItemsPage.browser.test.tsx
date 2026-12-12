@@ -20,6 +20,14 @@ import {
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { useEffect, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -76,6 +84,7 @@ const state = vi.hoisted(() => ({
   lastWrite: null as Promise<boolean> | null,
   threads: [] as Array<Record<string, unknown>>,
   copy: vi.fn(),
+  useRealRouter: false,
 }));
 
 vi.mock(import("../../state/openItems"), async () => {
@@ -143,34 +152,58 @@ vi.mock(import("../../state/openItems"), async () => {
         ]),
       update: ({ id, ...patch }: OpenItemUpdateInput) =>
         commit(
-          state.items.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  ...patch,
-                  updatedAt: new Date(Date.parse(item.updatedAt) + 1).toISOString(),
-                  closedAt:
-                    patch.status === undefined
-                      ? item.closedAt
-                      : patch.status === "done"
-                        ? stamp()
-                        : null,
-                }
-              : item,
-          ),
+          state.items.map((item) => {
+            if (item.id !== id) return item;
+            const nextStatus = patch.status ?? item.status;
+            const nextSnoozedUntil =
+              patch.snoozedUntil !== undefined
+                ? patch.snoozedUntil
+                : patch.inProgress === true
+                  ? null
+                  : item.snoozedUntil;
+            let nextInProgressAt = item.inProgressAt ?? null;
+            if (nextStatus !== "open" || nextSnoozedUntil !== null) {
+              nextInProgressAt = null;
+            } else if (patch.inProgress === true) {
+              nextInProgressAt = item.inProgressAt ?? stamp();
+            } else if (patch.inProgress === false || patch.direction !== undefined) {
+              nextInProgressAt = null;
+            }
+            const { inProgress: _ignored, ...restPatch } = patch;
+            return {
+              ...item,
+              ...restPatch,
+              snoozedUntil: nextSnoozedUntil,
+              inProgressAt: nextInProgressAt,
+              updatedAt: new Date(Date.parse(item.updatedAt) + 1).toISOString(),
+              closedAt:
+                patch.status === undefined
+                  ? item.closedAt
+                  : patch.status === "done"
+                    ? stamp()
+                    : null,
+            };
+          }),
         ),
       remove: (id: OpenItemId) => commit(state.items.filter((item) => item.id !== id)),
     }),
   };
 });
-vi.mock(import("@tanstack/react-router"), async (original) => ({
-  ...(await original()),
-  useNavigate: (() => state.navigate) as never,
-  useRouter: (() => ({
-    state: { location: { pathname: "/open-items", search: { threadId: "thread-1" } } },
-    navigate: state.navigate,
-  })) as never,
-}));
+vi.mock(import("@tanstack/react-router"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useNavigate: ((options?: unknown) =>
+      state.useRealRouter ? actual.useNavigate(options as never) : state.navigate) as never,
+    useRouter: ((options?: unknown) =>
+      state.useRealRouter
+        ? actual.useRouter(options as never)
+        : {
+            state: { location: { pathname: "/open-items", search: { threadId: "thread-1" } } },
+            navigate: state.navigate,
+          }) as never,
+  };
+});
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   // The thread shell loads after the first render, as it does on a cold page load.
@@ -180,6 +213,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
     return ref === null || !loaded ? null : { title: "Relay timeout" };
   }) as never,
   useVisibleThreadShells: (() => state.threads) as never,
+  useThreadShells: (() => state.threads) as never,
   useProjects: (() => state.projects) as never,
 }));
 vi.mock(import("../../hooks/useCopyToClipboard"), () => ({
@@ -1906,5 +1940,210 @@ describe("OpenItemsPage", () => {
     await expect
       .element(page.getByRole("dialog", { name: "Ask agent" }).getByLabelText("Project"))
       .toHaveTextContent("No project");
+  });
+
+  it("re-enters In progress via View all route navigation after switching tabs", async () => {
+    const { Route: OpenItemsFileRoute } = await import("../../routes/_chat.open-items");
+    state.items = [
+      makeItem("ip-initial", {
+        title: "Ship database migration",
+        source: {
+          kind: "jira",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "jira:PLAT-1",
+          messageId: "m-1",
+          url: "https://jira.example.com/browse/PLAT-1",
+          excerpt: "Run database migration",
+        },
+        inProgressAt: "2026-04-06T09:00:00.000Z",
+      }),
+      makeItem("needs-initial", {
+        title: "Reply to design review",
+        source: {
+          kind: "slack",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "slack:C1",
+          messageId: "m-2",
+          url: "https://slack.example.com/archives/C1/p2",
+          excerpt: "Can you review?",
+        },
+      }),
+      makeItem("waiting-initial", {
+        title: "Wait for security review",
+        source: {
+          kind: "slack",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "slack:C2",
+          messageId: "m-3",
+          url: "https://slack.example.com/archives/C2/p3",
+          excerpt: "Waiting on security",
+        },
+        direction: "waiting_on_other",
+      }),
+    ];
+
+    state.useRealRouter = true;
+    try {
+      const rootRoute = createRootRoute({ component: () => <Outlet /> });
+      const openItemsRoute = createRoute({
+        getParentRoute: () => rootRoute,
+        path: "/open-items",
+        validateSearch: OpenItemsFileRoute.options.validateSearch,
+        component: OpenItemsFileRoute.options.component!,
+      });
+      const router = createRouter({
+        routeTree: rootRoute.addChildren([openItemsRoute]),
+        history: createMemoryHistory({ initialEntries: ["/open-items?tab=in-progress"] }),
+      });
+      await router.load();
+
+      await using screen = await render(<RouterProvider router={router} />, { router: false });
+
+      await expect
+        .element(screen.getByRole("tab", { name: /In progress/ }))
+        .toHaveAttribute("aria-selected", "true");
+
+      await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+      await expect
+        .element(screen.getByRole("tab", { name: /Needs you/ }))
+        .toHaveAttribute("aria-selected", "true");
+      expect(router.state.location.search).not.toHaveProperty("tab");
+
+      await act(async () => {
+        await router.navigate({ to: "/open-items", search: { tab: "in-progress" } });
+      });
+      await expect
+        .element(screen.getByRole("tab", { name: /In progress/ }))
+        .toHaveAttribute("aria-selected", "true");
+
+      await userEvent.click(screen.getByRole("tab", { name: /Waiting on others/ }));
+      await expect
+        .element(screen.getByRole("tab", { name: /Waiting on others/ }))
+        .toHaveAttribute("aria-selected", "true");
+      await act(async () => {
+        await router.navigate({ to: "/open-items", search: { tab: "in-progress" } });
+      });
+      await expect
+        .element(screen.getByRole("tab", { name: /In progress/ }))
+        .toHaveAttribute("aria-selected", "true");
+
+      // Ordinary tab switch preserves source filter; popover View all resets it.
+      await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Slack" }));
+      await expect
+        .element(screen.getByRole("button", { name: "Slack" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await userEvent.click(screen.getByRole("tab", { name: /Waiting on others/ }));
+      await expect
+        .element(screen.getByRole("button", { name: "Slack" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await act(async () => {
+        await router.navigate({ to: "/open-items", search: { tab: "in-progress" } });
+      });
+      await expect
+        .element(screen.getByRole("tab", { name: /In progress/ }))
+        .toHaveAttribute("aria-selected", "true");
+      await expect
+        .element(screen.getByRole("button", { name: "All" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await expect
+        .element(screen.getByRole("button", { name: /Ship database migration/ }))
+        .toBeVisible();
+
+      // Clicking View all while already on In progress with a filter active also resets the filter.
+      await userEvent.click(screen.getByRole("button", { name: "Slack" }));
+      await expect
+        .element(screen.getByRole("button", { name: "Slack" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await act(async () => {
+        await router.navigate({ to: "/open-items", search: { tab: "in-progress" } });
+      });
+      await expect
+        .element(screen.getByRole("button", { name: "All" }))
+        .toHaveAttribute("aria-pressed", "true");
+      await expect
+        .element(screen.getByRole("button", { name: /Ship database migration/ }))
+        .toBeVisible();
+    } finally {
+      state.useRealRouter = false;
+    }
+  });
+
+  it("keeps Last 7 days and Copy as Markdown visible when all open items are In progress", async () => {
+    state.items = [
+      makeItem("only-ip", {
+        title: "Migrate billing workers",
+        inProgressAt: "2026-04-06T09:00:00.000Z",
+      }),
+    ];
+
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const summary = screen.getByRole("region", { name: "Last 7 days" });
+    await expect.element(summary).toBeVisible();
+    await expect.element(summary.getByRole("button", { name: "Copy as Markdown" })).toBeVisible();
+    await expect.element(summary.getByText(/Migrate billing workers/)).toBeVisible();
+  });
+
+  it("tracks In progress items with live agent status, manual toggles, and focus routing", async () => {
+    const workThreadId = ThreadId.make("work:approval");
+    state.threads = [
+      {
+        id: workThreadId,
+        environmentId: EnvironmentId.make("primary"),
+        projectId: ProjectId.make("proj-1"),
+        title: "Investigate outage",
+        archivedAt: null,
+        deletedAt: null,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        latestRun: null,
+        runtime: {
+          status: "waiting",
+          activeRunId: null,
+          providerInstanceId: "pi",
+          providerName: "Pi",
+          lastError: null,
+          updatedAt: state.now.toISOString(),
+        },
+        remoteWorking: false,
+      },
+    ];
+    state.items = [
+      makeItem("todo-1", { title: "Review rollout checklist" }),
+      makeItem("ip-1", {
+        title: "Investigate staging outage",
+        inProgressAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+        workThreadId,
+        workRevision: "work:approval:accepted",
+      }),
+    ];
+
+    await using screen = await render(
+      <OpenItemsPage draftThreadId={null} focusItem="primary:ip-1" />,
+    );
+
+    const inProgressTab = screen.getByRole("tab", { name: /In progress/ });
+    await expect.element(inProgressTab).toHaveAttribute("aria-selected", "true");
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText("Needs approval")).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Move to Needs you" })).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "Move to Needs you" }));
+    await state.lastWrite;
+
+    await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+    await expect
+      .element(screen.getByRole("button", { name: /Investigate staging outage/ }))
+      .toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: /Review rollout checklist/ }));
+    await userEvent.click(detail.getByRole("button", { name: "In progress" }));
+    await state.lastWrite;
+
+    await userEvent.click(screen.getByRole("tab", { name: /In progress/ }));
+    await expect
+      .element(screen.getByRole("button", { name: /Review rollout checklist/ }))
+      .toBeVisible();
   });
 });

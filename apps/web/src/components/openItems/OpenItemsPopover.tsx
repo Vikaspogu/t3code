@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { agentsWaiting, openItemWorkStatus } from "@t3tools/client-runtime/state/open-items";
 import type {
   EnvironmentId,
   OpenItem,
@@ -9,10 +10,22 @@ import type {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { InboxIcon, SettingsIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  ArrowRightIcon,
+  CheckIcon,
+  ClockIcon,
+  HelpCircleIcon,
+  HourglassIcon,
+  InboxIcon,
+  Maximize2Icon,
+  MessageSquareIcon,
+  PlayCircleIcon,
+  SettingsIcon,
+  ShieldAlertIcon,
+} from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 
-import { useVisibleThreadShells } from "../../state/entities";
+import { useThreadShells, useVisibleThreadShells } from "../../state/entities";
 import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
 import {
   buildOpenItemsWatermarks,
@@ -22,6 +35,8 @@ import {
   seedOpenItemsLastSeenBatchIfUnset,
   useOpenItemsLastSeenMap,
 } from "../../state/openItemsSeen";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -39,6 +54,9 @@ import {
   OpenItemThreadLink,
   type OpenItemTitleEdit,
 } from "./OpenItemsPage";
+import { OpenItemWorkStatusBadge } from "./OpenItemsShared";
+
+const POPOVER_IN_PROGRESS_LIMIT = 3;
 /** Sidebar footer button that opens a compact Open items board. */
 export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () => void }) {
   const gt = useGT();
@@ -58,6 +76,9 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
   const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
   const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
+    scopeEnvironmentSet.has(thread.environmentId),
+  );
+  const allThreads = useThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
   const now = useOpenItemsClock(items, threads);
@@ -138,6 +159,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
             slackSocketByEnvironment={slackSocketByEnvironment}
             error={error}
             waiting={waiting}
+            threads={allThreads}
             now={now}
             lastSeenMap={lastSeenMap}
             isPending={isPending}
@@ -170,6 +192,7 @@ function OpenItemsBoard({
   slackSocketByEnvironment,
   error,
   waiting,
+  threads,
   now,
   lastSeenMap,
   isPending,
@@ -188,6 +211,7 @@ function OpenItemsBoard({
   readonly slackSocketByEnvironment?: ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus>;
   readonly error: string | null;
   readonly waiting: ReturnType<typeof agentsWaiting<EnvironmentThreadShell>>;
+  readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly now: Date;
   readonly lastSeenMap: OpenItemsLastSeenMap;
   readonly isPending: boolean;
@@ -198,17 +222,110 @@ function OpenItemsBoard({
   const navigate = useNavigate();
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, environmentIds);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
-  const groups = groupOpenItemsBoard(items, now);
-  const sections = [
-    { key: "needs-you", title: gt`Needs you`, items: groups.needsYou, tone: "urgent" as const },
+  const threadByScopedId = new Map(
+    threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
+  );
+  const resolveWorkThread = (item: OpenItem) => {
+    if (item.workThreadId == null) return undefined;
+    const itemEnvId = itemEnvironmentById?.get(item.id) ?? environmentId;
+    if (itemEnvId === null) return undefined;
+    return threadByScopedId.get(`${itemEnvId}:${item.workThreadId}`);
+  };
+  const workStatusOf = (item: OpenItem) => openItemWorkStatus(resolveWorkThread(item));
+  const groups = groupOpenItemsBoard(items, now, { workStatusOf });
+  const visibleInProgress = groups.inProgress.slice(0, POPOVER_IN_PROGRESS_LIMIT);
+  const visibleInProgressThreadKeys = new Set(
+    visibleInProgress.flatMap((item) => {
+      const workThread = resolveWorkThread(item);
+      return workThread ? [`${workThread.environmentId}:${workThread.id}`] : [];
+    }),
+  );
+  const visibleWaiting = waiting.filter(
+    ({ thread }) => !visibleInProgressThreadKeys.has(`${thread.environmentId}:${thread.id}`),
+  );
+  const sectionsBeforeInProgress = [
+    {
+      key: "needs-you",
+      title: gt`Needs you`,
+      items: groups.needsYou,
+      tone: "urgent" as const,
+      icon: <InboxIcon />,
+    },
+  ];
+  const sectionsAfterInProgress = [
     {
       key: "waiting",
       title: gt`Waiting on others`,
       items: groups.waiting,
       tone: "neutral" as const,
+      icon: <HourglassIcon />,
     },
-    { key: "later", title: gt`Later`, items: groups.later, tone: "muted" as const },
+    {
+      key: "later",
+      title: gt`Later`,
+      items: groups.later,
+      tone: "muted" as const,
+      icon: <ClockIcon />,
+    },
   ];
+  const renderSection = (section: {
+    readonly key: string;
+    readonly title: string;
+    readonly items: ReadonlyArray<OpenItem>;
+    readonly tone: "urgent" | "neutral" | "muted";
+    readonly icon: ReactNode;
+  }) =>
+    section.items.length === 0 ? null : (
+      <section key={section.key} aria-label={section.title} className="grid grid-cols-1 gap-2">
+        <OpenItemsSectionHeader
+          title={section.title}
+          count={section.items.length}
+          tone={section.tone}
+          heading="h3"
+          icon={section.icon}
+        />
+        <ul className="grid grid-cols-1 gap-2">
+          {section.items.map((item) => {
+            const itemEnvironmentId = itemEnvironmentById?.get(item.id) ?? environmentId;
+            return (
+              <OpenItemRow
+                key={`${itemEnvironmentId ?? ""}:${item.id}`}
+                item={item}
+                now={now}
+                environmentId={itemEnvironmentId}
+                actions={actions}
+                edit={edit?.id === item.id ? edit : null}
+                setEdit={setEdit}
+                layout="popover"
+                onOpenWorkThread={() => {
+                  onClosePopover();
+                  onNavigate();
+                }}
+                onViewDetail={
+                  itemEnvironmentId === null
+                    ? undefined
+                    : () => {
+                        onClosePopover();
+                        onNavigate();
+                        void navigate({
+                          to: "/open-items",
+                          search: {
+                            focusItem: openItemSelectionKey(itemEnvironmentId, item.id),
+                          },
+                        });
+                      }
+                }
+                isNew={isOpenItemUnseen(
+                  item,
+                  lookupOpenItemsLastSeenAt(lastSeenMap, itemEnvironmentId),
+                  now,
+                )}
+              />
+            );
+          })}
+        </ul>
+      </section>
+    );
   const go = (to: "/open-items" | "/settings/scheduled-tasks") => {
     onClosePopover();
     onNavigate();
@@ -216,23 +333,20 @@ function OpenItemsBoard({
   };
   return (
     <div className="grid max-h-[min(72vh,580px)] grid-cols-1 gap-3.5 overflow-y-auto">
-      <header className="flex items-center gap-1 border-b border-border/60 pb-2.5">
+      <header className="flex items-center gap-1.5 border-b border-border/60 pb-2.5">
+        <InboxIcon aria-hidden className="size-4 shrink-0 text-primary" />
         <h2 className="font-semibold text-sm tracking-tight">{gt`Open items`}</h2>
-        <Button
-          size="xs"
-          variant="ghost-muted"
-          className="ml-auto"
-          onClick={() => go("/open-items")}
-        >
+        <Button size="xs" variant="outline" className="ml-auto" onClick={() => go("/open-items")}>
+          <Maximize2Icon aria-hidden />
           {gt`Open full page`}
         </Button>
         <Button
           size="icon-xs"
-          variant="ghost-muted"
+          variant="outline"
           aria-label={gt`Open items settings`}
           onClick={() => go("/settings/scheduled-tasks")}
         >
-          <SettingsIcon />
+          <SettingsIcon aria-hidden />
         </Button>
       </header>
       {error ? (
@@ -243,16 +357,16 @@ function OpenItemsBoard({
           {error}
         </p>
       ) : null}
-      {waiting.length > 0 ? (
+      {visibleWaiting.length > 0 ? (
         <section aria-label={gt`Agents waiting`} className="grid grid-cols-1 gap-2">
           <OpenItemsSectionHeader
             title={gt`Agents waiting`}
-            count={waiting.length}
+            count={visibleWaiting.length}
             tone="urgent"
             heading="h3"
           />
           <ul className="grid grid-cols-1 gap-1.5">
-            {waiting.map(({ thread, reason }) => (
+            {visibleWaiting.map(({ thread, reason }) => (
               <li
                 key={`${thread.environmentId}:${thread.id}`}
                 className="flex min-w-0 items-center gap-2 rounded-lg border border-destructive/25 bg-destructive/6 px-2.5 py-2 text-sm"
@@ -263,6 +377,11 @@ function OpenItemsBoard({
                   className="font-medium text-foreground"
                 />
                 <Badge variant="error" size="sm" className="ml-auto shrink-0">
+                  {reason === "approval" ? (
+                    <ShieldAlertIcon aria-hidden />
+                  ) : (
+                    <HelpCircleIcon aria-hidden />
+                  )}
                   {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
                 </Badge>
               </li>
@@ -270,62 +389,123 @@ function OpenItemsBoard({
           </ul>
         </section>
       ) : null}
-      {sections.map((section) =>
-        section.items.length === 0 ? null : (
-          <section key={section.key} aria-label={section.title} className="grid grid-cols-1 gap-2">
-            <OpenItemsSectionHeader
-              title={section.title}
-              count={section.items.length}
-              tone={section.tone}
-              heading="h3"
-            />
-            <ul className="grid grid-cols-1 gap-2">
-              {section.items.map((item) => {
-                const itemEnvironmentId = itemEnvironmentById?.get(item.id) ?? environmentId;
-                return (
-                  <OpenItemRow
-                    key={`${itemEnvironmentId ?? ""}:${item.id}`}
-                    item={item}
-                    now={now}
-                    environmentId={itemEnvironmentId}
-                    actions={actions}
-                    edit={edit?.id === item.id ? edit : null}
-                    setEdit={setEdit}
-                    layout="popover"
-                    onOpenWorkThread={() => {
+      {sectionsBeforeInProgress.map(renderSection)}
+      {groups.inProgress.length > 0 ? (
+        <section aria-label={gt`In progress`} className="grid grid-cols-1 gap-2">
+          <OpenItemsSectionHeader
+            title={gt`In progress`}
+            count={groups.inProgress.length}
+            tone="active"
+            heading="h3"
+            icon={<PlayCircleIcon />}
+            trailing={
+              groups.inProgress.length > POPOVER_IN_PROGRESS_LIMIT ? (
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  className="ml-auto"
+                  onClick={() => {
+                    onClosePopover();
+                    onNavigate();
+                    void navigate({
+                      to: "/open-items",
+                      search: { tab: "in-progress" },
+                    });
+                  }}
+                >
+                  {gt`View all ${{ count: groups.inProgress.length }}`}
+                  <ArrowRightIcon aria-hidden />
+                </Button>
+              ) : null
+            }
+          />
+          <ul className="grid grid-cols-1 gap-1.5">
+            {visibleInProgress.map((item) => {
+              const itemEnvironmentId = itemEnvironmentById?.get(item.id) ?? environmentId;
+              const workThread = resolveWorkThread(item);
+              const status = openItemWorkStatus(workThread);
+              const canWrite = actions.canWriteItem
+                ? actions.canWriteItem(item.id)
+                : actions.canWrite;
+              return (
+                <li
+                  key={`${itemEnvironmentId ?? ""}:${item.id}`}
+                  className="flex min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-card/35 px-2.5 py-2"
+                >
+                  <button
+                    type="button"
+                    className="grid min-w-0 flex-1 grid-cols-1 gap-0.5 text-left"
+                    onClick={() => {
+                      if (itemEnvironmentId === null) {
+                        go("/open-items");
+                        return;
+                      }
                       onClosePopover();
                       onNavigate();
+                      void navigate({
+                        to: "/open-items",
+                        search: {
+                          focusItem: openItemSelectionKey(itemEnvironmentId, item.id),
+                        },
+                      });
                     }}
-                    onViewDetail={
-                      itemEnvironmentId === null
-                        ? undefined
-                        : () => {
-                            onClosePopover();
-                            onNavigate();
-                            void navigate({
-                              to: "/open-items",
-                              search: {
-                                focusItem: openItemSelectionKey(itemEnvironmentId, item.id),
-                              },
-                            });
-                          }
-                    }
-                    isNew={isOpenItemUnseen(
-                      item,
-                      lookupOpenItemsLastSeenAt(lastSeenMap, itemEnvironmentId),
-                      now,
-                    )}
-                  />
-                );
-              })}
-            </ul>
-          </section>
-        ),
-      )}
+                  >
+                    <span className="min-w-0 truncate font-medium text-foreground text-sm leading-snug">
+                      {item.title}
+                    </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+                      <OpenItemWorkStatusBadge status={status} />
+                      {item.inProgressAt != null ? (
+                        <span className="shrink-0 tabular-nums">
+                          {gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`}
+                        </span>
+                      ) : null}
+                    </span>
+                  </button>
+                  {workThread !== undefined ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => {
+                        onClosePopover();
+                        onNavigate();
+                        void navigate({
+                          to: "/$environmentId/$threadId",
+                          params: buildThreadRouteParams(
+                            scopeThreadRef(workThread.environmentId, workThread.id),
+                          ),
+                        });
+                      }}
+                    >
+                      <MessageSquareIcon aria-hidden />
+                      {gt`Open thread`}
+                    </Button>
+                  ) : canWrite ? (
+                    <Button
+                      size="xs"
+                      variant="success-outline"
+                      className="shrink-0"
+                      onClick={() => void actions.update({ id: item.id, status: "done" })}
+                    >
+                      <CheckIcon aria-hidden />
+                      {gt`Done`}
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
+      {sectionsAfterInProgress.map(renderSection)}
       {!isPending &&
       !error &&
-      waiting.length === 0 &&
-      sections.every((section) => section.items.length === 0) ? (
+      visibleWaiting.length === 0 &&
+      groups.inProgress.length === 0 &&
+      groups.needsYou.length === 0 &&
+      groups.waiting.length === 0 &&
+      groups.later.length === 0 ? (
         <p className="py-2 text-center text-muted-foreground text-xs">{gt`Nothing open`}</p>
       ) : null}
       <OpenItemsSourceHealth

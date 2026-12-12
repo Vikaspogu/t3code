@@ -839,3 +839,61 @@ describe("GitHub and GitLab Open items helpers", () => {
     ).toBeNull();
   });
 });
+
+describe("In progress grouping, badge, and unseen rules", () => {
+  const now = new Date(2026, 11, 3, 12, 0);
+
+  it("moves awake in-progress items into inProgress, sorts attention first, and excludes them from badge and unseen", () => {
+    const seenAt = new Date(2026, 11, 3, 10, 0).getTime();
+    const needsMe = item("needs-1", {
+      direction: "needs_me",
+      createdAt: iso(new Date(2026, 11, 3, 11, 0)),
+    });
+    const inProgressWorking = item("ip-working", {
+      direction: "needs_me",
+      dueAt: iso(new Date(2026, 11, 2, 12, 0)),
+      inProgressAt: iso(new Date(2026, 11, 3, 9, 0)),
+      createdAt: iso(new Date(2026, 11, 3, 11, 10)),
+    });
+    const inProgressAttention = item("ip-approval", {
+      direction: "waiting_on_other",
+      inProgressAt: iso(new Date(2026, 11, 3, 10, 30)),
+      createdAt: iso(new Date(2026, 11, 3, 11, 20)),
+    });
+    const inProgressFinished = item("ip-finished", {
+      direction: "needs_me",
+      inProgressAt: iso(new Date(2026, 11, 3, 9, 30)),
+    });
+    const waiting = item("waiting-1", { direction: "waiting_on_other" });
+    const all = [needsMe, inProgressFinished, inProgressAttention, inProgressWorking, waiting];
+
+    const statusById = new Map<string, "needs_approval" | "working" | "finished">([
+      ["ip-approval", "needs_approval"],
+      ["ip-working", "working"],
+      ["ip-finished", "finished"],
+    ]);
+    const groups = groupOpenItemsBoard(all, now, {
+      workStatusOf: (entry) => statusById.get(entry.id) ?? null,
+    });
+    expect(groups.needsYou.map((entry) => entry.id)).toEqual(["needs-1"]);
+    expect(groups.waiting.map((entry) => entry.id)).toEqual(["waiting-1"]);
+    expect(groups.inProgress.map((entry) => entry.id)).toEqual([
+      "ip-approval",
+      "ip-working",
+      "ip-finished",
+    ]);
+
+    expect(isOpenItemUnseen(needsMe, seenAt, now)).toBe(true);
+    expect(isOpenItemUnseen(inProgressWorking, seenAt, now)).toBe(false);
+    expect(openItemsBoardBadge(all, 0, now, () => seenAt)).toEqual({
+      count: 1,
+      unseenCount: 1,
+      urgent: false,
+    });
+    expect(openItemsBoardBadge(all, 1, now, () => seenAt)).toEqual({
+      count: 2,
+      unseenCount: 1,
+      urgent: true,
+    });
+  });
+});

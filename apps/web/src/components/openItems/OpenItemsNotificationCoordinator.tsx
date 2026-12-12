@@ -36,6 +36,7 @@ function isActionableUnseen(item: OpenItem, lastSeenAt: number | null, now: Date
   return lastSeenAt === null
     ? item.status === "open" &&
         item.direction === "needs_me" &&
+        item.inProgressAt == null &&
         (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now.getTime())
     : isOpenItemUnseen(item, lastSeenAt, now);
 }

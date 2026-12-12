@@ -1,8 +1,11 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentsWaiting,
+  isOpenItemInProgress,
   openItemDueAtFromLocalDate,
   openItemsWeek,
+  openItemWorkNeedsAttention,
+  openItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   type EnvironmentId,
@@ -13,7 +16,22 @@ import {
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { Schema } from "effect";
-import { PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  BarChart3Icon,
+  CheckCircle2Icon,
+  CheckIcon,
+  ClockIcon,
+  CopyIcon,
+  HelpCircleIcon,
+  HourglassIcon,
+  InboxIcon,
+  PlayCircleIcon,
+  PlusIcon,
+  ShieldAlertIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "lucide-react";
 import { T, useGT } from "gt-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
@@ -32,7 +50,7 @@ import {
   type OpenItemsLastSeenMap,
   readOpenItemsLastSeenMap,
 } from "../../state/openItemsSeen";
-import { useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
+import { useQuietThreadShell, useThreadShells, useVisibleThreadShells } from "../../state/entities";
 import {
   useOpenItemActions,
   useOpenItems,
@@ -41,7 +59,7 @@ import {
 } from "../../state/openItems";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { SidebarInset } from "../ui/sidebar";
@@ -75,6 +93,7 @@ import {
   type OpenItemActions,
   OpenItemRow,
   OpenItemsSectionHeader,
+  OpenItemSourceIcon,
   OpenItemsSourceHealth,
   OpenItemThreadLink,
   type OpenItemTitleEdit,
@@ -103,7 +122,7 @@ const OpenItemPriorityOverridesSchema = Schema.Record(
 
 const EMPTY_PRIORITY_OVERRIDES: OpenItemPriorityOverrides = {};
 
-const TAB_ORDER: ReadonlyArray<OpenItemsTab> = ["needs-you", "waiting", "done"];
+const TAB_ORDER: ReadonlyArray<OpenItemsTab> = ["needs-you", "in-progress", "waiting", "done"];
 
 interface RemovalIntent {
   readonly token: number;
@@ -123,9 +142,13 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 export function OpenItemsPage({
   draftThreadId,
   focusItem,
+  initialTab,
+  onClearUrlTab,
 }: {
   readonly draftThreadId: ThreadId | null;
   readonly focusItem?: string | undefined;
+  readonly initialTab?: OpenItemsTab | undefined;
+  readonly onClearUrlTab?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const {
@@ -145,6 +168,9 @@ export function OpenItemsPage({
   const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
   const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
+    scopeEnvironmentSet.has(thread.environmentId),
+  );
+  const allThreads = useThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
   const [priorityOverrides, setPriorityOverrides] = useLocalStorage<
@@ -182,9 +208,40 @@ export function OpenItemsPage({
     };
   }, [items, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
 
-  const [explicitTab, setActiveTab] = useState<OpenItemsTab | null>(null);
+  const [tabState, setTabState] = useState<{
+    readonly syncedInitialTab: OpenItemsTab | undefined;
+    readonly explicitTab: OpenItemsTab | null;
+    readonly pendingUrlClear: boolean;
+  }>({
+    syncedInitialTab: initialTab,
+    explicitTab: null,
+    pendingUrlClear: false,
+  });
   const [sourceFilter, setSourceFilter] = useState<OpenItemsSourceFilter>("all");
   const [page, setPage] = useState(1);
+  const routeTabChanged = tabState.syncedInitialTab !== initialTab;
+  if (routeTabChanged) {
+    if (tabState.pendingUrlClear && initialTab === undefined) {
+      setTabState({
+        syncedInitialTab: undefined,
+        explicitTab: tabState.explicitTab,
+        pendingUrlClear: false,
+      });
+    } else {
+      setTabState({
+        syncedInitialTab: initialTab,
+        explicitTab: null,
+        pendingUrlClear: false,
+      });
+      if (sourceFilter !== "all") setSourceFilter("all");
+      if (page !== 1) setPage(1);
+    }
+  }
+  const explicitTab = routeTabChanged
+    ? tabState.pendingUrlClear && initialTab === undefined
+      ? tabState.explicitTab
+      : null
+    : tabState.explicitTab;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusItem ?? null);
   const [detailOpen, setDetailOpen] = useState(focusItem !== undefined);
   const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemPriority>>(
@@ -232,18 +289,32 @@ export function OpenItemsPage({
     explicitTab ??
     (focusedItem?.status === "done"
       ? "done"
-      : focusedItem?.direction === "waiting_on_other"
-        ? "waiting"
-        : "needs-you");
+      : focusedItem !== undefined && isOpenItemInProgress(focusedItem, now)
+        ? "in-progress"
+        : focusedItem?.direction === "waiting_on_other"
+          ? "waiting"
+          : (initialTab ?? "needs-you"));
+
+  const threadByScopedId = new Map(
+    allThreads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
+  );
+  const workStatusOf = (item: OpenItem) => {
+    if (item.workThreadId == null) return null;
+    const itemEnvId = resolveEnvironmentId(item);
+    if (itemEnvId === null) return null;
+    return openItemWorkStatus(threadByScopedId.get(`${itemEnvId}:${item.workThreadId}`));
+  };
 
   const origins = openItemsFilterOrigins(items, sourceHealth);
   const effectiveFilter =
     sourceFilter === "all" || origins.includes(sourceFilter) ? sourceFilter : "all";
   const filteredItems = filterOpenItemsBySource(items, effectiveFilter);
-  const board = groupOpenItemsBoard(filteredItems, now);
-  const waitingThreads =
+  const board = groupOpenItemsBoard(filteredItems, now, { workStatusOf });
+  const inProgressHasAttention = board.inProgress.some((item) =>
+    openItemWorkNeedsAttention(workStatusOf(item)),
+  );
+  const rawWaitingThreads =
     effectiveFilter === "all" || effectiveFilter === "t3" ? agentsWaiting(threads, now) : [];
-
   const needsYouByPriority = groupNeedsYouByPriority(
     board.needsYou,
     now,
@@ -274,21 +345,46 @@ export function OpenItemsPage({
     today: needsYouByPriority.today.length,
     low: needsYouByPriority.low.length,
   };
+  const inProgressPage = paginateOpenItems(board.inProgress, page);
   const waitingPage = paginateOpenItems(board.waiting, page);
   const donePage = paginateOpenItems(doneProjection.entries, page);
   const pagedDoneProjection = {
     ...doneProjection,
     entries: donePage.items,
   };
+  const visibleInProgressThreadKeys =
+    activeTab === "in-progress"
+      ? new Set(
+          inProgressPage.items.flatMap((item) => {
+            if (item.workThreadId == null) return [];
+            const itemEnvId = resolveEnvironmentId(item);
+            if (itemEnvId === null) return [];
+            return threadByScopedId.has(`${itemEnvId}:${item.workThreadId}`)
+              ? [`${itemEnvId}:${item.workThreadId}`]
+              : [];
+          }),
+        )
+      : new Set<string>();
+  const waitingThreads = rawWaitingThreads.filter(
+    ({ thread }) => !visibleInProgressThreadKeys.has(`${thread.environmentId}:${thread.id}`),
+  );
   const activePagination: OpenItemsPageSlice<unknown> =
-    activeTab === "needs-you" ? needsYouPage : activeTab === "waiting" ? waitingPage : donePage;
+    activeTab === "needs-you"
+      ? needsYouPage
+      : activeTab === "in-progress"
+        ? inProgressPage
+        : activeTab === "waiting"
+          ? waitingPage
+          : donePage;
 
   const allVisibleItems: OpenItem[] =
     activeTab === "needs-you"
       ? visibleNeedsYouEntries.map((entry) => entry.item)
-      : activeTab === "waiting"
-        ? [...board.waiting]
-        : doneProjection.entries.map((entry) => entry.item);
+      : activeTab === "in-progress"
+        ? [...board.inProgress]
+        : activeTab === "waiting"
+          ? [...board.waiting]
+          : doneProjection.entries.map((entry) => entry.item);
 
   const allVisibleKeys = allVisibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
@@ -299,9 +395,11 @@ export function OpenItemsPage({
   const visibleItems: OpenItem[] =
     activeTab === "needs-you"
       ? needsYouPage.items.map((entry) => entry.item)
-      : activeTab === "waiting"
-        ? [...waitingPage.items]
-        : donePage.items.map((entry) => entry.item);
+      : activeTab === "in-progress"
+        ? [...inProgressPage.items]
+        : activeTab === "waiting"
+          ? [...waitingPage.items]
+          : donePage.items.map((entry) => entry.item);
 
   const visibleKeys = visibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
@@ -309,7 +407,7 @@ export function OpenItemsPage({
   const visibleKeySet = new Set(visibleKeys);
 
   const allInspectableByKey = new Map<string, OpenItem>();
-  for (const item of [...board.needsYou, ...board.waiting, ...board.later]) {
+  for (const item of [...board.needsYou, ...board.inProgress, ...board.waiting, ...board.later]) {
     allInspectableByKey.set(openItemSelectionKey(resolveEnvironmentId(item), item.id), item);
   }
   for (const entry of doneProjection.entries) {
@@ -346,6 +444,10 @@ export function OpenItemsPage({
   const selectedEnvironmentId = selectedItem === null ? null : resolveEnvironmentId(selectedItem);
   const selectedDoneMeta =
     effectiveSelectedKey === null ? null : (doneEntryByKey.get(effectiveSelectedKey) ?? null);
+  const selectedWorkStatus =
+    selectedItem !== null && isOpenItemInProgress(selectedItem, now)
+      ? workStatusOf(selectedItem)
+      : null;
   const selectedPriorityInfo =
     selectedItem !== null && effectiveSelectedKey !== null
       ? resolveOpenItemPriority(selectedItem, now, priorityOverrides[effectiveSelectedKey])
@@ -376,7 +478,12 @@ export function OpenItemsPage({
   const selectTab = (nextTab: OpenItemsTab) => {
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
-    setActiveTab(nextTab);
+    setTabState({
+      syncedInitialTab: initialTab,
+      explicitTab: nextTab,
+      pendingUrlClear: initialTab !== undefined,
+    });
+    if (initialTab !== undefined) onClearUrlTab?.();
     setPage(1);
     setSelectedKey(null);
     setDetailOpen(false);
@@ -384,9 +491,20 @@ export function OpenItemsPage({
     setRemovalIntent(null);
   };
 
+  const clearUrlTab = () => {
+    if (initialTab === undefined) return;
+    setTabState({
+      syncedInitialTab: initialTab,
+      explicitTab: activeTab,
+      pendingUrlClear: true,
+    });
+    onClearUrlTab?.();
+  };
+
   const handlePageChange = (nextPage: number) => {
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
+    clearUrlTab();
     setPage(nextPage);
     setSelectedKey(null);
     setDetailOpen(false);
@@ -497,7 +615,13 @@ export function OpenItemsPage({
   };
 
   const handleBeforeRemoveSelected = (key: string): number => {
-    if (key === focusItem && explicitTab === null) setActiveTab(activeTab);
+    if (key === focusItem && explicitTab === null) {
+      setTabState({
+        syncedInitialTab: initialTab,
+        explicitTab: activeTab,
+        pendingUrlClear: false,
+      });
+    }
     const token = ++removalTokenRef.current;
     setSnoozeMenuTarget(null);
     const active = document.activeElement;
@@ -693,6 +817,7 @@ export function OpenItemsPage({
       if (nextKey !== null) {
         const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
         if (nextPage !== activePagination.page) {
+          clearUrlTab();
           setPage(nextPage);
         }
         if (nextKey !== effectiveSelectedKey) {
@@ -722,6 +847,7 @@ export function OpenItemsPage({
       if (nextKey !== null) {
         const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
         if (nextPage !== activePagination.page) {
+          clearUrlTab();
           setPage(nextPage);
         }
         if (nextKey !== effectiveSelectedKey) {
@@ -877,6 +1003,7 @@ export function OpenItemsPage({
 
   const tabLabels: Record<OpenItemsTab, { readonly label: string; readonly count: number }> = {
     "needs-you": { label: gt`Needs you`, count: board.needsYou.length },
+    "in-progress": { label: gt`In progress`, count: board.inProgress.length },
     waiting: { label: gt`Waiting on others`, count: board.waiting.length },
     done: { label: gt`Done`, count: doneProjection.entries.length },
   };
@@ -975,21 +1102,54 @@ export function OpenItemsPage({
                           tabIndex={selected ? 0 : -1}
                           onClick={() => selectTab(tabId)}
                           className={cn(
-                            "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 font-medium text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                             selected
-                              ? "bg-accent text-foreground"
+                              ? "bg-background text-foreground shadow-xs dark:bg-accent"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
+                          {tabId === "needs-you" ? (
+                            <InboxIcon aria-hidden className="size-3.5 shrink-0" />
+                          ) : tabId === "in-progress" ? (
+                            <PlayCircleIcon
+                              aria-hidden
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                inProgressHasAttention
+                                  ? "text-warning-foreground"
+                                  : meta.count > 0
+                                    ? "text-info-foreground"
+                                    : undefined,
+                              )}
+                            />
+                          ) : tabId === "waiting" ? (
+                            <HourglassIcon aria-hidden className="size-3.5 shrink-0" />
+                          ) : (
+                            <CheckCircle2Icon aria-hidden className="size-3.5 shrink-0" />
+                          )}
+                          {tabId === "in-progress" && inProgressHasAttention ? (
+                            <span
+                              aria-hidden
+                              className="size-1.5 shrink-0 rounded-full bg-warning"
+                            />
+                          ) : null}
                           <span>{meta.label}</span>
                           <Badge
                             size="sm"
                             variant={
                               tabId === "needs-you" && meta.count > 0
                                 ? "error"
-                                : selected
-                                  ? "secondary"
-                                  : "outline"
+                                : tabId === "in-progress" && inProgressHasAttention
+                                  ? "warning"
+                                  : tabId === "in-progress" && meta.count > 0
+                                    ? "info"
+                                    : tabId === "waiting" && meta.count > 0
+                                      ? "warning"
+                                      : tabId === "done" && meta.count > 0
+                                        ? "success"
+                                        : selected
+                                          ? "secondary"
+                                          : "outline"
                             }
                           >
                             <span className="tabular-nums">{meta.count}</span>
@@ -1003,7 +1163,7 @@ export function OpenItemsPage({
                     {sourceAlertLabel !== null ? (
                       <Button
                         type="button"
-                        size="xs"
+                        size="compact"
                         variant="warning-outline"
                         onClick={scrollToSources}
                       >
@@ -1015,7 +1175,7 @@ export function OpenItemsPage({
                     {actions.canWrite && environmentId !== null ? (
                       <Button
                         type="button"
-                        size="xs"
+                        size="compact"
                         variant={addOpen ? "outline" : "default"}
                         aria-expanded={addOpen}
                         onClick={() => setAddOpen((open) => !open)}
@@ -1049,6 +1209,7 @@ export function OpenItemsPage({
                         const value = next[0] as OpenItemsSourceFilter | undefined;
                         pendingRemovalsRef.current.clear();
                         navigationVersionRef.current += 1;
+                        clearUrlTab();
                         setSourceFilter(value ?? "all");
                         setPage(1);
                         setSelectedKey(null);
@@ -1059,6 +1220,10 @@ export function OpenItemsPage({
                       <Toggle value="all">{gt`All`}</Toggle>
                       {origins.map((origin) => (
                         <Toggle key={origin} value={origin}>
+                          <OpenItemSourceIcon
+                            source={origin === "t3" ? null : origin}
+                            className="size-3 shrink-0"
+                          />
                           {origin === "t3" ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[origin]}
                         </Toggle>
                       ))}
@@ -1101,6 +1266,11 @@ export function OpenItemsPage({
                             className="min-w-0 flex-1 font-medium text-foreground text-sm"
                           />
                           <Badge size="sm" variant="error" className="shrink-0">
+                            {reason === "approval" ? (
+                              <ShieldAlertIcon aria-hidden />
+                            ) : (
+                              <HelpCircleIcon aria-hidden />
+                            )}
                             {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
                           </Badge>
                           <span className="shrink-0 text-muted-foreground tabular-nums">
@@ -1136,6 +1306,8 @@ export function OpenItemsPage({
                       sourceFilter={effectiveFilter}
                       needsYouByPriority={pagedNeedsYouByPriority}
                       needsYouBandTotals={needsYouBandTotals}
+                      inProgressItems={inProgressPage.items}
+                      workStatusOf={workStatusOf}
                       waitingItems={waitingPage.items}
                       doneProjection={pagedDoneProjection}
                       pagination={activePagination}
@@ -1148,6 +1320,7 @@ export function OpenItemsPage({
                       selectedPriority={selectedPriorityInfo?.priority ?? null}
                       selectedIsManualPriority={selectedPriorityInfo?.isManual ?? false}
                       selectedDoneMeta={selectedDoneMeta}
+                      selectedWorkStatus={selectedWorkStatus}
                       detailOpen={effectiveDetailOpen}
                       collapsedBands={collapsedBands}
                       onToggleBand={handleToggleBand}
@@ -1208,7 +1381,7 @@ function OpenItemsWeekSummary({
     { key: "needs-me", label: gt`Still need you`, items: week.needsMe },
     { key: "waiting", label: gt`Waiting on others`, items: week.waitingOnOther },
   ];
-  if (tiles.every((tile) => tile.items.length === 0)) return null;
+  if (tiles.every((tile) => tile.items.length === 0) && week.openLongest.length === 0) return null;
   const markdown = [
     `## ${gt`Last 7 days`}`,
     ...[...tiles, { key: "longest", label: gt`Open the longest`, items: week.openLongest }].flatMap(
@@ -1231,43 +1404,85 @@ function OpenItemsWeekSummary({
       className="flex h-full flex-col gap-3 rounded-xl border border-border/65 bg-card/35 p-3.5"
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="font-medium text-muted-foreground text-xs">{gt`Last 7 days`}</h2>
-        <Button
-          size="xs"
-          variant="ghost-muted"
-          onClick={() => copyToClipboard(markdown, undefined)}
-        >
+        <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+          <BarChart3Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>{gt`Last 7 days`}</span>
+        </h2>
+        <Button size="xs" variant="outline" onClick={() => copyToClipboard(markdown, undefined)}>
+          {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
           {isCopied ? gt`Copied` : gt`Copy as Markdown`}
         </Button>
       </div>
       <dl className="grid grid-cols-3 gap-2">
-        {tiles.map((tile) => (
-          <div
-            key={tile.key}
-            className="grid gap-1 rounded-lg border border-border/60 bg-background/60 px-3 py-2"
-          >
-            <dt className="truncate text-muted-foreground text-xs">{tile.label}</dt>
-            <dd
+        {tiles.map((tile) => {
+          const active = tile.items.length > 0;
+          return (
+            <div
+              key={tile.key}
               className={cn(
-                "font-semibold text-xl tabular-nums tracking-tight",
-                tile.key === "needs-me" && tile.items.length > 0
-                  ? "text-destructive-foreground"
-                  : tile.key === "closed" && tile.items.length > 0
-                    ? "text-success-foreground"
-                    : "text-foreground",
+                "grid gap-1 rounded-lg border px-2.5 py-2 transition-colors",
+                tile.key === "needs-me" && active
+                  ? "border-destructive/25 bg-destructive/6"
+                  : tile.key === "closed" && active
+                    ? "border-success/25 bg-success/6"
+                    : tile.key === "waiting" && active
+                      ? "border-warning/25 bg-warning/6"
+                      : "border-border/60 bg-background/60",
               )}
             >
-              {tile.items.length}
-            </dd>
-          </div>
-        ))}
+              <dt className="flex items-center gap-1 truncate font-medium text-2xs text-muted-foreground">
+                {tile.key === "closed" ? (
+                  <CheckCircle2Icon
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0",
+                      active ? "text-success-foreground" : "text-muted-foreground/70",
+                    )}
+                  />
+                ) : tile.key === "needs-me" ? (
+                  <InboxIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0",
+                      active ? "text-destructive-foreground" : "text-muted-foreground/70",
+                    )}
+                  />
+                ) : (
+                  <HourglassIcon
+                    aria-hidden
+                    className={cn(
+                      "size-3 shrink-0",
+                      active ? "text-warning-foreground" : "text-muted-foreground/70",
+                    )}
+                  />
+                )}
+                <span className="truncate">{tile.label}</span>
+              </dt>
+              <dd
+                className={cn(
+                  "font-semibold text-xl tabular-nums tracking-tight",
+                  tile.key === "needs-me" && active
+                    ? "text-destructive-foreground"
+                    : tile.key === "closed" && active
+                      ? "text-success-foreground"
+                      : tile.key === "waiting" && active
+                        ? "text-warning-foreground"
+                        : "text-foreground",
+                )}
+              >
+                {tile.items.length}
+              </dd>
+            </div>
+          );
+        })}
       </dl>
       {week.openLongest.length > 0 ? (
         <Tooltip>
           <TooltipTrigger
             render={
-              <p className="truncate rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
-                {gt`Open the longest: ${{ items: longestList }}`}
+              <p className="flex items-center gap-1.5 truncate rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
+                <ClockIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">{gt`Open the longest: ${{ items: longestList }}`}</span>
               </p>
             }
           />
@@ -1275,10 +1490,11 @@ function OpenItemsWeekSummary({
         </Tooltip>
       ) : null}
       {week.closed.length > 0 ? (
-        <div className="mt-auto flex items-center justify-end text-xs">
-          <InlineButton tone="muted" onClick={onViewDone}>
+        <div className="mt-auto flex items-center justify-end">
+          <Button size="xs" variant="ghost-muted" onClick={onViewDone}>
             {gt`View in Done`}
-          </InlineButton>
+            <ArrowRightIcon aria-hidden />
+          </Button>
         </div>
       ) : null}
     </section>
@@ -1373,6 +1589,7 @@ function OpenItemAddForm({
           size="sm"
           disabled={pending || dueDateInvalid || title.trim().length === 0}
         >
+          <PlusIcon aria-hidden />
           {gt`Add`}
         </Button>
       </div>
