@@ -5,6 +5,8 @@ import {
   nextThreadWake,
   openItemDueState,
   openItemLinkHost,
+  openItemWorkStatus,
+  type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   isAtomCommandInterrupted,
@@ -41,7 +43,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { useVisibleThreadShells } from "../../state/entities";
+import { useThreadShells, useVisibleThreadShells } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -91,9 +93,36 @@ function SourceBadge({ source }: { readonly source: OpenItemSourceFilter }) {
   );
 }
 
+function WorkStatusBadge({ status }: { readonly status: OpenItemWorkStatus | null }) {
+  const gt = useGT();
+  if (status === null) return null;
+  const label =
+    status === "needs_approval"
+      ? gt`Needs approval`
+      : status === "needs_input"
+        ? gt`Needs answer`
+        : status === "failed"
+          ? gt`Agent failed`
+          : status === "working"
+            ? gt`Agent working`
+            : gt`Agent finished`;
+  const toneClassName =
+    status === "needs_approval" || status === "needs_input"
+      ? "bg-warning/20 text-warning-foreground"
+      : status === "failed"
+        ? "bg-danger/15 text-danger-foreground"
+        : "bg-subtle text-foreground";
+  return (
+    <Text textRole="caption" className={`rounded-full px-2 py-0.5 font-t3-medium ${toneClassName}`}>
+      {label}
+    </Text>
+  );
+}
 function OpenItemRow({
   item,
   environmentId,
+  inProgress,
+  workStatus,
   needsReview,
   overdue,
   dueLabel,
@@ -102,9 +131,12 @@ function OpenItemRow({
   onUpdate,
   onDismiss,
   onOpenThread,
+  onOpenWorkThread,
 }: {
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId;
+  readonly inProgress: boolean;
+  readonly workStatus: OpenItemWorkStatus | null;
   readonly needsReview: boolean;
   readonly overdue: boolean;
   readonly dueLabel: string | null;
@@ -114,9 +146,11 @@ function OpenItemRow({
     status?: OpenItem["status"];
     snoozedUntil?: string | null;
     direction?: OpenItem["direction"];
+    inProgress?: boolean;
   }) => void;
   readonly onDismiss: () => void;
   readonly onOpenThread: (() => void) | null;
+  readonly onOpenWorkThread: (() => void) | null;
 }) {
   const gt = useGT();
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
@@ -134,6 +168,7 @@ function OpenItemRow({
     <View>
       <View className="flex-row flex-wrap items-center gap-2 px-4 pt-3">
         <SourceBadge source={source} />
+        {inProgress ? <WorkStatusBadge status={workStatus} /> : null}
         {linkHost !== null ? (
           <Text textRole="caption" className="text-foreground-muted">
             {linkHost}
@@ -199,16 +234,51 @@ function OpenItemRow({
             ) : (
               <Button size="compact" label={gt`Snooze`} disabled={busy} onPress={snooze} />
             )}
-            {needsReview && !done ? (
+            {!done && snoozedUntilLabel === null && !inProgress ? (
+              <Button
+                size="compact"
+                tone="text"
+                label={gt`In progress`}
+                disabled={busy}
+                onPress={() => onUpdate({ inProgress: true })}
+              />
+            ) : null}
+            {!done && inProgress ? (
+              <>
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={gt`Move to Needs you`}
+                  disabled={busy}
+                  onPress={() => onUpdate({ direction: "needs_me", inProgress: false })}
+                />
+                <Button
+                  size="compact"
+                  tone="text"
+                  label={gt`Waiting on others`}
+                  disabled={busy}
+                  onPress={() => onUpdate({ direction: "waiting_on_other", inProgress: false })}
+                />
+              </>
+            ) : null}
+            {needsReview && !done && !inProgress ? (
               <Button
                 size="compact"
                 tone="text"
                 label={gt`Move to Needs you`}
                 disabled={busy}
-                onPress={() => onUpdate({ direction: "needs_me" })}
+                onPress={() => onUpdate({ direction: "needs_me", inProgress: false })}
               />
             ) : null}
           </>
+        ) : null}
+        {onOpenWorkThread !== null ? (
+          <Button
+            size="compact"
+            tone="text"
+            label={gt`Open work thread`}
+            onPress={onOpenWorkThread}
+          />
         ) : null}
         {canDismiss ? (
           <Button
@@ -450,17 +520,43 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
   const threads = useVisibleThreadShells().filter((thread) =>
     environmentIds.includes(thread.environmentId),
   );
+  const allThreads = useThreadShells().filter((thread) =>
+    environmentIds.includes(thread.environmentId),
+  );
   const now = useOpenItemsClock(items, (clock) => nextThreadWake(threads, clock));
   const [filter, setFilter] = useState<SourceFilter>("all");
   const visibleItems =
     variant === "page" && filter !== "all"
       ? items.filter((item) => openItemSourceKind(item) === filter)
       : items;
-  const groups = openItemSections(visibleItems, now);
+  const threadsByKey = new Map(
+    allThreads.map((thread) => [scopedThreadKey(thread.environmentId, thread.id), thread] as const),
+  );
+  const workThreadFor = (item: OpenItem) => {
+    if (item.workThreadId == null) return undefined;
+    const environmentId = environmentIdByItem.get(item);
+    if (environmentId === undefined) return undefined;
+    return threadsByKey.get(scopedThreadKey(environmentId, item.workThreadId));
+  };
+  const workStatusOf = (item: OpenItem) => openItemWorkStatus(workThreadFor(item));
+  const groups = openItemSections(visibleItems, now, { workStatusOf });
+  const visibleInProgressThreadKeys = new Set<string>();
+  for (const item of groups.inProgress) {
+    const workThread = workThreadFor(item);
+    if (workThread !== undefined) {
+      visibleInProgressThreadKeys.add(scopedThreadKey(workThread.environmentId, workThread.id));
+    }
+  }
   const allWaiting = agentsWaiting(threads, now);
-  const waiting = variant === "sheet" || filter === "all" || filter === "t3" ? allWaiting : [];
+  const waiting = (
+    variant === "sheet" || filter === "all" || filter === "t3" ? allWaiting : []
+  ).filter(
+    ({ thread }) =>
+      !visibleInProgressThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+  );
   const sections = [
     { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
+    { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
     { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
     { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
     ...(variant === "page"
@@ -475,14 +571,22 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
   // Keyed by environment + item, so a row moving to another section keeps its in-flight state.
   const pendingKeys = useRef(new Set<string>());
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
-  const run = async (key: string, action: () => Promise<AtomCommandResult<unknown, unknown>>) => {
+  const run = async (
+    key: string,
+    action: () => Promise<AtomCommandResult<unknown, unknown>>,
+    onSuccess?: (value: unknown) => void,
+  ) => {
     if (pendingKeys.current.has(key)) return;
     pendingKeys.current.add(key);
     setBusyKeys(new Set(pendingKeys.current));
     const result = await action();
     pendingKeys.current.delete(key);
     setBusyKeys(new Set(pendingKeys.current));
-    reportFailure(gt`Could not update open item`, result);
+    if (result._tag === "Success") {
+      onSuccess?.(result.value);
+    } else {
+      reportFailure(gt`Could not update open item`, result);
+    }
   };
 
   if (!enabled) {
@@ -558,6 +662,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
             {section.items.map((item, index) => {
               const environmentId = environmentIdByItem.get(item)!;
               const threadId = item.threadId;
+              const workThread = workThreadFor(item);
               const overdue = openItemDueState(item, now) === "overdue";
               const date =
                 item.status === "done" || item.dueAt === null
@@ -570,11 +675,28 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
                   <OpenItemRow
                     item={item}
                     environmentId={environmentId}
+                    inProgress={section.key === "in-progress"}
+                    workStatus={openItemWorkStatus(workThread)}
                     needsReview={groups.needsReview.has(item)}
                     busy={busyKeys.has(itemKey)}
                     onUpdate={(patch) =>
-                      void run(itemKey, () =>
-                        update({ environmentId, input: { id: item.id, ...patch } }),
+                      void run(
+                        itemKey,
+                        () => update({ environmentId, input: { id: item.id, ...patch } }),
+                        (value) => {
+                          if (
+                            patch.inProgress === true &&
+                            typeof value === "object" &&
+                            value !== null &&
+                            "item" in value &&
+                            (value as { readonly item: OpenItem }).item.inProgressAt == null
+                          ) {
+                            Dialog.alert(
+                              gt`Could not update open item`,
+                              gt`Update this server to use In progress.`,
+                            );
+                          }
+                        },
                       )
                     }
                     onDismiss={() =>
@@ -591,6 +713,15 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
                     }
                     onOpenThread={
                       threadId === null ? null : () => openThread({ environmentId, threadId })
+                    }
+                    onOpenWorkThread={
+                      workThread === undefined
+                        ? null
+                        : () =>
+                            openThread({
+                              environmentId: workThread.environmentId,
+                              threadId: workThread.id,
+                            })
                     }
                   />
                 </View>

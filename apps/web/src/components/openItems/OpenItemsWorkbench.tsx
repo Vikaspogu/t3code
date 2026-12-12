@@ -1,10 +1,17 @@
+import {
+  isOpenItemInProgress,
+  type OpenItemWorkStatus,
+} from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contracts";
 import {
+  BellRingIcon,
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockIcon,
+  EyeIcon,
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
@@ -36,10 +43,12 @@ import {
   type OpenItemActions,
   OpenItemDueBadge,
   OpenItemSnoozeMenu,
+  OpenItemSourceIcon,
   type OpenItemTitleEdit,
+  OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 
-export type OpenItemsTab = "needs-you" | "waiting" | "done";
+export type OpenItemsTab = "needs-you" | "in-progress" | "waiting" | "done";
 export type OpenItemSnoozeMenuTarget =
   | { readonly kind: "detail" }
   | { readonly kind: "row"; readonly key: string };
@@ -52,6 +61,8 @@ export function OpenItemsWorkbench({
   pagination,
   onPageChange,
   onJumpToBand,
+  inProgressItems,
+  workStatusOf,
   waitingItems,
   doneProjection,
   snoozedItems,
@@ -61,6 +72,7 @@ export function OpenItemsWorkbench({
   selectedPriority,
   selectedIsManualPriority,
   selectedDoneMeta,
+  selectedWorkStatus,
   detailOpen,
   collapsedBands,
   onToggleBand,
@@ -89,6 +101,8 @@ export function OpenItemsWorkbench({
   readonly pagination: OpenItemsPageSlice<unknown>;
   readonly onPageChange: (page: number) => void;
   readonly onJumpToBand: (band: OpenItemPriority) => void;
+  readonly inProgressItems: ReadonlyArray<OpenItem>;
+  readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
   readonly waitingItems: ReadonlyArray<OpenItem>;
   readonly doneProjection: DoneItemsProjection;
   readonly snoozedItems: ReadonlyArray<OpenItem>;
@@ -98,6 +112,7 @@ export function OpenItemsWorkbench({
   readonly selectedPriority: OpenItemPriority | null;
   readonly selectedIsManualPriority: boolean;
   readonly selectedDoneMeta: DoneItemEntry | null;
+  readonly selectedWorkStatus: OpenItemWorkStatus | null;
   readonly detailOpen: boolean;
   readonly collapsedBands: ReadonlySet<OpenItemPriority>;
   readonly onToggleBand: (band: OpenItemPriority) => void;
@@ -181,11 +196,13 @@ export function OpenItemsWorkbench({
   const tabHasItems =
     tab === "needs-you"
       ? nonEmptyBands.length > 0
-      : tab === "waiting"
-        ? waitingItems.length > 0
-        : doneProjection.entries.length > 0 ||
-          doneProjection.activity.length > 0 ||
-          doneProjection.filteredOutUnattributedActivityCount > 0;
+      : tab === "in-progress"
+        ? inProgressItems.length > 0
+        : tab === "waiting"
+          ? waitingItems.length > 0
+          : doneProjection.entries.length > 0 ||
+            doneProjection.activity.length > 0 ||
+            doneProjection.filteredOutUnattributedActivityCount > 0;
 
   const sourceFilterLabel =
     sourceFilter === "all"
@@ -199,9 +216,11 @@ export function OpenItemsWorkbench({
       ? gt`No items from ${{ source: sourceFilterLabel }} here.`
       : tab === "needs-you"
         ? gt`Nothing needs you right now. Add what you need to follow up on.`
-        : tab === "waiting"
-          ? gt`Nothing waiting on others.`
-          : gt`Nothing completed in the last 7 days.`;
+        : tab === "in-progress"
+          ? gt`Nothing in progress right now. Start an agent or mark an item In progress.`
+          : tab === "waiting"
+            ? gt`Nothing waiting on others.`
+            : gt`Nothing completed in the last 7 days.`;
 
   const renderOpenCompactRow = (item: OpenItem, doneEntry?: DoneItemEntry) => {
     const itemEnvId = resolveEnvironmentId(item);
@@ -214,6 +233,8 @@ export function OpenItemsWorkbench({
         : null;
     const isNew = isOpenItemUnseen(item, baselineMs, now);
     const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
+    const inProgress = isOpenItemInProgress(item, now);
+    const rowWorkStatus = inProgress ? workStatusOf(item) : null;
     const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
     const sourceKind = item.source?.kind ?? null;
     const sourceLabel = sourceKind === null ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[sourceKind];
@@ -265,13 +286,13 @@ export function OpenItemsWorkbench({
             <span className="inline-flex shrink-0 items-center gap-1">
               <span
                 aria-hidden
-                className="size-1.5 rounded-full"
+                className="inline-flex shrink-0 items-center"
                 style={
-                  sourceKind !== null
-                    ? { backgroundColor: OPEN_ITEM_SOURCE_COLORS[sourceKind] }
-                    : undefined
+                  sourceKind !== null ? { color: OPEN_ITEM_SOURCE_COLORS[sourceKind] } : undefined
                 }
-              />
+              >
+                <OpenItemSourceIcon source={sourceKind} className="size-3" />
+              </span>
               <span>{sourceLabel}</span>
             </span>
             {isDone && doneEntry ? (
@@ -280,19 +301,26 @@ export function OpenItemsWorkbench({
                   ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
                   : gt`Done · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`}
               </span>
+            ) : inProgress && item.inProgressAt != null ? (
+              <span className="shrink-0 tabular-nums">
+                {gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`}
+              </span>
             ) : (
               <span className="shrink-0 tabular-nums">
                 {formatRelativeTimeLabel(item.createdAt, now.getTime())}
               </span>
             )}
+            {rowWorkStatus !== null ? <OpenItemWorkStatusBadge status={rowWorkStatus} /> : null}
             {item.direction === "maybe" && !isDone ? (
               <Badge size="sm" variant="warning" className="shrink-0">
+                <EyeIcon aria-hidden />
                 {gt`Needs review`}
               </Badge>
             ) : null}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
             {snoozed && item.snoozedUntil !== null ? (
               <Badge size="sm" variant="outline" className="shrink-0">
+                <ClockIcon aria-hidden />
                 {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
               </Badge>
             ) : null}
@@ -310,28 +338,30 @@ export function OpenItemsWorkbench({
           >
             {isDone ? (
               <Button
-                size="micro"
+                size="xs"
                 variant="outline"
                 onClick={() =>
                   runQuickRemoval(() => actions.update({ id: item.id, status: "open" }))
                 }
               >
+                <RotateCcwIcon aria-hidden />
                 {gt`Reopen`}
               </Button>
             ) : snoozed ? (
               <Button
-                size="micro"
+                size="xs"
                 variant="outline"
                 onClick={() =>
                   runQuickRemoval(() => actions.update({ id: item.id, snoozedUntil: null }))
                 }
               >
+                <BellRingIcon aria-hidden />
                 {gt`Wake`}
               </Button>
             ) : (
               <>
                 <Button
-                  size="micro"
+                  size="xs"
                   variant="success-outline"
                   onClick={() =>
                     runQuickRemoval(() => actions.update({ id: item.id, status: "done" }))
@@ -348,7 +378,7 @@ export function OpenItemsWorkbench({
                   onOpenChange={(open) =>
                     onSnoozeMenuTargetChange(open ? { kind: "row", key } : null)
                   }
-                  size="micro"
+                  size="xs"
                   variant="warning-outline"
                   onSnoozeRequested={isSelected ? () => onBeforeRemoveSelected(key) : undefined}
                   onSnoozeSettled={
@@ -471,6 +501,12 @@ export function OpenItemsWorkbench({
                   );
                 })}
               </div>
+            ) : tab === "in-progress" ? (
+              <div className="overflow-hidden rounded-xl border border-border/70 bg-card/30">
+                <ul className="grid grid-cols-1">
+                  {inProgressItems.map((item) => renderOpenCompactRow(item))}
+                </ul>
+              </div>
             ) : tab === "waiting" ? (
               <div className="overflow-hidden rounded-xl border border-border/70 bg-card/30">
                 <ul className="grid grid-cols-1">
@@ -549,6 +585,7 @@ export function OpenItemsWorkbench({
                                     </span>
                                     {closedByAgent ? (
                                       <Badge size="sm" variant="info" className="shrink-0">
+                                        <BotIcon aria-hidden />
                                         {statusSummary}
                                       </Badge>
                                     ) : (
@@ -650,6 +687,7 @@ export function OpenItemsWorkbench({
               isManualPriority={selectedIsManualPriority}
               onSetPriority={onSetPriority}
               doneMeta={selectedDoneMeta}
+              workStatus={selectedWorkStatus}
               snoozeMenuOpen={snoozeMenuTarget?.kind === "detail"}
               onSnoozeMenuOpenChange={(open) =>
                 onSnoozeMenuTargetChange(open ? { kind: "detail" } : null)

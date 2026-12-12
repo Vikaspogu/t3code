@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { openItemDueState, openItemLinkHost } from "@t3tools/client-runtime/state/open-items";
+import {
+  openItemDueState,
+  openItemLinkHost,
+  type OpenItemWorkStatus,
+} from "@t3tools/client-runtime/state/open-items";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -20,13 +24,32 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ActivityIcon,
+  AlertCircleIcon,
+  BellRingIcon,
+  BotIcon,
+  CalendarClockIcon,
+  CheckCircle2Icon,
   CheckIcon,
-  ClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CircleDotIcon,
+  ClockIcon,
   ExternalLinkIcon,
+  EyeIcon,
+  GitBranchIcon,
+  HashIcon,
+  HelpCircleIcon,
+  MailIcon,
   MoreHorizontalIcon,
+  PencilIcon,
+  RadioIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
+  Settings2Icon,
+  ShieldAlertIcon,
+  TicketIcon,
+  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
@@ -80,7 +103,7 @@ export const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind, string> = {
   gitlab: "#f97316",
 };
 
-type OpenItemsSectionTone = "urgent" | "neutral" | "muted";
+type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
 
 export type OpenItemTitleEdit = {
   readonly id: OpenItem["id"];
@@ -103,38 +126,81 @@ export function formatRetryDuration(retryInMs: number, gt: ReturnType<typeof use
   })`${{ hours: durationParts.hours }}h ${{ minutes: durationParts.minutes }}m`;
 }
 
+export function OpenItemSourceIcon({
+  source,
+  className,
+}: {
+  readonly source: OpenItemsSourceKind | null;
+  readonly className?: string;
+}) {
+  if (source === null) return <BotIcon aria-hidden className={className} />;
+  if (source === "slack") return <HashIcon aria-hidden className={className} />;
+  if (source === "jira") return <TicketIcon aria-hidden className={className} />;
+  if (source === "outlook") return <MailIcon aria-hidden className={className} />;
+  if (source === "github") return <CircleDotIcon aria-hidden className={className} />;
+  return <GitBranchIcon aria-hidden className={className} />;
+}
+
 export function OpenItemsSectionHeader({
   title,
   count,
   tone = "neutral",
   heading = "h2",
+  icon,
   trailing,
 }: {
   readonly title: string;
   readonly count?: number;
   readonly tone?: OpenItemsSectionTone;
   readonly heading?: "h2" | "h3";
+  readonly icon?: ReactNode;
   readonly trailing?: ReactNode;
 }) {
   const Heading = heading;
   return (
     <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-      <span
-        aria-hidden
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          tone === "urgent"
-            ? "bg-destructive"
-            : tone === "neutral"
-              ? "bg-muted-foreground/55"
-              : "bg-muted-foreground/35",
-        )}
-      />
+      {icon !== undefined ? (
+        <span
+          aria-hidden
+          className={cn(
+            "inline-flex shrink-0 items-center [&_svg]:size-3.5",
+            tone === "urgent"
+              ? "text-destructive-foreground"
+              : tone === "active"
+                ? "text-info-foreground"
+                : "text-muted-foreground",
+          )}
+        >
+          {icon}
+        </span>
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            tone === "urgent"
+              ? "bg-destructive"
+              : tone === "active"
+                ? "bg-info"
+                : tone === "neutral"
+                  ? "bg-muted-foreground/55"
+                  : "bg-muted-foreground/35",
+          )}
+        />
+      )}
       <span>{title}</span>
       {count !== undefined ? (
         <Badge
           size="sm"
-          variant={tone === "urgent" ? "error" : tone === "neutral" ? "secondary" : "outline"}
+          variant={
+            tone === "urgent"
+              ? "error"
+              : tone === "active"
+                ? "info"
+                : tone === "neutral"
+                  ? "secondary"
+                  : "outline"
+          }
         >
           <span className="tabular-nums">{count}</span>
         </Badge>
@@ -144,23 +210,67 @@ export function OpenItemsSectionHeader({
   );
 }
 
-export function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSourceKind | null }) {
+export function OpenItemWorkStatusBadge({
+  status,
+}: {
+  readonly status: OpenItemWorkStatus | null | undefined;
+}) {
   const gt = useGT();
-  if (source === null) {
+  if (status == null) return null;
+  if (status === "needs_approval") {
     return (
-      <Badge size="sm" variant="secondary" className="shrink-0">
-        {gt`T3 agent`}
+      <Badge size="sm" variant="warning" className="shrink-0">
+        <ShieldAlertIcon aria-hidden />
+        {gt`Needs approval`}
       </Badge>
     );
   }
+  if (status === "needs_input") {
+    return (
+      <Badge size="sm" variant="warning" className="shrink-0">
+        <HelpCircleIcon aria-hidden />
+        {gt`Needs answer`}
+      </Badge>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <Badge size="sm" variant="error" className="shrink-0">
+        <AlertCircleIcon aria-hidden />
+        {gt`Agent failed`}
+      </Badge>
+    );
+  }
+  if (status === "working") {
+    return (
+      <Badge size="sm" variant="info" className="shrink-0">
+        <ActivityIcon aria-hidden />
+        {gt`Agent working`}
+      </Badge>
+    );
+  }
+  return (
+    <Badge size="sm" variant="success" className="shrink-0">
+      <CheckCircle2Icon aria-hidden />
+      {gt`Agent finished`}
+    </Badge>
+  );
+}
+
+const OPEN_ITEM_T3_AGENT_COLOR = "#8b5cf6";
+
+export function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSourceKind | null }) {
+  const gt = useGT();
+  const color = source === null ? OPEN_ITEM_T3_AGENT_COLOR : OPEN_ITEM_SOURCE_COLORS[source];
   return (
     <Badge
       size="sm"
       variant="label"
       className="shrink-0"
-      style={{ "--label": OPEN_ITEM_SOURCE_COLORS[source] } as CSSProperties}
+      style={{ "--label": color } as CSSProperties}
     >
-      {OPEN_ITEM_SOURCE_NAMES[source]}
+      <OpenItemSourceIcon source={source} />
+      {source === null ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[source]}
     </Badge>
   );
 }
@@ -174,6 +284,7 @@ export function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; reado
       size="sm"
       variant={state === "overdue" ? "error" : state === "due_soon" ? "warning" : "outline"}
     >
+      <CalendarClockIcon aria-hidden />
       {state === "overdue" ? gt`Overdue ${{ date }}` : gt`Due ${{ date }}`}
     </Badge>
   );
@@ -556,16 +667,17 @@ function OpenItemsSourceHealthBody({
         tabIndex={headingRef ? -1 : undefined}
         className="flex items-center gap-2 font-medium text-muted-foreground text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
-        {gt`Sources`}
+        <RadioIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span>{gt`Sources`}</span>
         {entries.length > 0 ? (
           <Button
             size="xs"
-            variant="ghost-muted"
+            variant="outline"
             className="ml-auto"
             disabled={refreshing || runnable.length === 0}
             onClick={() => void refresh()}
           >
-            <RefreshCwIcon />
+            <RefreshCwIcon aria-hidden />
             {gt`Refresh`}
           </Button>
         ) : null}
@@ -595,6 +707,7 @@ function OpenItemsSourceHealthBody({
               });
             }}
           >
+            <Settings2Icon aria-hidden />
             {gt`Set up source`}
           </Button>
         </div>
@@ -838,7 +951,10 @@ function OpenItemSourceRow({
             <span className="size-1.5 rounded-full bg-muted-foreground/40" />
           </span>
         )}
-        <span className="w-14 shrink-0 font-medium text-foreground">{sourceName}</span>
+        <span className="inline-flex w-18 shrink-0 items-center gap-1.5 font-medium text-foreground">
+          <OpenItemSourceIcon source={source} className="size-3 shrink-0" />
+          <span className="truncate">{sourceName}</span>
+        </span>
         {summary.state === "ok" ? (
           <>
             <Badge size="sm" variant="success" className="shrink-0">
@@ -891,12 +1007,13 @@ function OpenItemSourceRow({
             <TooltipTrigger
               render={
                 <Button
-                  size="micro"
+                  size="xs"
                   variant={isRateLimited ? "warning-outline" : "destructive-outline"}
                   aria-label={gt`Retry ${{ source: sourceName }}`}
                   disabled={!canRetry || isRetrying || taskRunning}
                   onClick={onRetry}
                 >
+                  <RefreshCwIcon aria-hidden />
                   {gt`Retry`}
                 </Button>
               }
@@ -1019,13 +1136,14 @@ export function OpenItemRow({
   const rowButtonSize = layout === "popover" ? "xs" : "compact";
   const rowIconButtonSize = layout === "popover" ? "icon-xs" : "icon-sm";
   const actionControls = canWrite ? (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex shrink-0 items-center gap-1.5">
       {isDone ? (
         <Button
           size={rowButtonSize}
           variant="outline"
           onClick={() => void actions.update({ id: item.id, status: "open" })}
         >
+          <RotateCcwIcon aria-hidden />
           {gt`Reopen`}
         </Button>
       ) : (
@@ -1036,6 +1154,7 @@ export function OpenItemRow({
               variant="outline"
               onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
             >
+              <BellRingIcon aria-hidden />
               {gt`Wake`}
             </Button>
           ) : (
@@ -1060,6 +1179,7 @@ export function OpenItemRow({
               variant="destructive-outline"
               onClick={() => void actions.remove(item.id)}
             >
+              <Trash2Icon aria-hidden />
               {gt`Dismiss`}
             </Button>
           ) : null}
@@ -1075,7 +1195,10 @@ export function OpenItemRow({
         </MenuTrigger>
         <MenuPopup align="end">
           {onViewDetail ? (
-            <MenuItem onClick={onViewDetail}>{gt`View item details`}</MenuItem>
+            <MenuItem onClick={onViewDetail}>
+              <EyeIcon aria-hidden />
+              {gt`View item details`}
+            </MenuItem>
           ) : null}
           <MenuItem
             onClick={() =>
@@ -1086,6 +1209,7 @@ export function OpenItemRow({
               )
             }
           >
+            <PencilIcon aria-hidden />
             {gt`Edit`}
           </MenuItem>
           {isDone ? null : (
@@ -1109,6 +1233,7 @@ export function OpenItemRow({
           ) : null}
           {layout === "popover" && !isDone ? (
             <MenuItem variant="destructive" onClick={() => void actions.remove(item.id)}>
+              <Trash2Icon aria-hidden />
               {gt`Dismiss`}
             </MenuItem>
           ) : null}
@@ -1158,6 +1283,7 @@ export function OpenItemRow({
             {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
             {item.direction === "maybe" && !isDone ? (
               <Badge size="sm" variant="warning" className="shrink-0">
+                <EyeIcon aria-hidden />
                 {gt`Needs review`}
               </Badge>
             ) : null}
@@ -1169,6 +1295,7 @@ export function OpenItemRow({
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
             {snoozed && item.snoozedUntil !== null ? (
               <Badge size="sm" variant="outline" className="shrink-0">
+                <ClockIcon aria-hidden />
                 {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
               </Badge>
             ) : null}

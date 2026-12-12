@@ -1,4 +1,9 @@
-import { compareOpen, openItemDueState } from "@t3tools/client-runtime/state/open-items";
+import {
+  compareInProgress,
+  compareOpen,
+  openItemDueState,
+  type OpenItemWorkStatus,
+} from "@t3tools/client-runtime/state/open-items";
 import {
   OPEN_ITEM_SOURCE_LABELS,
   OpenItemsSourceKind,
@@ -132,6 +137,7 @@ export function matchOpenItemProject(
 export interface OpenItemsBoardGroups {
   /** Needs you first, then items a source marked uncertain ("Needs review"). */
   readonly needsYou: ReadonlyArray<OpenItem>;
+  readonly inProgress: ReadonlyArray<OpenItem>;
   readonly waiting: ReadonlyArray<OpenItem>;
   readonly later: ReadonlyArray<OpenItem>;
 }
@@ -152,7 +158,9 @@ const openItemOrigin = (item: OpenItem): OpenItemOrigin => item.source?.kind ?? 
 
 export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
   if (lastSeenAtMs === null) return false;
-  if (item.status !== "open" || item.direction !== "needs_me") return false;
+  if (item.status !== "open" || item.direction !== "needs_me" || item.inProgressAt != null) {
+    return false;
+  }
   if (isSnoozed(item, now)) return false;
   const createdAtMs = at(item.createdAt);
   return Number.isFinite(createdAtMs) && createdAtMs > lastSeenAtMs;
@@ -172,12 +180,21 @@ export function maxOpenItemCreatedAtMs(items: ReadonlyArray<OpenItem>): number |
 export function groupOpenItemsBoard(
   items: ReadonlyArray<OpenItem>,
   now: Date,
+  options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
 ): OpenItemsBoardGroups {
   const open = items.filter((item) => item.status === "open").sort(compareOpen);
   const awake = open.filter((item) => !isSnoozed(item, now));
   return {
-    needsYou: awake.filter((item) => item.direction === "needs_me" || item.direction === "maybe"),
-    waiting: awake.filter((item) => item.direction === "waiting_on_other"),
+    needsYou: awake.filter(
+      (item) =>
+        item.inProgressAt == null && (item.direction === "needs_me" || item.direction === "maybe"),
+    ),
+    inProgress: awake
+      .filter((item) => item.inProgressAt != null)
+      .sort((a, b) => compareInProgress(a, b, options?.workStatusOf)),
+    waiting: awake.filter(
+      (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
+    ),
     later: open.filter((item) => isSnoozed(item, now)),
   };
 }

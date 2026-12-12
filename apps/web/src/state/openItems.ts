@@ -289,11 +289,37 @@ export function useOpenItemActions(
       environmentId === null
         ? Promise.resolve(false)
         : settle(addCommand({ environmentId, input }), gt`Could not add open item`),
-    update: (input: OpenItemUpdateInput) => {
+    update: async (input: OpenItemUpdateInput) => {
       const target = resolveItemEnvironmentId(input.id);
-      return target === null
-        ? Promise.resolve(false)
-        : settle(updateCommand({ environmentId: target, input }), gt`Could not update open item`);
+      if (target === null) return false;
+      const result = await updateCommand({ environmentId: target, input });
+      if (result._tag === "Success") {
+        const expectsInProgress =
+          input.inProgress === true &&
+          input.status !== "done" &&
+          (input.snoozedUntil === undefined || input.snoozedUntil === null);
+        if (expectsInProgress && result.value.item.inProgressAt == null) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Could not move to In progress`,
+              description: gt`Update this server to use In progress.`,
+            }),
+          );
+          return false;
+        }
+        return true;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not update open item`,
+            description: openItemFailureMessage(squashAtomCommandFailure(result)),
+          }),
+        );
+      }
+      return false;
     },
     remove: (id: OpenItemId) => {
       const target = resolveItemEnvironmentId(id);

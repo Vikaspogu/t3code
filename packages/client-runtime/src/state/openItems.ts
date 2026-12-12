@@ -1,15 +1,38 @@
 // @effect-diagnostics globalDate:off -- due dates and "done today" use the viewer's local calendar.
 import type { OpenItem } from "@t3tools/contracts";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
-import type { EnvironmentThreadShell } from "./models.ts";
+import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
 
 const OPEN_ITEM_DUE_SOON_MS = 24 * 60 * 60 * 1_000;
 
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
+export type OpenItemWorkStatus =
+  | "needs_approval"
+  | "needs_input"
+  | "failed"
+  | "working"
+  | "finished";
+
+export type OpenItemWorkThreadInput = Pick<
+  EnvironmentThreadShell,
+  | "archivedAt"
+  | "deletedAt"
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "latestRun"
+  | "runtime"
+  | "remoteWorking"
+> & {
+  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
+};
+
 export interface OpenItemGroups {
   readonly needsMe: ReadonlyArray<OpenItem>;
+  readonly inProgress: ReadonlyArray<OpenItem>;
   readonly waitingOnOther: ReadonlyArray<OpenItem>;
   readonly snoozed: ReadonlyArray<OpenItem>;
   readonly doneToday: ReadonlyArray<OpenItem>;
@@ -31,6 +54,43 @@ export function openItemDueState(item: OpenItem, now: Date): OpenItemDueState {
 
 function isOpenItemSnoozed(item: OpenItem, now: Date): boolean {
   return item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
+}
+
+export function isOpenItemInProgress(item: OpenItem, now: Date): boolean {
+  return item.status === "open" && item.inProgressAt != null && !isOpenItemSnoozed(item, now);
+}
+
+export function openItemWorkStatus(
+  thread: OpenItemWorkThreadInput | null | undefined,
+): OpenItemWorkStatus | null {
+  if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) return null;
+  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
+    return "needs_approval";
+  }
+  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+    return "needs_input";
+  }
+  const active = threadRuntimeIsActive(thread.runtime);
+  const holdingBackgroundWork =
+    thread.runtime?.status === "idle" &&
+    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []);
+  if (
+    thread.latestRun?.status === "failed" ||
+    (!active && !holdingBackgroundWork && thread.runtime?.lastError != null)
+  ) {
+    return "failed";
+  }
+  if (active || holdingBackgroundWork || thread.remoteWorking === true) {
+    return "working";
+  }
+  if (thread.latestRun?.status === "completed") {
+    return "finished";
+  }
+  return null;
+}
+
+export function openItemWorkNeedsAttention(status: OpenItemWorkStatus | null): boolean {
+  return status === "needs_approval" || status === "needs_input" || status === "failed";
 }
 
 function startOfLocalDay(now: Date): number {
@@ -78,13 +138,36 @@ export function compareOpen(a: OpenItem, b: OpenItem): number {
   return at(a.createdAt) - at(b.createdAt);
 }
 
-export function groupOpenItems(items: ReadonlyArray<OpenItem>, now: Date): OpenItemGroups {
+export function compareInProgress(
+  a: OpenItem,
+  b: OpenItem,
+  workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null,
+): number {
+  const aAttention = workStatusOf ? (openItemWorkNeedsAttention(workStatusOf(a)) ? 0 : 1) : 1;
+  const bAttention = workStatusOf ? (openItemWorkNeedsAttention(workStatusOf(b)) ? 0 : 1) : 1;
+  if (aAttention !== bAttention) return aAttention - bAttention;
+  const aStarted = a.inProgressAt != null ? at(a.inProgressAt) : at(a.createdAt);
+  const bStarted = b.inProgressAt != null ? at(b.inProgressAt) : at(b.createdAt);
+  if (aStarted !== bStarted) return aStarted - bStarted;
+  return a.id.localeCompare(b.id);
+}
+
+export function groupOpenItems(
+  items: ReadonlyArray<OpenItem>,
+  now: Date,
+  options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
+): OpenItemGroups {
   const today = startOfLocalDay(now);
   const open = items.filter((item) => item.status === "open").sort(compareOpen);
   const awake = open.filter((item) => !isOpenItemSnoozed(item, now));
   return {
-    needsMe: awake.filter((item) => item.direction === "needs_me"),
-    waitingOnOther: awake.filter((item) => item.direction === "waiting_on_other"),
+    needsMe: awake.filter((item) => item.inProgressAt == null && item.direction === "needs_me"),
+    inProgress: awake
+      .filter((item) => item.inProgressAt != null)
+      .sort((a, b) => compareInProgress(a, b, options?.workStatusOf)),
+    waitingOnOther: awake.filter(
+      (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
+    ),
     snoozed: open.filter((item) => isOpenItemSnoozed(item, now)),
     doneToday: items
       .filter((item) => item.closedAt !== null && at(item.closedAt) >= today)
@@ -182,8 +265,12 @@ export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenIt
         return closedAt >= since && closedAt < tomorrow;
       })
       .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? "")),
-    needsMe: open.filter((item) => item.direction === "needs_me"),
-    waitingOnOther: open.filter((item) => item.direction === "waiting_on_other"),
+    needsMe: open.filter(
+      (item) => item.direction === "needs_me" && !isOpenItemInProgress(item, now),
+    ),
+    waitingOnOther: open.filter(
+      (item) => item.direction === "waiting_on_other" && !isOpenItemInProgress(item, now),
+    ),
     openLongest: [...open].sort((a, b) => at(a.createdAt) - at(b.createdAt)).slice(0, 3),
   };
 }

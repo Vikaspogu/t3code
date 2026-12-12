@@ -103,6 +103,8 @@ export const OpenItem = Schema.Struct({
   snoozedUntil: Schema.NullOr(IsoDateTime),
   threadId: Schema.NullOr(ThreadId),
   workRevision: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  inProgressAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  workThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   source: Schema.optionalKey(Schema.NullOr(OpenItemSource)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -191,6 +193,7 @@ export const OpenItemUpdateInput = Schema.Struct({
   status: Schema.optionalKey(OpenItemStatus),
   dueAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   snoozedUntil: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
+  inProgress: Schema.optionalKey(Schema.Boolean),
 });
 export type OpenItemUpdateInput = typeof OpenItemUpdateInput.Type;
 

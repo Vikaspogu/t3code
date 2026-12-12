@@ -45,6 +45,8 @@ const state = vi.hoisted(() => ({
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   removeItem: vi.fn(async () => true),
+  updateItem: vi.fn(async () => true),
+  threads: [] as Array<Record<string, unknown>>,
   navigate: vi.fn(),
   tasksAtom: Symbol("tasks"),
   runCmd: Symbol("runCmd"),
@@ -140,14 +142,15 @@ vi.mock(import("../../state/openItems"), () => ({
     canWrite: true,
     canWriteItem: () => true,
     add: vi.fn(async () => true),
-    update: vi.fn(async () => true),
+    update: state.updateItem,
     remove: state.removeItem,
   }),
 }));
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useVisibleThreadShells: (() => []) as never,
+  useVisibleThreadShells: (() => state.threads) as never,
+  useThreadShells: (() => state.threads) as never,
   useQuietThreadShell: (() => null) as never,
 }));
 
@@ -525,5 +528,121 @@ describe("OpenItemsPopover Sources", () => {
     expect(readOpenItemsLastSeenAt(state.environmentId!)).toBeGreaterThan(seenAt);
     expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
     state.environmentIds = null;
+  });
+
+  it("caps popover In progress rows at 3 and suppresses only visible waiting-agent duplicates", async () => {
+    setup();
+    const envId = state.environmentId!;
+    const stamp = state.now.toISOString();
+    const makeThread = (id: string, title: string, approval: boolean) => ({
+      id: ThreadId.make(id),
+      environmentId: envId,
+      projectId: "proj-1",
+      title,
+      archivedAt: null,
+      deletedAt: null,
+      hasPendingApprovals: approval,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      latestRun: null,
+      runtime: {
+        status: approval ? "waiting" : "running",
+        activeRunId: null,
+        providerInstanceId: "pi",
+        providerName: "Pi",
+        lastError: null,
+        updatedAt: stamp,
+      },
+      remoteWorking: false,
+      updatedAt: stamp,
+    });
+    state.threads = [
+      makeThread("t-visible-wait", "Visible waiting thread", true),
+      makeThread("t-hidden-wait", "Hidden waiting thread", true),
+    ];
+    state.items = [
+      {
+        id: OpenItemId.make("ip-1"),
+        title: "First visible waiting item",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        inProgressAt: new Date(2026, 11, 3, 8, 0).toISOString(),
+        workThreadId: ThreadId.make("t-visible-wait"),
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+      {
+        id: OpenItemId.make("ip-2"),
+        title: "Second in-progress item",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        inProgressAt: new Date(2026, 11, 3, 8, 10).toISOString(),
+        workThreadId: null,
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+      {
+        id: OpenItemId.make("ip-3"),
+        title: "Third in-progress item",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        inProgressAt: new Date(2026, 11, 3, 8, 20).toISOString(),
+        workThreadId: null,
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+      {
+        id: OpenItemId.make("ip-4"),
+        title: "Fourth overflow item",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        inProgressAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+        workThreadId: ThreadId.make("t-hidden-wait"),
+        threadId: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+    ];
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </RegistryProvider>,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
+      const inProgress = screen.getByRole("region", { name: "In progress" });
+      await expect.element(inProgress.getByText("First visible waiting item")).toBeVisible();
+      await expect.element(inProgress.getByText("Fourth overflow item")).toBeVisible();
+      // Capped to 3 rows: two attention items + oldest remaining item, with View all 4 link.
+      expect(inProgress.getByText("Third in-progress item").elements()).toHaveLength(0);
+      await expect.element(inProgress.getByRole("button", { name: "View all 4" })).toBeVisible();
+      await userEvent.click(inProgress.getByRole("button", { name: "View all 4" }));
+      expect(state.navigate).toHaveBeenLastCalledWith({
+        to: "/open-items",
+        search: { tab: "in-progress" },
+      });
+      // Both waiting threads are visible in the top 3 (attention sorted first), so no duplicate Waiting agents section renders.
+      expect(screen.getByRole("region", { name: "Agents waiting" }).elements()).toHaveLength(0);
+    } finally {
+      state.threads = [];
+    }
   });
 });

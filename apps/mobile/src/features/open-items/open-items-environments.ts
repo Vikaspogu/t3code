@@ -1,4 +1,8 @@
-import { compareOpen, groupOpenItems } from "@t3tools/client-runtime/state/open-items";
+import {
+  compareOpen,
+  groupOpenItems,
+  type OpenItemWorkStatus,
+} from "@t3tools/client-runtime/state/open-items";
 import type {
   EnvironmentId,
   OpenItem,
@@ -94,18 +98,24 @@ export function openItemSourceUrl(item: OpenItem): string | null {
 }
 
 /** Needs you, Waiting on others, and Later. Unrecognized directions need the user's review. */
-export function openItemSections(items: ReadonlyArray<OpenItem>, now: Date) {
-  const groups = groupOpenItems(items, now);
+export function openItemSections(
+  items: ReadonlyArray<OpenItem>,
+  now: Date,
+  options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
+) {
+  const groups = groupOpenItems(items, now, options);
   const later = new Set(groups.snoozed);
   const needsReview = items.filter(
     (item) =>
       item.status === "open" &&
+      item.inProgressAt == null &&
       item.direction !== "needs_me" &&
       item.direction !== "waiting_on_other" &&
       !later.has(item),
   );
   return {
     needsMe: [...groups.needsMe, ...needsReview].sort(compareOpen),
+    inProgress: groups.inProgress,
     needsReview: new Set(needsReview),
     waitingOnOther: groups.waitingOnOther,
     later: groups.snoozed,

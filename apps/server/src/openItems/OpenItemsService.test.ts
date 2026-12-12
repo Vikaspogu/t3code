@@ -1602,6 +1602,467 @@ it.layer(layer)("OpenItemsService", (it) => {
         assert.strictEqual(retried.lastError, null);
       }),
   );
+
+  it.effect(
+    "manages inProgressAt precedence and clears it on direction move or re-check close",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const future = DateTime.formatIso(DateTime.add(yield* DateTime.now, { days: 2 }));
+
+        const { item } = yield* service.add({
+          title: "Investigate deploy flake",
+          direction: "needs_me",
+        });
+        assert.isNull(item.inProgressAt);
+        assert.isNull(item.workThreadId);
+
+        // Marking in progress clears an existing snooze.
+        yield* service.update({ id: item.id, snoozedUntil: future });
+        const started = yield* service.update({ id: item.id, inProgress: true });
+        assert.isNotNull(started.item.inProgressAt);
+        assert.isNull(started.item.snoozedUntil);
+
+        // Editing title preserves inProgressAt.
+        const renamed = yield* service.update({
+          id: item.id,
+          title: "Investigate deploy flake v2",
+        });
+        assert.strictEqual(renamed.item.inProgressAt, started.item.inProgressAt);
+
+        // Same-direction move exits In progress without requiring inProgress: false.
+        const movedBack = yield* service.update({ id: item.id, direction: "needs_me" });
+        assert.isNull(movedBack.item.inProgressAt);
+
+        // Precedence: explicit snooze wins over inProgress: true.
+        const snoozed = yield* service.update({
+          id: item.id,
+          snoozedUntil: future,
+          inProgress: true,
+        });
+        assert.strictEqual(snoozed.item.snoozedUntil, future);
+        assert.isNull(snoozed.item.inProgressAt);
+
+        // Precedence: Done wins over inProgress: true.
+        yield* service.update({ id: item.id, inProgress: true });
+        const closed = yield* service.update({ id: item.id, status: "done", inProgress: true });
+        assert.strictEqual(closed.item.status, "done");
+        assert.isNull(closed.item.inProgressAt);
+
+        // Re-check auto-close clears in_progress_at as well.
+        const scheduledTaskId = ScheduledTaskId.make("task:in-progress-recheck");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+        INSERT INTO scheduled_tasks (
+          task_id, title, prompt, enabled, schedule_json, project_id, thread_id,
+          workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode,
+          created_by, creation_source, created_at, updated_at, last_run_status, last_run_at,
+          run_count, thread_mode
+        ) VALUES (
+          ${scheduledTaskId}, 'Follow-ups', 'Check', 1, '{}', 'project:a', NULL, '{}', '{}',
+          'approval-required', 'default', 'user', 'settings', ${now}, ${now}, 'running',
+          ${now}, 0, 'fresh_session'
+        )
+      `;
+        yield* service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: now,
+          sources: ["slack"],
+          runId: "run:seed-ip",
+          startedAt: now,
+        });
+        yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [
+              {
+                title: "Reply to thread",
+                direction: "needs_me",
+                source: "slack",
+                conversationKey: "channel:D456",
+                messageId: "1712345678.000200",
+                url: "https://app.slack.com/client/T123/D456/p1712345678000200",
+                excerpt: "Can you take a look?",
+              },
+            ],
+            sources: [{ source: "slack", status: "ok" }],
+          },
+          () => Effect.succeed("run:seed-ip"),
+        );
+        const [listedBefore] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const reportedItem = listedBefore?.items.find((entry) => entry.title === "Reply to thread");
+        assert.isDefined(reportedItem);
+
+        const inProgressReported = yield* service.update({
+          id: reportedItem!.id,
+          inProgress: true,
+        });
+        assert.isNotNull(inProgressReported.item.inProgressAt);
+
+        yield* service.prepareRun({
+          taskId: scheduledTaskId,
+          createdAt: now,
+          sources: ["slack"],
+          runId: "run:close-ip",
+          startedAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 })),
+        });
+        const recheck = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [],
+            sources: [{ source: "slack", status: "ok" }],
+            checks: [
+              {
+                itemId: reportedItem!.id,
+                result: "resolved",
+                evidence: "User replied in Slack.",
+              },
+            ],
+          },
+          () => Effect.succeed("run:close-ip"),
+        );
+        assert.strictEqual(recheck.closed, 1);
+        const [listedAfter] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const closedReported = listedAfter?.items.find((entry) => entry.id === reportedItem!.id);
+        assert.strictEqual(closedReported?.status, "done");
+        assert.isNull(closedReported?.inProgressAt);
+      }),
+  );
+
+  it.effect("auto-stamps inProgressAt once on accepted startWork and exposes workThreadId", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const { item } = yield* service.add({
+        title: "Debug flaky test",
+        direction: "needs_me",
+      });
+      const draft = {
+        instruction: "Reproduce and fix the flaky test.",
+        projectId: ProjectId.make("project:docs"),
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+      };
+
+      let shell: OrchestrationV2ThreadShell | null = null;
+      let accepted: ThreadLaunch.ThreadLaunchInput | null = null;
+      let messageVisible = false;
+      let loseAckOnce = true;
+
+      const workServices = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest(),
+        Layer.mock(ProjectService.ProjectService, {
+          getById: () => Effect.succeedSome({ archivedAt: null } as Project),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders, { namedProjectsRoot: "/projects" }),
+        Layer.mock(ThreadManagement.ThreadManagementService, {
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadShell: () => Effect.sync(() => shell),
+          getMessagesById: (_id, [messageId]) =>
+            Effect.sync(() => {
+              const rows = new Map<MessageId, OrchestrationV2ConversationMessage>();
+              if (
+                messageVisible &&
+                messageId === accepted?.initialMessage?.messageId &&
+                messageId !== undefined
+              ) {
+                rows.set(messageId, { id: messageId } as OrchestrationV2ConversationMessage);
+              }
+              return rows;
+            }),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService, {
+          resolveClientWorkspaceStrategy: ({ workspaceStrategy }) =>
+            Effect.succeed(workspaceStrategy),
+          checkWorktreeBase: () => Effect.void,
+          launch: (request, checkBeforeCommit) =>
+            Effect.gen(function* () {
+              accepted = request;
+              shell = { id: request.threadId, deletedAt: null } as OrchestrationV2ThreadShell;
+              yield* Effect.orDie(
+                sql.withTransaction(
+                  Effect.gen(function* () {
+                    if (checkBeforeCommit !== undefined) {
+                      yield* checkBeforeCommit;
+                    }
+                    yield* sql`
+                      INSERT OR IGNORE INTO orchestration_command_receipts (
+                        command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error
+                      ) VALUES (
+                        ${request.commandId}, 'thread', ${request.threadId}, '2026-04-01T00:00:00.000Z', 1, 'accepted', NULL
+                      )
+                    `;
+                  }),
+                ),
+              );
+              if (loseAckOnce) {
+                loseAckOnce = false;
+                return yield* new ThreadLaunch.ThreadLaunchError({
+                  operation: "dispatch-message",
+                  commandId: request.commandId,
+                  projectId: request.projectId,
+                  cause: "Lost acknowledgement after accept.",
+                });
+              }
+              return {
+                threadId: request.threadId,
+                projectId: request.projectId,
+                modelSelection: request.modelSelection,
+                runId: null,
+                status: "running",
+              } as unknown as ThreadLaunch.ThreadLaunchResult;
+            }),
+        }),
+      );
+
+      // Even if the launch request fails after commit (lost ack), the atomic guard already stamped inProgressAt.
+      yield* service
+        .startWork({ id: item.id, draft })
+        .pipe(Effect.provide(workServices), Effect.flip);
+      const [afterLostAck] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const itemAfterLostAck = afterLostAck?.items.find((entry) => entry.id === item.id);
+      assert.isNotNull(itemAfterLostAck?.inProgressAt);
+      assert.strictEqual(itemAfterLostAck?.workThreadId, accepted!.threadId!);
+      assert.isTrue(itemAfterLostAck!.updatedAt > item.updatedAt);
+
+      // Once the initial message is visible, getWork confirms open_thread without needing a startWork retry.
+      messageVisible = true;
+      const confirmed = yield* service.getWork(item.id).pipe(Effect.provide(workServices));
+      assert.deepStrictEqual(confirmed, { status: "open_thread", threadId: accepted!.threadId! });
+
+      // Idempotent startWork call preserves the original inProgressAt stamp.
+      yield* service.startWork({ id: item.id, draft }).pipe(Effect.provide(workServices));
+      const [afterIdempotent] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const itemAfterIdempotent = afterIdempotent?.items.find((entry) => entry.id === item.id);
+      assert.strictEqual(itemAfterIdempotent?.inProgressAt, itemAfterLostAck?.inProgressAt);
+
+      // Manual move back clears inProgressAt while keeping workThreadId, and replay does not re-enter.
+      const movedBack = yield* service.update({ id: item.id, direction: "needs_me" });
+      assert.isNull(movedBack.item.inProgressAt);
+      assert.strictEqual(movedBack.item.workThreadId, accepted!.threadId!);
+
+      yield* service.startWork({ id: item.id, draft }).pipe(Effect.provide(workServices));
+      const [afterManualExitRetry] = yield* service
+        .subscribe()
+        .pipe(Stream.take(1), Stream.runCollect);
+      const itemAfterManualExitRetry = afterManualExitRetry?.items.find(
+        (entry) => entry.id === item.id,
+      );
+      assert.isNull(itemAfterManualExitRetry?.inProgressAt);
+      assert.strictEqual(itemAfterManualExitRetry?.workThreadId, accepted!.threadId!);
+
+      // Revoking the work row clears workThreadId.
+      yield* sql`
+        UPDATE open_item_work SET revoked_at = '2026-04-02T00:00:00.000Z'
+        WHERE item_id = ${item.id}
+      `;
+      const [afterRevoke] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const itemAfterRevoke = afterRevoke?.items.find((entry) => entry.id === item.id);
+      assert.isNull(itemAfterRevoke?.workThreadId);
+    }),
+  );
+
+  it.effect("preserves a snooze set between work reservation and launch commit", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const { item } = yield* service.add({
+        title: "Follow up after outage",
+        direction: "needs_me",
+      });
+      const draft = {
+        instruction: "Draft an outage summary.",
+        projectId: ProjectId.make("project:docs"),
+        workspaceStrategy: { type: "root" as const },
+        modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+      };
+      const { reservation } = yield* service.reserveWork(item.id, draft);
+
+      // Another client snoozes the item after reservation and before launch commits.
+      const snoozedUntil = "2026-04-10T09:00:00.000Z";
+      yield* service.update({ id: item.id, snoozedUntil });
+
+      let shell: OrchestrationV2ThreadShell | null = null;
+      let accepted: ThreadLaunch.ThreadLaunchInput | null = null;
+      const workServices = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest(),
+        Layer.mock(ProjectService.ProjectService, {
+          getById: () => Effect.succeedSome({ archivedAt: null } as Project),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders, { namedProjectsRoot: "/projects" }),
+        Layer.mock(ThreadManagement.ThreadManagementService, {
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadShell: () => Effect.sync(() => shell),
+          getMessagesById: (_id, [messageId]) =>
+            Effect.sync(() => {
+              const rows = new Map<MessageId, OrchestrationV2ConversationMessage>();
+              if (
+                messageId !== undefined &&
+                messageId === accepted?.initialMessage?.messageId &&
+                accepted !== null
+              ) {
+                rows.set(messageId, { id: messageId } as OrchestrationV2ConversationMessage);
+              }
+              return rows;
+            }),
+        }),
+        Layer.mock(ThreadLaunch.ThreadLaunchService, {
+          checkWorktreeBase: () => Effect.void,
+          launch: (request, checkBeforeCommit) =>
+            Effect.gen(function* () {
+              accepted = request;
+              shell = { id: request.threadId, deletedAt: null } as OrchestrationV2ThreadShell;
+              yield* Effect.orDie(
+                sql.withTransaction(
+                  Effect.gen(function* () {
+                    if (checkBeforeCommit !== undefined) {
+                      yield* checkBeforeCommit;
+                    }
+                    yield* sql`
+                      INSERT OR IGNORE INTO orchestration_command_receipts (
+                        command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error
+                      ) VALUES (
+                        ${request.commandId}, 'thread', ${request.threadId}, '2026-04-01T00:00:00.000Z', 1, 'accepted', NULL
+                      )
+                    `;
+                  }),
+                ),
+              );
+              return {
+                threadId: request.threadId,
+                projectId: request.projectId,
+                modelSelection: request.modelSelection,
+                runId: null,
+                status: "running",
+              } as unknown as ThreadLaunch.ThreadLaunchResult;
+            }),
+        }),
+      );
+
+      yield* service
+        .startWork({
+          id: item.id,
+          retry: { commandId: reservation.commandId, worktree: false },
+        })
+        .pipe(Effect.provide(workServices));
+
+      const [afterLaunch] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const afterItem = afterLaunch?.items.find((entry) => entry.id === item.id);
+      assert.strictEqual(afterItem?.snoozedUntil, snoozedUntil);
+      assert.isNull(afterItem?.inProgressAt);
+    }),
+  );
+
+  it.effect(
+    "preserves an existing snooze when retrying a legacy reservation without itemUpdatedAt",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const { item } = yield* service.add({
+          title: "Legacy reservation snooze check",
+          direction: "needs_me",
+        });
+        const draft = {
+          instruction: "Resume legacy work.",
+          projectId: ProjectId.make("project:docs"),
+          workspaceStrategy: { type: "root" as const },
+          modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+        };
+        const { reservation } = yield* service.reserveWork(item.id, draft);
+
+        // Simulate a pre-upgrade open_item_work row whose launch_json lacks itemUpdatedAt.
+        const rows = yield* sql<{ readonly launch_json: string }>`
+        SELECT launch_json FROM open_item_work WHERE item_id = ${item.id} LIMIT 1
+      `;
+        const legacyPayload = JSON.parse(rows[0]!.launch_json);
+        delete legacyPayload.itemUpdatedAt;
+        yield* sql`
+        UPDATE open_item_work SET launch_json = ${JSON.stringify(legacyPayload)} WHERE item_id = ${item.id}
+      `;
+
+        const snoozedUntil = "2026-04-12T09:00:00.000Z";
+        yield* service.update({ id: item.id, snoozedUntil });
+
+        let shell: OrchestrationV2ThreadShell | null = null;
+        let accepted: ThreadLaunch.ThreadLaunchInput | null = null;
+        const workServices = Layer.mergeAll(
+          ServerSettings.ServerSettingsService.layerTest(),
+          Layer.mock(ProjectService.ProjectService, {
+            getById: () => Effect.succeedSome({ archivedAt: null } as Project),
+          }),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders, {
+            namedProjectsRoot: "/projects",
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService, {
+            isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+            getThreadShell: () => Effect.sync(() => shell),
+            getMessagesById: (_id, [messageId]) =>
+              Effect.sync(() => {
+                const map = new Map<MessageId, OrchestrationV2ConversationMessage>();
+                if (
+                  messageId !== undefined &&
+                  messageId === accepted?.initialMessage?.messageId &&
+                  accepted !== null
+                ) {
+                  map.set(messageId, { id: messageId } as OrchestrationV2ConversationMessage);
+                }
+                return map;
+              }),
+          }),
+          Layer.mock(ThreadLaunch.ThreadLaunchService, {
+            checkWorktreeBase: () => Effect.void,
+            launch: (request, checkBeforeCommit) =>
+              Effect.gen(function* () {
+                accepted = request;
+                shell = { id: request.threadId, deletedAt: null } as OrchestrationV2ThreadShell;
+                yield* Effect.orDie(
+                  sql.withTransaction(
+                    Effect.gen(function* () {
+                      if (checkBeforeCommit !== undefined) {
+                        yield* checkBeforeCommit;
+                      }
+                      yield* sql`
+                      INSERT OR IGNORE INTO orchestration_command_receipts (
+                        command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error
+                      ) VALUES (
+                        ${request.commandId}, 'thread', ${request.threadId}, '2026-04-01T00:00:00.000Z', 1, 'accepted', NULL
+                      )
+                    `;
+                    }),
+                  ),
+                );
+                return {
+                  threadId: request.threadId,
+                  projectId: request.projectId,
+                  modelSelection: request.modelSelection,
+                  runId: null,
+                  status: "running",
+                } as unknown as ThreadLaunch.ThreadLaunchResult;
+              }),
+          }),
+        );
+
+        yield* service
+          .startWork({
+            id: item.id,
+            retry: { commandId: reservation.commandId, worktree: false },
+          })
+          .pipe(Effect.provide(workServices));
+
+        const [afterLaunch] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const afterItem = afterLaunch?.items.find((entry) => entry.id === item.id);
+        assert.strictEqual(afterItem?.snoozedUntil, snoozedUntil);
+        assert.isNull(afterItem?.inProgressAt);
+      }),
+  );
 });
 
 it.effect("items survive a restart and keep a link to a thread that no longer exists", () =>

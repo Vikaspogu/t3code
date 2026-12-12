@@ -308,4 +308,22 @@ describe("startOpenItemsNotifications", () => {
     expect(state.toastAdd).not.toHaveBeenCalled();
     expect(TestNotification.sent).toHaveLength(0);
   });
+
+  it("does not notify when an arriving open item is already in progress", () => {
+    using _timers = fakeTimers();
+    vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));
+    using harness = createHarness();
+
+    harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [] }));
+    harness.start(100);
+
+    const active = makeItem("ip-arrival", "2026-12-03T10:05:00.000Z", {
+      title: "Already started item",
+      inProgressAt: "2026-12-03T10:05:00.000Z",
+    });
+    harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [active] }));
+    vi.advanceTimersByTime(200);
+
+    expect(state.toastAdd).not.toHaveBeenCalled();
+  });
 });

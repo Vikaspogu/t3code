@@ -21,7 +21,13 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { ExternalLinkIcon, MessageSquareIcon, MessageSquarePlusIcon } from "lucide-react";
+import {
+  ExternalLinkIcon,
+  MessageSquareIcon,
+  MessageSquarePlusIcon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+} from "lucide-react";
 import { useContext, useId, useState } from "react";
 
 import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
@@ -186,6 +192,7 @@ export function OpenItemWorkAction({
         disabled={saving || (typeof attempt === "number" && work.dataUpdatedAt <= attempt)}
         onClick={() => void runStart({ id: item.id, retry })}
       >
+        <RotateCcwIcon aria-hidden />
         {gt`Retry start`}
       </Button>
     ) : null;
@@ -207,6 +214,7 @@ export function OpenItemWorkAction({
       <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
         <span role="status">{gt`Start not confirmed`}</span>
         <Button size="compact" variant="outline" disabled={work.isPending} onClick={work.refresh}>
+          <RefreshCwIcon aria-hidden />
           {gt`Check status`}
         </Button>
         {renderRetryStart("compact")}

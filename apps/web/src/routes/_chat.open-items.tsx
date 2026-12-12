@@ -2,13 +2,25 @@ import { ThreadId } from "@t3tools/contracts";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { OpenItemsPage } from "../components/openItems/OpenItemsPage";
+import type { OpenItemsTab } from "../components/openItems/OpenItemsWorkbench";
+
+const OPEN_ITEMS_TABS: ReadonlySet<string> = new Set<OpenItemsTab>([
+  "needs-you",
+  "in-progress",
+  "waiting",
+  "done",
+]);
 
 export const Route = createFileRoute("/_chat/open-items")({
   // Drop, never repair, an ID that ThreadId.make would reject or that looks cut short.
   validateSearch: (
     raw: Record<string, unknown>,
-  ): { readonly threadId?: string; readonly focusItem?: string } => {
-    const { threadId, focusItem } = raw;
+  ): {
+    readonly threadId?: string;
+    readonly focusItem?: string;
+    readonly tab?: OpenItemsTab;
+  } => {
+    const { threadId, focusItem, tab } = raw;
     return {
       ...(typeof threadId === "string" &&
       threadId.length > 0 &&
@@ -22,15 +34,26 @@ export const Route = createFileRoute("/_chat/open-items")({
       focusItem.trim() === focusItem
         ? { focusItem }
         : {}),
+      ...(typeof tab === "string" && OPEN_ITEMS_TABS.has(tab) ? { tab: tab as OpenItemsTab } : {}),
     };
   },
   component: function OpenItemsRoute() {
-    const { threadId, focusItem } = Route.useSearch();
+    const navigate = Route.useNavigate();
+    const { threadId, focusItem, tab } = Route.useSearch();
+    const handleClearUrlTab = () => {
+      if (tab === undefined) return;
+      void navigate({
+        search: ({ tab: _prevTab, ...rest }) => rest,
+        replace: true,
+      });
+    };
     return (
       <OpenItemsPage
         key={focusItem ?? "open-items"}
         draftThreadId={threadId ? ThreadId.make(threadId) : null}
         focusItem={focusItem}
+        initialTab={tab}
+        onClearUrlTab={handleClearUrlTab}
       />
     );
   },
