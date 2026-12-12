@@ -1,5 +1,4 @@
 import {
-  EnvironmentAuthorizationError,
   EnvironmentId,
   EventId,
   MessageId,
@@ -663,60 +662,72 @@ describe("EnvironmentThreads", () => {
     }),
   );
 
-  it.effect.each([
-    // The HTTP retry decides, so a missing thread never flashes an error.
-    {
-      label: "a socket-only open asks HTTP",
-      socketSnapshots: true,
-      httpSnapshot: { _tag: "missing" },
-      failure: new Error("Thread not found"),
-      status: "deleted",
-      loads: [0, 1],
-    },
-    // Authorization failures are never retried, so the error must show at once.
-    {
-      label: "a socket-only open shows an authorization error",
-      socketSnapshots: true,
-      httpSnapshot: { _tag: "missing" },
-      failure: new EnvironmentAuthorizationError({
-        message: "Not allowed",
-        requiredScope: "orchestration:read",
-      }),
-      status: "empty",
-      loads: [0, 0],
-    },
-    // HTTP already answered this attempt, so the error shows before the usual retry.
-    {
-      label: "an HTTP open shows the error",
-      socketSnapshots: undefined,
-      httpSnapshot: { _tag: "unavailable" },
-      failure: new Error("Socket closed"),
-      status: "empty",
-      loads: [1, 2],
-    },
-  ] as const)(
-    "after a cold open fails, $label",
-    ({ socketSnapshots, httpSnapshot, failure, status, loads: [before, after] }) =>
+  it.effect(
+    "loads a cold open via HTTP even when the server advertises threadSnapshotPagination, and falls back to the socket on unavailable",
+    () =>
       Effect.gen(function* () {
         const harness = yield* makeHarness({
-          httpSnapshot,
-          ...(socketSnapshots ? { socketSnapshots } : {}),
+          socketSnapshots: true,
+          httpSnapshot: { _tag: "unavailable" },
         });
         yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
           Stream.filter((count) => count === 1),
           Stream.runHead,
         );
         expect(yield* Ref.get(harness.lastAcceptBoundedSnapshot)).toBe(true);
-        expect(yield* Ref.get(harness.loaderCalls)).toBe(before);
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(1);
 
-        yield* Queue.offer(harness.inputs, failure);
+        yield* Queue.offer(harness.inputs, new Error("Socket closed"));
         yield* TestClock.adjust("250 millis");
-        const settled = yield* awaitThreadState(
-          harness.observed,
-          (value) => value.status === "deleted" || Option.isSome(value.error),
+        const settled = yield* awaitThreadState(harness.observed, (value) =>
+          Option.isSome(value.error),
         );
-        expect(settled.status).toBe(status);
-        expect(yield* Ref.get(harness.loaderCalls)).toBe(after);
+        expect(settled.status).toBe("empty");
+        expect(yield* Ref.get(harness.loaderCalls)).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "does not let an abandoned empty cold open poison resumeCache and skip disk cache on revisit",
+    () =>
+      Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        let diskLoads = 0;
+        let cachedOnDisk: OrchestrationV2ThreadDetailSnapshot | undefined;
+        const loadCached = Effect.sync(() => {
+          diskLoads += 1;
+          return Option.fromUndefinedOr(cachedOnDisk);
+        });
+
+        // First open: nothing on disk yet; unmount before any server snapshot arrives.
+        const firstScope = yield* Scope.make();
+        yield* makeHarness({
+          httpSnapshot: { _tag: "unavailable" },
+          loadCached,
+          resumeCache,
+        }).pipe(Effect.provideService(Scope.Scope, firstScope));
+        yield* Scope.close(firstScope, Exit.void);
+        expect(diskLoads).toBe(1);
+        expect(resumeCache.snapshot).toBeUndefined();
+
+        // Revisit after cache is populated: must still read disk cache instead of skipping it.
+        cachedOnDisk = {
+          snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+          projection: BASE_PROJECTION,
+        };
+        const revisit = yield* makeHarness({
+          httpSnapshot: { _tag: "unavailable" },
+          loadCached,
+          resumeCache,
+        });
+        const observed = yield* awaitThreadState(revisit.observed, (value) =>
+          Option.isSome(value.data),
+        );
+        expect(diskLoads).toBe(2);
+        expect(Option.getOrThrow(observed.data)).toEqual(BASE_PROJECTION);
       }),
   );
 

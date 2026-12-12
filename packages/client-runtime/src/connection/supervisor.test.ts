@@ -1040,7 +1040,7 @@ describe("EnvironmentSupervisor", () => {
   // A socket stalls in the foreground (no wakeup, retry or network
   // change) while its host keeps answering fresh requests.
   it.effect(
-    "replaces a tailnet socket that goes silent while connected, before the ping timeout",
+    "replaces a tailnet socket when the WebSocket probe times out without a lifecycle signal",
     () =>
       Effect.gen(function* () {
         const tailnetTarget = new BearerConnectionTarget({
@@ -1068,12 +1068,29 @@ describe("EnvironmentSupervisor", () => {
         }).pipe(Effect.provide(harness.dependencies));
 
         yield* awaitState(supervisor.state, (state) => state.phase === "connected");
-        // Well under PING_TIMEOUT (15 s), which is all that catches it today.
-        yield* TestClock.adjust("10 seconds");
-
-        expect(yield* Ref.get(harness.hostChecks)).toContain("BearerConnectionTarget");
+        yield* TestClock.adjust("14 seconds");
+        expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+        yield* TestClock.adjust("16 seconds");
         expect(yield* Ref.get(harness.sessionCount)).toBe(2);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("lets an unanswered request use the WebSocket probe's full deadline", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeSilentSocketHarness({
+        replacement: "fails",
+        probe: (attempt) => (attempt === 1 ? Effect.sleep("11 seconds") : Effect.void),
+        awaitingReply: () => true,
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      yield* TestClock.adjust("14 seconds");
+      expect(yield* Ref.get(harness.sessionCount)).toBe(1);
+      expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("replaces a silent socket even while the network reports offline", () =>
