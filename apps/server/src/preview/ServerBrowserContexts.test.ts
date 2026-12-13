@@ -367,19 +367,35 @@ describe("ServerBrowserContexts", () => {
     launches.readdir.mockResolvedValue(["nvidiactl", "nvidia0"]);
     launches.access.mockResolvedValue(undefined);
     const degraded = makeBrowser(swiftShaderGpuInfo);
+    const disconnectedFallback = makeBrowser(swiftShaderGpuInfo);
     const recovered = makeBrowser();
+    let launchCall = 0;
     launches.launch
       .mockRejectedValueOnce(new Error("executable busy"))
       .mockRejectedValueOnce(new Error("executable busy"))
       .mockResolvedValueOnce(degraded as unknown as Browser)
-      .mockRejectedValueOnce(new Error("executable busy"))
+      .mockResolvedValueOnce(disconnectedFallback as unknown as Browser)
       .mockResolvedValueOnce(recovered as unknown as Browser);
-    const pool = new ServerBrowserContexts(options());
+    const pool = new ServerBrowserContexts({
+      ...options(),
+      launcher: vi.fn(async (executable: string) => {
+        const current = ++launchCall;
+        return {
+          path: executable,
+          release: async () => {
+            if (current === 4) await disconnectedFallback.close();
+          },
+        };
+      }),
+    });
     await expect(pool.contextFor("default", "agent")).rejects.toThrow("executable busy");
-    await expect(pool.contextFor("default", "agent")).rejects.toThrow("executable busy");
+    await expect(pool.contextFor("default", "agent")).rejects.toThrow(
+      "The preview browser disconnected during startup.",
+    );
     const ctx = await pool.contextFor("default", "agent");
     expect(launches.launch).toHaveBeenCalledTimes(5);
     expect(launches.launch.mock.calls[2]?.[0]?.args).toContain("--use-angle=gl-egl");
+    expect(launches.launch.mock.calls[3]?.[0]?.args).toContain("--disable-gpu");
     expect(launches.launch.mock.calls[4]?.[0]?.args).toContain("--use-angle=gl-egl");
     await ctx.close();
     await pool.close();

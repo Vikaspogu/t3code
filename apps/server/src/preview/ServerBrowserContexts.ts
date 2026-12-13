@@ -245,16 +245,17 @@ export class ServerBrowserContexts {
     };
   }
 
-  private async launch<A>(
+  private async launch<A extends Browser | BrowserContext>(
     executable: string,
     start: (executablePath: string) => Promise<A>,
     onDiagnosed?: () => void,
   ) {
     let release: (() => Promise<void>) | undefined;
+    let launched: A;
     try {
       const launcher = await this.options.launcher?.(executable);
       release = launcher?.release;
-      return await start(launcher?.path ?? executable);
+      launched = await start(launcher?.path ?? executable);
     } catch (cause) {
       const diagnosed = await this.options.diagnose?.(executable, cause);
       if (diagnosed !== undefined) onDiagnosed?.();
@@ -262,6 +263,14 @@ export class ServerBrowserContexts {
     } finally {
       await release?.().catch(constVoid);
     }
+    if (!isTargetOpen(launched)) {
+      throw new Error(
+        "isConnected" in launched
+          ? "The preview browser disconnected during startup."
+          : "The preview browser context closed during startup.",
+      );
+    }
+    return launched;
   }
 
   private async launchBrowser<A extends Browser | BrowserContext>(
