@@ -14,15 +14,6 @@ const ROOT_SANDBOX_SIGNATURE = "Running as root without --no-sandbox";
 export const sandboxDisabled = (env: Readonly<Record<string, string | undefined>>) =>
   env.T3CODE_SERVER_BROWSER_SANDBOX === "0";
 
-export const isSandboxLaunchFailure = (cause: unknown) => {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  return (
-    /sandboxing failed/i.test(message) ||
-    message.includes(ROOT_SANDBOX_SIGNATURE) ||
-    message.includes(NO_SANDBOX_SIGNATURE)
-  );
-};
-
 /** Set on Ubuntu 23.10+: unprivileged user namespaces need an AppArmor profile. */
 const USERNS_RESTRICTION = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
 export const APPARMOR_PROFILE_PATH = "/etc/apparmor.d/t3-chrome-headless-shell";

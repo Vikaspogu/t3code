@@ -8,7 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
-import { isSandboxLaunchFailure, sandboxDisabled } from "./PreviewBrowserHost.ts";
+import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
 // Playwright needs its files on disk. createRequire also resolves it from a Node SEA executable.
 const requirePlaywright = NodeModule.createRequire(import.meta.url);
@@ -24,64 +24,59 @@ const NVIDIA_EGL_BROWSER_ARGS = [
   "--enable-gpu-rasterization",
   "--ignore-gpu-blocklist",
 ] as const;
-const NVIDIA_DEVICE_PATHS = ["/dev/nvidiactl", "/dev/nvidia0"] as const;
-const NVIDIA_EGL_MANIFEST_DIRS = [
-  "/etc/glvnd/egl_vendor.d",
-  "/usr/share/glvnd/egl_vendor.d",
-  "/run/opengl-driver/share/glvnd/egl_vendor.d",
-] as const;
-const NVIDIA_EGL_LIBRARY_DIRS = [
-  "/usr/lib/x86_64-linux-gnu",
-  "/usr/lib/aarch64-linux-gnu",
-  "/usr/lib64",
-  "/usr/lib",
-  "/lib/x86_64-linux-gnu",
-  "/lib/aarch64-linux-gnu",
-  "/lib64",
-  "/run/opengl-driver/lib",
-] as const;
+const NVIDIA_DEVICE_NAME = /^nvidia\d+$/;
+const GPU_VERIFY_TIMEOUT_MS = 5_000;
 
-const canAccess = (filePath: string, mode: number) =>
-  NodeFSP.access(filePath, mode).then(
+const canReadWrite = (filePath: string) =>
+  NodeFSP.access(filePath, NodeFS.constants.R_OK | NodeFS.constants.W_OK).then(
     () => true,
     () => false,
   );
 
-const hasAnyReadable = async (paths: ReadonlyArray<string>) =>
-  (await Promise.all(paths.map((filePath) => canAccess(filePath, NodeFS.constants.R_OK)))).some(
-    Boolean,
-  );
-
-const splitColonPaths = (value: string | undefined) => value?.split(":").filter(Boolean) ?? [];
-
 // ponytail: probes Linux NVIDIA EGL only; extend to DRM/Mesa only if headless AMD/Intel hosts need hardware rasterization without matching software llvmpipe.
-const hasLinuxNvidiaEglGpu = async (platform: NodeJS.Platform, env: NodeJS.ProcessEnv) => {
-  if (platform !== "linux") return false;
-  const devicesReady = (
-    await Promise.all(
-      NVIDIA_DEVICE_PATHS.map((device) =>
-        canAccess(device, NodeFS.constants.R_OK | NodeFS.constants.W_OK),
-      ),
-    )
-  ).every(Boolean);
-  if (!devicesReady) return false;
-  const manifests =
-    env.__EGL_VENDOR_LIBRARY_FILENAMES !== undefined
-      ? splitColonPaths(env.__EGL_VENDOR_LIBRARY_FILENAMES).filter((filePath) =>
-          NodePath.basename(filePath).toLowerCase().includes("nvidia"),
-        )
-      : (env.__EGL_VENDOR_LIBRARY_DIRS !== undefined
-          ? splitColonPaths(env.__EGL_VENDOR_LIBRARY_DIRS)
-          : NVIDIA_EGL_MANIFEST_DIRS
-        ).map((dir) => NodePath.join(dir, "10_nvidia.json"));
-  const libraries = [...splitColonPaths(env.LD_LIBRARY_PATH), ...NVIDIA_EGL_LIBRARY_DIRS].map(
-    (dir) => NodePath.join(dir, "libEGL_nvidia.so.0"),
+const hasLinuxNvidiaDevice = async (platform: NodeJS.Platform) => {
+  if (platform !== "linux" || !(await canReadWrite("/dev/nvidiactl"))) return false;
+  const entries = await NodeFSP.readdir("/dev").catch(() => []);
+  const accessible = await Promise.all(
+    entries
+      .filter((name) => NVIDIA_DEVICE_NAME.test(name))
+      .map((name) => canReadWrite(NodePath.join("/dev", name))),
   );
-  const [hasManifest, hasLibrary] = await Promise.all([
-    hasAnyReadable(manifests),
-    hasAnyReadable(libraries),
-  ]);
-  return hasManifest && hasLibrary;
+  return accessible.some(Boolean);
+};
+
+const isTargetOpen = (target: Browser | BrowserContext) =>
+  "isConnected" in target ? target.isConnected() : !target.isClosed();
+
+const hasActiveNvidiaGpu = async (target: Browser | BrowserContext) => {
+  const browser = "newBrowserCDPSession" in target ? target : target.browser();
+  if (!browser) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  const check = (async () => {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      if (finished) return false;
+      const { gpu } = await session.send("SystemInfo.getInfo");
+      const aux: Readonly<Record<string, unknown>> | undefined = gpu.auxAttributes;
+      const renderer = typeof aux?.glRenderer === "string" ? aux.glRenderer : "";
+      const compositing = gpu.featureStatus?.gpu_compositing ?? "";
+      const software =
+        Boolean(aux?.softwareRendering) || /swiftshader|swangle|llvmpipe|softpipe/i.test(renderer);
+      return compositing.startsWith("enabled") && !software && /nvidia/i.test(renderer);
+    } finally {
+      await session.detach().catch(constVoid);
+    }
+  })().catch(() => false);
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), GPU_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    return (await Promise.race([check, timeout])) && isTargetOpen(target);
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+  }
 };
 
 interface CdpSession {
@@ -216,9 +211,9 @@ export class ServerBrowserContexts {
     this.options = options;
   }
 
-  private async shouldUseGpu(env: NodeJS.ProcessEnv) {
+  private async shouldUseGpu() {
     if (this.gpuDisabled) return false;
-    this.gpuAvailable ??= hasLinuxNvidiaEglGpu(this.options.chrome.platform, env);
+    this.gpuAvailable ??= hasLinuxNvidiaDevice(this.options.chrome.platform);
     return (await this.gpuAvailable) && !this.gpuDisabled;
   }
 
@@ -240,20 +235,26 @@ export class ServerBrowserContexts {
     };
   }
 
-  private async launch<A>(executable: string, start: (executablePath: string) => Promise<A>) {
+  private async launch<A>(
+    executable: string,
+    start: (executablePath: string) => Promise<A>,
+    onDiagnosed?: () => void,
+  ) {
     let release: (() => Promise<void>) | undefined;
     try {
       const launcher = await this.options.launcher?.(executable);
       release = launcher?.release;
       return await start(launcher?.path ?? executable);
     } catch (cause) {
-      throw (await this.options.diagnose?.(executable, cause)) ?? cause;
+      const diagnosed = await this.options.diagnose?.(executable, cause);
+      if (diagnosed !== undefined) onDiagnosed?.();
+      throw diagnosed ?? cause;
     } finally {
       await release?.().catch(constVoid);
     }
   }
 
-  private async launchBrowser<A>(
+  private async launchBrowser<A extends Browser | BrowserContext>(
     start: (
       options: ReturnType<ServerBrowserContexts["browserLaunchOptions"]>,
       executablePath: string,
@@ -261,17 +262,32 @@ export class ServerBrowserContexts {
   ) {
     const executable = await this.options.executable();
     const env = this.options.env ?? process.env;
-    const useGpu = await this.shouldUseGpu(env);
-    return this.launch(executable, async (executablePath) => {
+    if (await this.shouldUseGpu()) {
+      let hostFailure = false;
+      let launched: A | undefined;
       try {
-        return await start(this.browserLaunchOptions(env, useGpu), executablePath);
+        launched = await this.launch(
+          executable,
+          (executablePath) => start(this.browserLaunchOptions(env, true), executablePath),
+          () => {
+            hostFailure = true;
+          },
+        );
       } catch (cause) {
-        if (!useGpu || isSandboxLaunchFailure(cause)) throw cause;
-        const fallback = await start(this.browserLaunchOptions(env, false), executablePath);
+        if (hostFailure || /sandboxing failed/i.test(String(cause))) throw cause;
+        const fallback = await this.launch(executable, (executablePath) =>
+          start(this.browserLaunchOptions(env, false), executablePath),
+        );
         this.gpuDisabled = true;
         return fallback;
       }
-    });
+      if (await hasActiveNvidiaGpu(launched)) return launched;
+      this.gpuDisabled = true;
+      await launched.close();
+    }
+    return this.launch(executable, (executablePath) =>
+      start(this.browserLaunchOptions(env, false), executablePath),
+    );
   }
 
   private sharedBrowser() {
@@ -280,10 +296,14 @@ export class ServerBrowserContexts {
         const { chromium } = loadPlaywright();
         return chromium.launch({ ...options, executablePath });
       }).then((browser) => {
-        stubWorkerBadges(browser);
         browser.on("disconnected", () => {
           if (this.browser === launched) this.browser = undefined;
         });
+        if (!browser.isConnected()) {
+          if (this.browser === launched) this.browser = undefined;
+          throw new Error("The preview browser disconnected during startup.");
+        }
+        stubWorkerBadges(browser);
         return browser;
       });
       this.browser = launched;
@@ -338,6 +358,10 @@ export class ServerBrowserContexts {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
           this.options.onContextClose?.(context);
         });
+        if (context.isClosed()) {
+          if (this.contexts.get(key) === pending) this.contexts.delete(key);
+          throw new Error("The preview browser context closed during startup.");
+        }
         for (const page of context.pages()) await page.close().catch(constVoid);
         if (this.closing) {
           await context.close().catch(constVoid);

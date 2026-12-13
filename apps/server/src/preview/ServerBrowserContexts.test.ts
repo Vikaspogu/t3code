@@ -11,6 +11,7 @@ const launches = vi.hoisted(() => ({
   launch: vi.fn<BrowserType["launch"]>(),
   persistent: vi.fn<BrowserType["launchPersistentContext"]>(),
   access: vi.fn<(path: string, mode?: number) => Promise<void>>(),
+  readdir: vi.fn<(path: string) => Promise<string[]>>(),
   mkdir: vi.fn().mockResolvedValue(undefined),
   rm: vi.fn().mockResolvedValue(undefined),
 }));
@@ -18,14 +19,51 @@ vi.spyOn(chromium, "launch").mockImplementation(launches.launch);
 vi.spyOn(chromium, "launchPersistentContext").mockImplementation(launches.persistent);
 vi.mock("node:fs/promises", () => ({
   access: launches.access,
+  readdir: launches.readdir,
   mkdir: launches.mkdir,
   rm: launches.rm,
 }));
 
-const makeContext = () => {
+const nvidiaGpuInfo = {
+  devices: [],
+  driverBugWorkarounds: [],
+  videoDecoding: [],
+  videoEncoding: [],
+  auxAttributes: {
+    glRenderer: "ANGLE (NVIDIA Corporation, NVIDIA RTX PRO 6000, OpenGL ES 3.2)",
+  },
+  featureStatus: { gpu_compositing: "enabled" },
+};
+
+const swiftShaderGpuInfo = {
+  devices: [],
+  driverBugWorkarounds: [],
+  videoDecoding: [],
+  videoEncoding: [],
+  auxAttributes: {
+    glRenderer: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver-5.0.0)",
+  },
+  featureStatus: { gpu_compositing: "disabled_software" },
+};
+
+const makeCdpSession = (gpu = nvidiaGpuInfo) => ({
+  send: vi.fn(async (method: string) => {
+    if (method === "SystemInfo.getInfo") {
+      return { gpu, modelName: "", modelVersion: "", commandLine: "" };
+    }
+    throw new Error(`Unexpected CDP call: ${method}`);
+  }),
+  detach: vi.fn(async () => {}),
+});
+
+const makeContext = (gpu = nvidiaGpuInfo) => {
   const events = new NodeEvents.EventEmitter();
   let closed = false;
+  const session = makeCdpSession(gpu);
+  const browserOwner = { newBrowserCDPSession: vi.fn(async () => session) };
   return {
+    session,
+    browser: () => browserOwner,
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
     pages: vi.fn(() => []),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
@@ -39,21 +77,29 @@ const makeContext = () => {
   };
 };
 
-const makeBrowser = () => {
+const makeBrowser = (gpu = nvidiaGpuInfo) => {
   const events = new NodeEvents.EventEmitter();
   const contexts: ReturnType<typeof makeContext>[] = [];
+  const session = makeCdpSession(gpu);
+  let connected = true;
   return {
     created: contexts,
+    session,
+    isConnected: () => connected,
+    newBrowserCDPSession: vi.fn(async () => session),
     contexts: () => contexts.filter((context) => !context.isClosed()),
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
     newContext: vi.fn(async () => {
-      const context = makeContext();
+      const context = makeContext(gpu);
       contexts.push(context);
       return context as unknown as BrowserContext;
     }),
     close: vi.fn(async () => {
       for (const context of contexts) await context.close();
-      events.emit("disconnected");
+      if (connected) {
+        connected = false;
+        events.emit("disconnected");
+      }
     }),
   };
 };
@@ -81,6 +127,8 @@ beforeEach(() => {
   launches.persistent.mockReset();
   launches.access.mockReset();
   launches.access.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
+  launches.readdir.mockReset();
+  launches.readdir.mockResolvedValue([]);
   launches.mkdir.mockClear();
   launches.rm.mockClear();
 });
@@ -235,26 +283,19 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
   });
 
-  it("uses Linux NVIDIA EGL GPU flags when available and falls back to CPU on driver failure", async () => {
-    const present = new Set([
-      "/dev/nvidiactl",
-      "/dev/nvidia0",
-      "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
-      "/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0",
-    ]);
+  it("verifies active NVIDIA EGL rendering on any /dev/nvidiaN and falls back in a fresh launcher scope", async () => {
+    const present = new Set(["/dev/nvidiactl", "/dev/nvidia1"]);
+    launches.readdir.mockResolvedValue(["null", "nvidiactl", "nvidia1"]);
     launches.access.mockImplementation(async (filePath) => {
       if (!present.has(filePath)) {
         throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
       }
     });
-    const first = makeBrowser();
-    launches.launch
-      .mockRejectedValueOnce(new Error("EGL initialization failed"))
-      .mockResolvedValueOnce(first as unknown as Browser);
-    launches.persistent.mockResolvedValueOnce(makeContext() as unknown as BrowserContext);
-    const pool = new ServerBrowserContexts(options());
-    const ctx = await pool.contextFor("default", "agent");
-    expect(launches.launch).toHaveBeenCalledTimes(2);
+    const active = makeBrowser(nvidiaGpuInfo);
+    launches.launch.mockResolvedValueOnce(active as unknown as Browser);
+    const gpuPool = new ServerBrowserContexts(options());
+    const gpuCtx = await gpuPool.contextFor("default", "agent");
+    expect(launches.launch).toHaveBeenCalledTimes(1);
     expect(launches.launch.mock.calls[0]?.[0]?.args).toEqual(
       expect.arrayContaining([
         "--use-gl=angle",
@@ -263,20 +304,62 @@ describe("ServerBrowserContexts", () => {
         "--ignore-gpu-blocklist",
       ]),
     );
-    expect(launches.launch.mock.calls[0]?.[0]?.args).not.toContain("--disable-gpu");
-    expect(launches.launch.mock.calls[1]?.[0]).toMatchObject({
+    expect(active.session.detach).toHaveBeenCalledTimes(1);
+    await gpuCtx.close();
+    await gpuPool.close();
+
+    let scopes = 0;
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    const degradedShared = makeBrowser(swiftShaderGpuInfo);
+    const cpuShared = makeBrowser(swiftShaderGpuInfo);
+    launches.launch
+      .mockResolvedValueOnce(degradedShared as unknown as Browser)
+      .mockResolvedValueOnce(cpuShared as unknown as Browser);
+    launches.persistent.mockResolvedValueOnce(
+      makeContext(swiftShaderGpuInfo) as unknown as BrowserContext,
+    );
+    const fallbackPool = new ServerBrowserContexts({
+      ...options(),
+      launcher: vi.fn(async (executable: string) => {
+        const release = vi.fn(async () => {});
+        releases.push(release);
+        return { path: `${executable}-scope-${++scopes}`, release };
+      }),
+    });
+    const fallbackCtx = await fallbackPool.contextFor("default", "agent");
+    expect(degradedShared.close).toHaveBeenCalledTimes(1);
+    expect(launches.launch).toHaveBeenCalledTimes(3);
+    expect(launches.launch.mock.calls[1]?.[0]?.executablePath).toBe("/test/chromium-scope-1");
+    expect(launches.launch.mock.calls[2]?.[0]).toMatchObject({
+      executablePath: "/test/chromium-scope-2",
       chromiumSandbox: true,
       args: expect.arrayContaining(["--disable-gpu"]),
     });
-    const persistent = await pool.contextFor("work");
+    expect(releases[0]).toHaveBeenCalledTimes(1);
+    expect(releases[1]).toHaveBeenCalledTimes(1);
+    const persistent = await fallbackPool.contextFor("work");
     expect(launches.persistent).toHaveBeenCalledTimes(1);
     expect(launches.persistent.mock.calls[0]?.[1]?.args).toContain("--disable-gpu");
     await persistent.close();
-    await ctx.close();
-    await pool.close();
+    await fallbackCtx.close();
+    await fallbackPool.close();
+
+    const degradedPersistent = makeContext(swiftShaderGpuInfo);
+    const cpuPersistent = makeContext(swiftShaderGpuInfo);
+    launches.persistent
+      .mockResolvedValueOnce(degradedPersistent as unknown as BrowserContext)
+      .mockResolvedValueOnce(cpuPersistent as unknown as BrowserContext);
+    const persistentPool = new ServerBrowserContexts(options());
+    const workCtx = await persistentPool.contextFor("work");
+    expect(degradedPersistent.close).toHaveBeenCalledTimes(1);
+    expect(launches.persistent).toHaveBeenCalledTimes(3);
+    expect(launches.persistent.mock.calls[2]?.[1]?.args).toContain("--disable-gpu");
+    await workCtx.close();
+    await persistentPool.close();
   });
 
   it("keeps GPU enabled after a transient failure where CPU fallback also fails", async () => {
+    launches.readdir.mockResolvedValue(["nvidiactl", "nvidia0"]);
     launches.access.mockResolvedValue(undefined);
     const browser = makeBrowser();
     launches.launch
@@ -292,52 +375,8 @@ describe("ServerBrowserContexts", () => {
     await pool.close();
   });
 
-  it("respects glvnd manifest overrides when probing Linux NVIDIA EGL", async () => {
-    launches.access.mockImplementation(async (filePath) => {
-      if (
-        ![
-          "/dev/nvidiactl",
-          "/dev/nvidia0",
-          "/custom/egl_vendor.d/10_nvidia.json",
-          "/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0",
-        ].includes(filePath)
-      ) {
-        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-      }
-    });
-    launches.launch
-      .mockResolvedValueOnce(makeBrowser() as unknown as Browser)
-      .mockResolvedValueOnce(makeBrowser() as unknown as Browser)
-      .mockResolvedValueOnce(makeBrowser() as unknown as Browser);
-    const mesaPool = new ServerBrowserContexts({
-      ...options(),
-      env: { __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json" },
-    });
-    const mesaCtx = await mesaPool.contextFor("default", "agent");
-    expect(launches.launch.mock.calls[0]?.[0]?.args).toContain("--disable-gpu");
-    await mesaCtx.close();
-    await mesaPool.close();
-
-    const emptyPool = new ServerBrowserContexts({
-      ...options(),
-      env: { __EGL_VENDOR_LIBRARY_FILENAMES: "" },
-    });
-    const emptyCtx = await emptyPool.contextFor("default", "agent");
-    expect(launches.launch.mock.calls[1]?.[0]?.args).toContain("--disable-gpu");
-    await emptyCtx.close();
-    await emptyPool.close();
-
-    const customDirPool = new ServerBrowserContexts({
-      ...options(),
-      env: { __EGL_VENDOR_LIBRARY_DIRS: "/custom/egl_vendor.d" },
-    });
-    const customCtx = await customDirPool.contextFor("default", "agent");
-    expect(launches.launch.mock.calls[2]?.[0]?.args).toContain("--use-angle=gl-egl");
-    await customCtx.close();
-    await customDirPool.close();
-  });
-
-  it("does not retry Playwright sandbox failures when Linux NVIDIA EGL GPU flags are active", async () => {
+  it("does not retry host or sandbox failures when Linux NVIDIA EGL GPU flags are active", async () => {
+    launches.readdir.mockResolvedValue(["nvidiactl", "nvidia0"]);
     launches.access.mockResolvedValue(undefined);
     launches.launch.mockRejectedValue(new Error("Chromium sandboxing failed!"));
     const pool = new ServerBrowserContexts(options());
