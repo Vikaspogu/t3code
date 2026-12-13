@@ -1,13 +1,14 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Owns Playwright resources and their idle timer outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, CDPSession } from "playwright-core";
 
-import { sandboxDisabled } from "./PreviewBrowserHost.ts";
+import { isSandboxLaunchFailure, sandboxDisabled } from "./PreviewBrowserHost.ts";
 
 // Playwright needs its files on disk. createRequire also resolves it from a Node SEA executable.
 const requirePlaywright = NodeModule.createRequire(import.meta.url);
@@ -15,6 +16,73 @@ const loadPlaywright = () =>
   requirePlaywright("playwright-core") as typeof import("playwright-core");
 
 const BADGE_STUB = `if (typeof WorkerNavigator === "function") for (const name of ["setAppBadge", "clearAppBadge"]) WorkerNavigator.prototype[name] = () => Promise.resolve();`;
+
+const CPU_BROWSER_ARGS = ["--disable-gpu"] as const;
+const NVIDIA_EGL_BROWSER_ARGS = [
+  "--use-gl=angle",
+  "--use-angle=gl-egl",
+  "--enable-gpu-rasterization",
+  "--ignore-gpu-blocklist",
+] as const;
+const NVIDIA_DEVICE_PATHS = ["/dev/nvidiactl", "/dev/nvidia0"] as const;
+const NVIDIA_EGL_MANIFEST_DIRS = [
+  "/etc/glvnd/egl_vendor.d",
+  "/usr/share/glvnd/egl_vendor.d",
+  "/run/opengl-driver/share/glvnd/egl_vendor.d",
+] as const;
+const NVIDIA_EGL_LIBRARY_DIRS = [
+  "/usr/lib/x86_64-linux-gnu",
+  "/usr/lib/aarch64-linux-gnu",
+  "/usr/lib64",
+  "/usr/lib",
+  "/lib/x86_64-linux-gnu",
+  "/lib/aarch64-linux-gnu",
+  "/lib64",
+  "/run/opengl-driver/lib",
+] as const;
+
+const canAccess = (filePath: string, mode: number) =>
+  NodeFSP.access(filePath, mode).then(
+    () => true,
+    () => false,
+  );
+
+const hasAnyReadable = async (paths: ReadonlyArray<string>) =>
+  (await Promise.all(paths.map((filePath) => canAccess(filePath, NodeFS.constants.R_OK)))).some(
+    Boolean,
+  );
+
+const splitColonPaths = (value: string | undefined) => value?.split(":").filter(Boolean) ?? [];
+
+// ponytail: probes Linux NVIDIA EGL only; extend to DRM/Mesa only if headless AMD/Intel hosts need hardware rasterization without matching software llvmpipe.
+const hasLinuxNvidiaEglGpu = async (platform: NodeJS.Platform, env: NodeJS.ProcessEnv) => {
+  if (platform !== "linux") return false;
+  const devicesReady = (
+    await Promise.all(
+      NVIDIA_DEVICE_PATHS.map((device) =>
+        canAccess(device, NodeFS.constants.R_OK | NodeFS.constants.W_OK),
+      ),
+    )
+  ).every(Boolean);
+  if (!devicesReady) return false;
+  const manifests =
+    env.__EGL_VENDOR_LIBRARY_FILENAMES !== undefined
+      ? splitColonPaths(env.__EGL_VENDOR_LIBRARY_FILENAMES).filter((filePath) =>
+          NodePath.basename(filePath).toLowerCase().includes("nvidia"),
+        )
+      : (env.__EGL_VENDOR_LIBRARY_DIRS !== undefined
+          ? splitColonPaths(env.__EGL_VENDOR_LIBRARY_DIRS)
+          : NVIDIA_EGL_MANIFEST_DIRS
+        ).map((dir) => NodePath.join(dir, "10_nvidia.json"));
+  const libraries = [...splitColonPaths(env.LD_LIBRARY_PATH), ...NVIDIA_EGL_LIBRARY_DIRS].map(
+    (dir) => NodePath.join(dir, "libEGL_nvidia.so.0"),
+  );
+  const [hasManifest, hasLibrary] = await Promise.all([
+    hasAnyReadable(manifests),
+    hasAnyReadable(libraries),
+  ]);
+  return hasManifest && hasLibrary;
+};
 
 interface CdpSession {
   send(method: string, params?: object): Promise<unknown>;
@@ -141,21 +209,26 @@ export class ServerBrowserContexts {
   private closing: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
+  private gpuAvailable: Promise<boolean> | undefined;
+  private gpuDisabled = false;
 
   constructor(options: Options) {
     this.options = options;
   }
 
-  private async launchOptions() {
-    const executable = await this.options.executable();
-    const env = this.options.env ?? process.env;
+  private async shouldUseGpu(env: NodeJS.ProcessEnv) {
+    if (this.gpuDisabled) return false;
+    this.gpuAvailable ??= hasLinuxNvidiaEglGpu(this.options.chrome.platform, env);
+    return (await this.gpuAvailable) && !this.gpuDisabled;
+  }
+
+  private browserLaunchOptions(env: NodeJS.ProcessEnv, useGpu: boolean) {
     // A page's override never reaches its workers, so the browser itself must name Chrome.
     const userAgent = chromeUserAgent(this.options.chrome);
     return {
-      executable,
       env,
       args: [
-        "--disable-gpu",
+        ...(useGpu ? NVIDIA_EGL_BROWSER_ARGS : CPU_BROWSER_ARGS),
         "--force-device-scale-factor=2",
         "--disable-blink-features=AutomationControlled",
         ...(userAgent ? [`--user-agent=${userAgent}`] : []),
@@ -180,13 +253,33 @@ export class ServerBrowserContexts {
     }
   }
 
+  private async launchBrowser<A>(
+    start: (
+      options: ReturnType<ServerBrowserContexts["browserLaunchOptions"]>,
+      executablePath: string,
+    ) => Promise<A>,
+  ) {
+    const executable = await this.options.executable();
+    const env = this.options.env ?? process.env;
+    const useGpu = await this.shouldUseGpu(env);
+    return this.launch(executable, async (executablePath) => {
+      try {
+        return await start(this.browserLaunchOptions(env, useGpu), executablePath);
+      } catch (cause) {
+        if (!useGpu || isSandboxLaunchFailure(cause)) throw cause;
+        const fallback = await start(this.browserLaunchOptions(env, false), executablePath);
+        this.gpuDisabled = true;
+        return fallback;
+      }
+    });
+  }
+
   private sharedBrowser() {
     if (!this.browser) {
-      const launched = this.launchOptions().then(async ({ executable, ...options }) => {
+      const launched = this.launchBrowser((options, executablePath) => {
         const { chromium } = loadPlaywright();
-        const browser = await this.launch(executable, (executablePath) =>
-          chromium.launch({ ...options, executablePath }),
-        );
+        return chromium.launch({ ...options, executablePath });
+      }).then((browser) => {
         stubWorkerBadges(browser);
         browser.on("disconnected", () => {
           if (this.browser === launched) this.browser = undefined;
@@ -266,15 +359,14 @@ export class ServerBrowserContexts {
     }
     const directory = this.profileDirectory(profileId);
     await NodeFSP.mkdir(directory, { recursive: true });
-    const { executable, ...options } = await this.launchOptions();
-    const { chromium } = loadPlaywright();
-    const context = await this.launch(executable, (executablePath) =>
-      chromium.launchPersistentContext(directory, {
+    const context = await this.launchBrowser((options, executablePath) => {
+      const { chromium } = loadPlaywright();
+      return chromium.launchPersistentContext(directory, {
         ...options,
         ...contextOptions,
         executablePath,
-      }),
-    );
+      });
+    });
     stubWorkerBadges(context);
     return context;
   }

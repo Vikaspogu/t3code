@@ -10,12 +10,17 @@ import { ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 const launches = vi.hoisted(() => ({
   launch: vi.fn<BrowserType["launch"]>(),
   persistent: vi.fn<BrowserType["launchPersistentContext"]>(),
+  access: vi.fn<(path: string, mode?: number) => Promise<void>>(),
   mkdir: vi.fn().mockResolvedValue(undefined),
   rm: vi.fn().mockResolvedValue(undefined),
 }));
 vi.spyOn(chromium, "launch").mockImplementation(launches.launch);
 vi.spyOn(chromium, "launchPersistentContext").mockImplementation(launches.persistent);
-vi.mock("node:fs/promises", () => ({ mkdir: launches.mkdir, rm: launches.rm }));
+vi.mock("node:fs/promises", () => ({
+  access: launches.access,
+  mkdir: launches.mkdir,
+  rm: launches.rm,
+}));
 
 const makeContext = () => {
   const events = new NodeEvents.EventEmitter();
@@ -74,6 +79,8 @@ const withLauncher = () => {
 beforeEach(() => {
   launches.launch.mockReset();
   launches.persistent.mockReset();
+  launches.access.mockReset();
+  launches.access.mockRejectedValue(Object.assign(new Error("ENOENT"), { code: "ENOENT" }));
   launches.mkdir.mockClear();
   launches.rm.mockClear();
 });
@@ -225,6 +232,120 @@ describe("ServerBrowserContexts", () => {
     expect(launches.launch).toHaveBeenLastCalledWith(
       expect.objectContaining({ chromiumSandbox: true }),
     );
+    await pool.close();
+  });
+
+  it("uses Linux NVIDIA EGL GPU flags when available and falls back to CPU on driver failure", async () => {
+    const present = new Set([
+      "/dev/nvidiactl",
+      "/dev/nvidia0",
+      "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
+      "/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0",
+    ]);
+    launches.access.mockImplementation(async (filePath) => {
+      if (!present.has(filePath)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+    });
+    const first = makeBrowser();
+    launches.launch
+      .mockRejectedValueOnce(new Error("EGL initialization failed"))
+      .mockResolvedValueOnce(first as unknown as Browser);
+    launches.persistent.mockResolvedValueOnce(makeContext() as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+    const ctx = await pool.contextFor("default", "agent");
+    expect(launches.launch).toHaveBeenCalledTimes(2);
+    expect(launches.launch.mock.calls[0]?.[0]?.args).toEqual(
+      expect.arrayContaining([
+        "--use-gl=angle",
+        "--use-angle=gl-egl",
+        "--enable-gpu-rasterization",
+        "--ignore-gpu-blocklist",
+      ]),
+    );
+    expect(launches.launch.mock.calls[0]?.[0]?.args).not.toContain("--disable-gpu");
+    expect(launches.launch.mock.calls[1]?.[0]).toMatchObject({
+      chromiumSandbox: true,
+      args: expect.arrayContaining(["--disable-gpu"]),
+    });
+    const persistent = await pool.contextFor("work");
+    expect(launches.persistent).toHaveBeenCalledTimes(1);
+    expect(launches.persistent.mock.calls[0]?.[1]?.args).toContain("--disable-gpu");
+    await persistent.close();
+    await ctx.close();
+    await pool.close();
+  });
+
+  it("keeps GPU enabled after a transient failure where CPU fallback also fails", async () => {
+    launches.access.mockResolvedValue(undefined);
+    const browser = makeBrowser();
+    launches.launch
+      .mockRejectedValueOnce(new Error("executable busy"))
+      .mockRejectedValueOnce(new Error("executable busy"))
+      .mockResolvedValueOnce(browser as unknown as Browser);
+    const pool = new ServerBrowserContexts(options());
+    await expect(pool.contextFor("default", "agent")).rejects.toThrow("executable busy");
+    const ctx = await pool.contextFor("default", "agent");
+    expect(launches.launch).toHaveBeenCalledTimes(3);
+    expect(launches.launch.mock.calls[2]?.[0]?.args).toContain("--use-angle=gl-egl");
+    await ctx.close();
+    await pool.close();
+  });
+
+  it("respects glvnd manifest overrides when probing Linux NVIDIA EGL", async () => {
+    launches.access.mockImplementation(async (filePath) => {
+      if (
+        ![
+          "/dev/nvidiactl",
+          "/dev/nvidia0",
+          "/custom/egl_vendor.d/10_nvidia.json",
+          "/usr/lib/x86_64-linux-gnu/libEGL_nvidia.so.0",
+        ].includes(filePath)
+      ) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+    });
+    launches.launch
+      .mockResolvedValueOnce(makeBrowser() as unknown as Browser)
+      .mockResolvedValueOnce(makeBrowser() as unknown as Browser)
+      .mockResolvedValueOnce(makeBrowser() as unknown as Browser);
+    const mesaPool = new ServerBrowserContexts({
+      ...options(),
+      env: { __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json" },
+    });
+    const mesaCtx = await mesaPool.contextFor("default", "agent");
+    expect(launches.launch.mock.calls[0]?.[0]?.args).toContain("--disable-gpu");
+    await mesaCtx.close();
+    await mesaPool.close();
+
+    const emptyPool = new ServerBrowserContexts({
+      ...options(),
+      env: { __EGL_VENDOR_LIBRARY_FILENAMES: "" },
+    });
+    const emptyCtx = await emptyPool.contextFor("default", "agent");
+    expect(launches.launch.mock.calls[1]?.[0]?.args).toContain("--disable-gpu");
+    await emptyCtx.close();
+    await emptyPool.close();
+
+    const customDirPool = new ServerBrowserContexts({
+      ...options(),
+      env: { __EGL_VENDOR_LIBRARY_DIRS: "/custom/egl_vendor.d" },
+    });
+    const customCtx = await customDirPool.contextFor("default", "agent");
+    expect(launches.launch.mock.calls[2]?.[0]?.args).toContain("--use-angle=gl-egl");
+    await customCtx.close();
+    await customDirPool.close();
+  });
+
+  it("does not retry Playwright sandbox failures when Linux NVIDIA EGL GPU flags are active", async () => {
+    launches.access.mockResolvedValue(undefined);
+    launches.launch.mockRejectedValue(new Error("Chromium sandboxing failed!"));
+    const pool = new ServerBrowserContexts(options());
+    await expect(pool.contextFor(INCOGNITO_BROWSER_PROFILE_ID)).rejects.toThrow(
+      "Chromium sandboxing failed!",
+    );
+    expect(launches.launch).toHaveBeenCalledTimes(1);
+    expect(launches.launch.mock.calls[0]?.[0]).toMatchObject({ chromiumSandbox: true });
     await pool.close();
   });
 });
