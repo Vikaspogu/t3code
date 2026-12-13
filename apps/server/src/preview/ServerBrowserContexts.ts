@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Owns Playwright resources and their idle timer outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -15,6 +16,78 @@ const loadPlaywright = () =>
   requirePlaywright("playwright-core") as typeof import("playwright-core");
 
 const BADGE_STUB = `if (typeof WorkerNavigator === "function") for (const name of ["setAppBadge", "clearAppBadge"]) WorkerNavigator.prototype[name] = () => Promise.resolve();`;
+
+const CPU_BROWSER_ARGS = ["--disable-gpu"] as const;
+const NVIDIA_EGL_BROWSER_ARGS = [
+  "--use-gl=angle",
+  "--use-angle=gl-egl",
+  "--enable-gpu-rasterization",
+  "--ignore-gpu-blocklist",
+] as const;
+const NVIDIA_DEVICE_NAME = /^nvidia\d+$/;
+const GPU_VERIFY_TIMEOUT_MS = 5_000;
+
+const canReadWrite = (filePath: string) =>
+  NodeFSP.access(filePath, NodeFS.constants.R_OK | NodeFS.constants.W_OK).then(
+    () => true,
+    () => false,
+  );
+
+// ponytail: probes Linux NVIDIA EGL only; extend to DRM/Mesa only if headless AMD/Intel hosts need hardware rasterization without matching software llvmpipe.
+const hasLinuxNvidiaDevice = async (platform: NodeJS.Platform) => {
+  if (platform !== "linux" || !(await canReadWrite("/dev/nvidiactl"))) return false;
+  const entries = await NodeFSP.readdir("/dev").catch(() => []);
+  const accessible = await Promise.all(
+    entries
+      .filter((name) => NVIDIA_DEVICE_NAME.test(name))
+      .map((name) => canReadWrite(NodePath.join("/dev", name))),
+  );
+  return accessible.some(Boolean);
+};
+
+const isTargetOpen = (target: Browser | BrowserContext) =>
+  "isConnected" in target ? target.isConnected() : !target.isClosed();
+
+const closeLaunchedTarget = async (target: Browser | BrowserContext) => {
+  const owner = "newBrowserCDPSession" in target ? target : (target.browser() ?? target);
+  try {
+    await owner.close();
+  } catch (cause) {
+    if (!(cause instanceof Error && cause.name === "TargetClosedError") || isTargetOpen(target)) {
+      throw cause;
+    }
+  }
+};
+const hasActiveNvidiaGpu = async (target: Browser | BrowserContext) => {
+  const browser = "newBrowserCDPSession" in target ? target : target.browser();
+  if (!browser) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  const check = (async () => {
+    const session = await browser.newBrowserCDPSession();
+    try {
+      if (finished) return false;
+      const { gpu } = await session.send("SystemInfo.getInfo");
+      const aux: Readonly<Record<string, unknown>> | undefined = gpu.auxAttributes;
+      const renderer = typeof aux?.glRenderer === "string" ? aux.glRenderer : "";
+      const compositing = gpu.featureStatus?.gpu_compositing ?? "";
+      const software =
+        Boolean(aux?.softwareRendering) || /swiftshader|swangle|llvmpipe|softpipe/i.test(renderer);
+      return compositing.startsWith("enabled") && !software && /nvidia/i.test(renderer);
+    } finally {
+      await session.detach().catch(constVoid);
+    }
+  })().catch(() => false);
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), GPU_VERIFY_TIMEOUT_MS);
+  });
+  try {
+    return (await Promise.race([check, timeout])) && isTargetOpen(target);
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+  }
+};
 
 interface CdpSession {
   send(method: string, params?: object): Promise<unknown>;
@@ -141,21 +214,26 @@ export class ServerBrowserContexts {
   private closing: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingSharedContexts = 0;
+  private gpuAvailable: Promise<boolean> | undefined;
+  private gpuDisabled = false;
 
   constructor(options: Options) {
     this.options = options;
   }
 
-  private async launchOptions() {
-    const executable = await this.options.executable();
-    const env = this.options.env ?? process.env;
+  private async shouldUseGpu() {
+    if (this.gpuDisabled) return false;
+    this.gpuAvailable ??= hasLinuxNvidiaDevice(this.options.chrome.platform);
+    return (await this.gpuAvailable) && !this.gpuDisabled;
+  }
+
+  private browserLaunchOptions(env: NodeJS.ProcessEnv, useGpu: boolean) {
     // A page's override never reaches its workers, so the browser itself must name Chrome.
     const userAgent = chromeUserAgent(this.options.chrome);
     return {
-      executable,
       env,
       args: [
-        "--disable-gpu",
+        ...(useGpu ? NVIDIA_EGL_BROWSER_ARGS : CPU_BROWSER_ARGS),
         "--force-device-scale-factor=2",
         "--disable-blink-features=AutomationControlled",
         ...(userAgent ? [`--user-agent=${userAgent}`] : []),
@@ -167,30 +245,88 @@ export class ServerBrowserContexts {
     };
   }
 
-  private async launch<A>(executable: string, start: (executablePath: string) => Promise<A>) {
+  private async launch<A extends Browser | BrowserContext>(
+    executable: string,
+    start: (executablePath: string) => Promise<A>,
+    onDiagnosed?: () => void,
+  ) {
     let release: (() => Promise<void>) | undefined;
+    let launched: A;
     try {
       const launcher = await this.options.launcher?.(executable);
       release = launcher?.release;
-      return await start(launcher?.path ?? executable);
+      launched = await start(launcher?.path ?? executable);
     } catch (cause) {
-      throw (await this.options.diagnose?.(executable, cause)) ?? cause;
+      const diagnosed = await this.options.diagnose?.(executable, cause);
+      if (diagnosed !== undefined) onDiagnosed?.();
+      throw diagnosed ?? cause;
     } finally {
       await release?.().catch(constVoid);
     }
+    if (!isTargetOpen(launched)) {
+      throw new Error(
+        "isConnected" in launched
+          ? "The preview browser disconnected during startup."
+          : "The preview browser context closed during startup.",
+      );
+    }
+    return launched;
+  }
+
+  private async launchBrowser<A extends Browser | BrowserContext>(
+    start: (
+      options: ReturnType<ServerBrowserContexts["browserLaunchOptions"]>,
+      executablePath: string,
+    ) => Promise<A>,
+  ) {
+    const executable = await this.options.executable();
+    const env = this.options.env ?? process.env;
+    if (await this.shouldUseGpu()) {
+      let hostFailure = false;
+      let launched: A | undefined;
+      try {
+        launched = await this.launch(
+          executable,
+          (executablePath) => start(this.browserLaunchOptions(env, true), executablePath),
+          () => {
+            hostFailure = true;
+          },
+        );
+      } catch (cause) {
+        if (hostFailure || /sandboxing failed/i.test(String(cause))) throw cause;
+        const fallback = await this.launch(executable, (executablePath) =>
+          start(this.browserLaunchOptions(env, false), executablePath),
+        );
+        this.gpuDisabled = true;
+        return fallback;
+      }
+      if (await hasActiveNvidiaGpu(launched)) return launched;
+      await closeLaunchedTarget(launched);
+      const fallback = await this.launch(executable, (executablePath) =>
+        start(this.browserLaunchOptions(env, false), executablePath),
+      );
+      this.gpuDisabled = true;
+      return fallback;
+    }
+    return this.launch(executable, (executablePath) =>
+      start(this.browserLaunchOptions(env, false), executablePath),
+    );
   }
 
   private sharedBrowser() {
     if (!this.browser) {
-      const launched = this.launchOptions().then(async ({ executable, ...options }) => {
+      const launched = this.launchBrowser((options, executablePath) => {
         const { chromium } = loadPlaywright();
-        const browser = await this.launch(executable, (executablePath) =>
-          chromium.launch({ ...options, executablePath }),
-        );
-        stubWorkerBadges(browser);
+        return chromium.launch({ ...options, executablePath });
+      }).then((browser) => {
         browser.on("disconnected", () => {
           if (this.browser === launched) this.browser = undefined;
         });
+        if (!browser.isConnected()) {
+          if (this.browser === launched) this.browser = undefined;
+          throw new Error("The preview browser disconnected during startup.");
+        }
+        stubWorkerBadges(browser);
         return browser;
       });
       this.browser = launched;
@@ -245,6 +381,10 @@ export class ServerBrowserContexts {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
           this.options.onContextClose?.(context);
         });
+        if (context.isClosed()) {
+          if (this.contexts.get(key) === pending) this.contexts.delete(key);
+          throw new Error("The preview browser context closed during startup.");
+        }
         for (const page of context.pages()) await page.close().catch(constVoid);
         if (this.closing) {
           await context.close().catch(constVoid);
@@ -266,15 +406,14 @@ export class ServerBrowserContexts {
     }
     const directory = this.profileDirectory(profileId);
     await NodeFSP.mkdir(directory, { recursive: true });
-    const { executable, ...options } = await this.launchOptions();
-    const { chromium } = loadPlaywright();
-    const context = await this.launch(executable, (executablePath) =>
-      chromium.launchPersistentContext(directory, {
+    const context = await this.launchBrowser((options, executablePath) => {
+      const { chromium } = loadPlaywright();
+      return chromium.launchPersistentContext(directory, {
         ...options,
         ...contextOptions,
         executablePath,
-      }),
-    );
+      });
+    });
     stubWorkerBadges(context);
     return context;
   }
