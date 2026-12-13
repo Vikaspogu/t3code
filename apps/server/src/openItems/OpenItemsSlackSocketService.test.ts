@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { OpenItemListResult, ScheduledTaskId } from "@t3tools/contracts";
+import { OpenItemListResult, ScheduledTaskId, scheduledTaskPrompt } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import { assert, describe, it } from "@effect/vitest";
@@ -368,6 +368,158 @@ describe("filterSlackMessageEvent", () => {
       trackedItems: [],
     });
     assert.isNull(selfRootWithThreadTs);
+  });
+
+  it("keeps self bot_id replies, tracked-thread bot_id replies, and self top-level replies in tracked channels", () => {
+    const tracked = [
+      {
+        conversationKey: "C100:1710000010.000100",
+        messageId: "1710000010.000100",
+        url: "https://nvidia.slack.com/archives/C100/p1710000010000100",
+      },
+      {
+        conversationKey: "C200",
+        messageId: "1710000020.000100",
+        url: "https://nvidia.slack.com/archives/C200/p1710000020000100",
+        fromOpenItem: false,
+      },
+    ];
+    const check = (
+      event: Parameters<typeof filterSlackMessageEvent>[0]["event"],
+      items = tracked,
+    ) =>
+      filterSlackMessageEvent({
+        eventId: `Ev-${event.ts}`,
+        event,
+        selfUserId: "U_SELF",
+        trackedItems: items,
+      });
+
+    assert.strictEqual(
+      check(
+        {
+          type: "message",
+          bot_id: "B_MCP",
+          channel: "C100",
+          channel_type: "channel",
+          user: "U_SELF",
+          text: "Updated CI",
+          ts: "1710000011.000200",
+          thread_ts: "1710000010.000100",
+        },
+        [],
+      )?.isSelf,
+      true,
+    );
+    assert.strictEqual(
+      check(
+        {
+          type: "message",
+          bot_id: "B_MCP",
+          channel: "D123",
+          channel_type: "im",
+          user: "U_SELF",
+          text: "LGTM",
+          ts: "1710000012.000200",
+        },
+        [],
+      )?.isSelf,
+      true,
+    );
+    assert.strictEqual(
+      check({
+        type: "message",
+        bot_id: "B_MCP",
+        channel: "C100",
+        channel_type: "channel",
+        user: "U_OTHER",
+        text: "Merged",
+        ts: "1710000013.000200",
+        thread_ts: "1710000010.000100",
+      })?.isSelf,
+      false,
+    );
+    assert.isNull(
+      check({
+        type: "message",
+        bot_id: "B_ALERT",
+        channel: "C100",
+        channel_type: "channel",
+        user: "U_BOT",
+        text: "<@U_SELF> automated alert",
+        ts: "1710000014.000100",
+      }),
+    );
+    assert.strictEqual(
+      check({
+        type: "message",
+        bot_id: "B_MCP",
+        channel: "C100",
+        channel_type: "channel",
+        user: "U_SELF",
+        text: "Answered top-level",
+        ts: "1710000015.000100",
+      })?.isSelf,
+      true,
+    );
+    assert.isNull(
+      check({
+        type: "message",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_SELF",
+        text: "Unrelated later message",
+        ts: "1710000025.000100",
+      }),
+    );
+    assert.isNull(
+      check({
+        type: "message",
+        bot_id: "B_ALERT",
+        channel: "C200",
+        channel_type: "channel",
+        user: "U_BOT",
+        text: "Bot reply in buffered-only thread",
+        ts: "1710000026.000200",
+        thread_ts: "1710000020.000100",
+      }),
+    );
+    const classicBotReply = check({
+      type: "message",
+      subtype: "bot_message",
+      bot_id: "B_JIRA",
+      username: "Jira Bot",
+      channel: "C100",
+      channel_type: "channel",
+      text: "Issue resolved",
+      ts: "1710000028.000200",
+      thread_ts: "1710000010.000100",
+    });
+    assert.strictEqual(classicBotReply?.userId, "B_JIRA");
+    assert.strictEqual(classicBotReply?.isSelf, false);
+    const childReplyItem = [
+      {
+        conversationKey: "C300:1710000030.000100",
+        messageId: "1710000031.000200",
+        url: "https://nvidia.slack.com/archives/C300/p1710000031000200?thread_ts=undefined&cid=C300",
+      },
+    ];
+    assert.strictEqual(
+      check(
+        {
+          type: "message",
+          bot_id: "B_JIRA",
+          channel: "C300",
+          channel_type: "channel",
+          user: "U_JIRA",
+          text: "Ticket closed",
+          ts: "1710000032.000200",
+          thread_ts: "1710000030.000100",
+        },
+        childReplyItem,
+      )?.userId,
+      "U_JIRA",
+    );
   });
 
   it("builds valid Slack permalinks for top-level messages and thread replies", () => {
@@ -1436,5 +1588,208 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
         );
       }).pipe(Effect.provide(makeIntegratedLayer(fake.layer)));
     }),
+  );
+
+  it.effect(
+    "buffers self bot_id and tracked-channel top-level replies and allows targeted slack-cli re-check on interval runs",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* makeFakeTransport();
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const socket = yield* OpenItemsSlackSocketService;
+          const openItems = yield* OpenItems.OpenItemsService;
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const taskId = ScheduledTaskId.make("task:slack-resolve");
+          yield* insertTask(sql, taskId, now, '["slack"]');
+
+          const statusChanged = yield* Queue.unbounded<void>();
+          yield* socket.statusChanges.pipe(
+            Stream.runForEach(() => Queue.offer(statusChanged, undefined)),
+            Effect.forkScoped,
+          );
+
+          yield* socket.configure({
+            appToken: "xapp-1-resolve",
+            userToken: "xoxp-resolve",
+          });
+          const ws = yield* Queue.take(fake.socketOpened);
+          ws.emitMessage({ type: "hello" });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
+
+          // Seed an open Slack item in COPEN (top-level channel message).
+          const seedPrep = yield* openItems.prepareRun({
+            taskId,
+            createdAt: now,
+            startedAt: now,
+            sources: ["slack"],
+            runId: "run:seed-open",
+            useSlackSocket: false,
+          });
+          assert.isNotNull(seedPrep);
+          yield* openItems.report(
+            {
+              scheduledTaskId: taskId,
+              proposals: [
+                {
+                  title: "Answer channel question",
+                  direction: "needs_me",
+                  source: "slack",
+                  conversationKey: "COPEN:1733700001.000100",
+                  messageId: "1733700001000100",
+                  url: "https://acme.slack.com/archives/COPEN/p1733700001000100",
+                  excerpt: "Can you check this?",
+                },
+              ],
+              sources: [{ source: "slack", status: "ok" }],
+            },
+            () => Effect.succeed("run:seed-open"),
+          );
+
+          // Deliver a self reply posted via MCP/app (bot_id set) and a self top-level reply in COPEN.
+          ws.emitMessage({
+            envelope_id: "env-mcp-self",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvMcpSelf",
+              event: {
+                type: "message",
+                bot_id: "B_MCP",
+                channel: "D_SELF",
+                channel_type: "im",
+                user: "U_SELF",
+                text: "Replied via MCP",
+                ts: "1733700002.000100",
+              },
+            },
+          });
+          ws.emitMessage({
+            envelope_id: "env-channel-self",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvChannelSelf",
+              event: {
+                type: "message",
+                channel: "COPEN",
+                channel_type: "channel",
+                user: "U_SELF",
+                text: "Fixed it right now",
+                ts: "1733700003.000100",
+              },
+            },
+          });
+          ws.emitMessage({
+            envelope_id: "env-channel-untracked",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvChannelUntracked",
+              event: {
+                type: "message",
+                channel: "C_OTHER",
+                channel_type: "channel",
+                user: "U_SELF",
+                text: "Random status update",
+                ts: "1733700004.000100",
+              },
+            },
+          });
+          ws.emitMessage({
+            envelope_id: "env-bot-thread",
+            type: "events_api",
+            payload: {
+              team_id: "T_NV",
+              event_id: "EvBotThread",
+              event: {
+                type: "message",
+                subtype: "bot_message",
+                bot_id: "B_JIRA",
+                username: "Jira Bot",
+                channel: "COPEN",
+                channel_type: "channel",
+                text: "Issue closed by Jira",
+                ts: "1733700005.000100",
+                thread_ts: "1733700001.000100",
+              },
+            },
+          });
+
+          const acks = [
+            yield* Queue.take(ws.sentQueue),
+            yield* Queue.take(ws.sentQueue),
+            yield* Queue.take(ws.sentQueue),
+            yield* Queue.take(ws.sentQueue),
+          ];
+          assert.deepStrictEqual(acks, [
+            '{"envelope_id":"env-mcp-self"}',
+            '{"envelope_id":"env-channel-self"}',
+            '{"envelope_id":"env-channel-untracked"}',
+            '{"envelope_id":"env-bot-thread"}',
+          ]);
+
+          const buffered = yield* sql<{ readonly event_id: string }>`
+            SELECT event_id FROM open_item_slack_events ORDER BY ts ASC
+          `;
+          assert.deepStrictEqual(
+            buffered.map((row) => row.event_id),
+            ["EvMcpSelf", "EvChannelSelf", "EvBotThread"],
+          );
+
+          // Interval run (requireLiveSlack omitted) with an open Slack item permits targeted history/thread re-check.
+          const intervalPrep = yield* openItems.prepareRun({
+            taskId,
+            createdAt: now,
+            startedAt: now,
+            sources: ["slack"],
+            runId: "run:interval-recheck",
+          });
+          assert.isNotNull(intervalPrep);
+          assert.isTrue("contextBlock" in intervalPrep);
+          const basePrompt = scheduledTaskPrompt({
+            id: taskId,
+            prompt: "Check Slack follow-ups.",
+            openItemsEnabled: true,
+          });
+          if ("contextBlock" in intervalPrep) {
+            const fullIntervalPrompt = `${basePrompt}${intervalPrep.contextBlock}`;
+            assert.include(fullIntervalPrompt, "Do NOT call slack-cli to search");
+            assert.include(
+              fullIntervalPrompt,
+              "slack-cli thread replies --channel <conversation> --ts <thread or message>",
+            );
+            assert.include(
+              fullIntervalPrompt,
+              "conversation=COPEN message=1733700001.000100 thread=1733700001.000100",
+            );
+            assert.include(fullIntervalPrompt, "Replied via MCP");
+            assert.include(fullIntervalPrompt, "Fixed it right now");
+            assert.include(fullIntervalPrompt, "Issue closed by Jira");
+          }
+          yield* openItems.releaseRun({ taskId, runId: "run:interval-recheck" });
+
+          // Live debounce run (requireLiveSlack: true) keeps strict no-CLI fast path.
+          const livePrep = yield* openItems.prepareRun({
+            taskId,
+            createdAt: now,
+            startedAt: now,
+            sources: ["slack"],
+            runId: "run:live-fast",
+            requireLiveSlack: true,
+          });
+          assert.isNotNull(livePrep);
+          assert.isTrue("contextBlock" in livePrep);
+          if ("contextBlock" in livePrep) {
+            const fullLivePrompt = `${basePrompt}${livePrep.contextBlock}`;
+            assert.include(fullLivePrompt, "Do NOT call slack-cli. Use ONLY");
+            assert.notInclude(fullLivePrompt, "slack-cli conversation history");
+            assert.notInclude(fullLivePrompt, "slack-cli thread replies");
+          }
+          yield* openItems.releaseRun({ taskId, runId: "run:live-fast" });
+        }).pipe(Effect.provide(makeIntegratedLayer(fake.layer)));
+      }),
   );
 });

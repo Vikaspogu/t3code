@@ -238,20 +238,23 @@ const StoredOpenItem = Schema.Struct({
   source: Schema.optionalKey(Schema.NullOr(Schema.fromJsonString(OpenItemSource))),
 });
 
-const canonicalSlackConversationKey = (value: string) => value.slice(value.lastIndexOf(":") + 1);
 const canonicalSlackMessageId = (value: string) => value.replace(".", "");
+const formatSlackMessageTs = (value: string) =>
+  /^\d{16,}$/.test(value) ? `${value.slice(0, -6)}.${value.slice(-6)}` : value;
 
 const isSlackMessageUrl = (value: string, conversationKey: string, messageId: string) => {
   try {
     const url = new URL(value);
-    const match = /^\/(?:archives\/([^/]+)|client\/[^/]+\/([^/]+))\/p(\d+)\/?$/.exec(url.pathname);
+    const match = /^\/(?:archives\/([A-Z0-9]+)|client\/[^/]+\/([A-Z0-9]+))\/p(\d+)\/?$/.exec(
+      url.pathname,
+    );
     const channel = match?.[1] ?? match?.[2];
     return (
       url.protocol === "https:" &&
       url.username === "" &&
       url.password === "" &&
       (url.hostname === "app.slack.com" || url.hostname.endsWith(".slack.com")) &&
-      channel === canonicalSlackConversationKey(conversationKey) &&
+      channel === OpenItemsSlackSocket.canonicalSlackChannel(conversationKey) &&
       match?.[3] === canonicalSlackMessageId(messageId)
     );
   } catch {
@@ -381,7 +384,7 @@ const canonicalReportIdentity = (
   if (proposal.source === "slack") {
     return isSlackMessageUrl(proposal.url, proposal.conversationKey, proposal.messageId)
       ? {
-          conversationKey: canonicalSlackConversationKey(proposal.conversationKey),
+          conversationKey: OpenItemsSlackSocket.canonicalSlackChannel(proposal.conversationKey),
           messageId: canonicalSlackMessageId(proposal.messageId),
         }
       : null;
@@ -1642,12 +1645,17 @@ const make = Effect.gen(function* () {
               `;
             const lines: string[] = [];
             if (source === "slack" && slackSocketConnected) {
+              const allowTargetedSlackRecheck = sent.length > 0 && input.requireLiveSlack !== true;
               lines.push(
-                'Source slack (Socket Mode active): Do NOT call slack-cli. Use ONLY the buffered Slack events below and the open Slack items listed for re-check. Report source slack with status "ok".',
+                allowTargetedSlackRecheck
+                  ? 'Source slack (Socket Mode active): Do NOT call slack-cli to search or scan (never call slack-cli search or inbox); use ONLY the buffered Slack events below for new proposals. For listed open Slack items below not already resolved by a buffered event, if slack-cli is available you may check them with `slack-cli thread replies --channel <conversation> --ts <thread or message>` (using the listed thread when present, otherwise the item message for a thread root) or `slack-cli conversation history --channel <conversation> --limit 10` (for DMs or top-level channel replies). If a lookup fails, is unauthenticated, or is rate-limited, keep that item still_open and still report source slack with status "ok".'
+                  : 'Source slack (Socket Mode active): Do NOT call slack-cli. Use ONLY the buffered Slack events below and the open Slack items listed for re-check. Report source slack with status "ok".',
               );
               if (formattedSlackLines.length === 0) {
                 lines.push(
-                  "0 new Slack events buffered since the last check. Do not create new Slack proposals; keep any listed open Slack items as still_open unless resolved by another buffered event.",
+                  allowTargetedSlackRecheck
+                    ? "0 new Slack events buffered since the last check. Do not create new Slack proposals; re-check the listed open Slack items below via targeted conversation history or thread replies."
+                    : "0 new Slack events buffered since the last check. Do not create new Slack proposals; keep any listed open Slack items as still_open unless resolved by another buffered event.",
                 );
               } else {
                 lines.push(
@@ -1669,10 +1677,20 @@ const make = Effect.gen(function* () {
                 const title = item.title.replace(/[\s\p{Cc}]+/gu, " ").replaceAll('"', "'");
                 const url = item.url.replace(/[\s\p{Cc}]+/gu, "");
                 // Outlook links may omit the IDs its CLI needs, so pass the stored ones too.
-                const conversation = item.conversationKey.replace(/[\s\p{Cc}]+/gu, "");
-                const message = item.messageId.replace(/[\s\p{Cc}]+/gu, "");
+                const rawConversation =
+                  source === "slack"
+                    ? OpenItemsSlackSocket.canonicalSlackChannel(item.conversationKey)
+                    : item.conversationKey;
+                const conversation = rawConversation.replace(/[\s\p{Cc}]+/gu, "");
+                const rawMessage =
+                  source === "slack" ? formatSlackMessageTs(item.messageId) : item.messageId;
+                const message = rawMessage.replace(/[\s\p{Cc}]+/gu, "");
+                const slackThread =
+                  source === "slack" ? OpenItemsSlackSocket.slackItemThreadTs(item) : null;
+                const thread =
+                  slackThread === null ? "" : ` thread=${slackThread.replace(/[\s\p{Cc}]+/gu, "")}`;
                 lines.push(
-                  `- ${item.id} "${title}" ${url} conversation=${conversation} message=${message}`,
+                  `- ${item.id} "${title}" ${url} conversation=${conversation} message=${message}${thread}`,
                 );
               }
             }
