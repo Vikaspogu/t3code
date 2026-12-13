@@ -48,6 +48,16 @@ const hasLinuxNvidiaDevice = async (platform: NodeJS.Platform) => {
 const isTargetOpen = (target: Browser | BrowserContext) =>
   "isConnected" in target ? target.isConnected() : !target.isClosed();
 
+const closeLaunchedTarget = async (target: Browser | BrowserContext) => {
+  const owner = "newBrowserCDPSession" in target ? target : (target.browser() ?? target);
+  try {
+    await owner.close();
+  } catch (cause) {
+    if (!(cause instanceof Error && cause.name === "TargetClosedError") || isTargetOpen(target)) {
+      throw cause;
+    }
+  }
+};
 const hasActiveNvidiaGpu = async (target: Browser | BrowserContext) => {
   const browser = "newBrowserCDPSession" in target ? target : target.browser();
   if (!browser) return false;
@@ -282,8 +292,12 @@ export class ServerBrowserContexts {
         return fallback;
       }
       if (await hasActiveNvidiaGpu(launched)) return launched;
+      await closeLaunchedTarget(launched);
+      const fallback = await this.launch(executable, (executablePath) =>
+        start(this.browserLaunchOptions(env, false), executablePath),
+      );
       this.gpuDisabled = true;
-      await launched.close();
+      return fallback;
     }
     return this.launch(executable, (executablePath) =>
       start(this.browserLaunchOptions(env, false), executablePath),

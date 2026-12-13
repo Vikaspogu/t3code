@@ -60,20 +60,25 @@ const makeContext = (gpu = nvidiaGpuInfo) => {
   const events = new NodeEvents.EventEmitter();
   let closed = false;
   const session = makeCdpSession(gpu);
-  const browserOwner = { newBrowserCDPSession: vi.fn(async () => session) };
+  const close = vi.fn(async () => {
+    if (!closed) {
+      closed = true;
+      events.emit("close");
+    }
+  });
+  const browserOwner = {
+    newBrowserCDPSession: vi.fn(async () => session),
+    close,
+  };
   return {
     session,
+    browserOwner,
     browser: () => browserOwner,
     on: vi.fn((event: string, listener: () => void) => events.on(event, listener)),
     pages: vi.fn(() => []),
     newPage: vi.fn(async () => ({ once: vi.fn() })),
     isClosed: () => closed,
-    close: vi.fn(async () => {
-      if (!closed) {
-        closed = true;
-        events.emit("close");
-      }
-    }),
+    close,
   };
 };
 
@@ -361,18 +366,59 @@ describe("ServerBrowserContexts", () => {
   it("keeps GPU enabled after a transient failure where CPU fallback also fails", async () => {
     launches.readdir.mockResolvedValue(["nvidiactl", "nvidia0"]);
     launches.access.mockResolvedValue(undefined);
-    const browser = makeBrowser();
+    const degraded = makeBrowser(swiftShaderGpuInfo);
+    const recovered = makeBrowser();
     launches.launch
       .mockRejectedValueOnce(new Error("executable busy"))
       .mockRejectedValueOnce(new Error("executable busy"))
-      .mockResolvedValueOnce(browser as unknown as Browser);
+      .mockResolvedValueOnce(degraded as unknown as Browser)
+      .mockRejectedValueOnce(new Error("executable busy"))
+      .mockResolvedValueOnce(recovered as unknown as Browser);
     const pool = new ServerBrowserContexts(options());
     await expect(pool.contextFor("default", "agent")).rejects.toThrow("executable busy");
+    await expect(pool.contextFor("default", "agent")).rejects.toThrow("executable busy");
     const ctx = await pool.contextFor("default", "agent");
-    expect(launches.launch).toHaveBeenCalledTimes(3);
+    expect(launches.launch).toHaveBeenCalledTimes(5);
     expect(launches.launch.mock.calls[2]?.[0]?.args).toContain("--use-angle=gl-egl");
+    expect(launches.launch.mock.calls[4]?.[0]?.args).toContain("--use-angle=gl-egl");
     await ctx.close();
     await pool.close();
+  });
+
+  it("handles TargetClosedError on persistent teardown while propagating real close errors", async () => {
+    launches.readdir.mockResolvedValue(["nvidiactl", "nvidia0"]);
+    launches.access.mockResolvedValue(undefined);
+    const crashedPersistent = makeContext(swiftShaderGpuInfo);
+    crashedPersistent.browserOwner.newBrowserCDPSession.mockImplementationOnce(async () => {
+      await crashedPersistent.close();
+      crashedPersistent.close.mockRejectedValueOnce(
+        Object.assign(new Error("Target page, context or browser has been closed"), {
+          name: "TargetClosedError",
+        }),
+      );
+      throw Object.assign(new Error("Target page, context or browser has been closed"), {
+        name: "TargetClosedError",
+      });
+    });
+    const cpuPersistent = makeContext(swiftShaderGpuInfo);
+    launches.persistent
+      .mockResolvedValueOnce(crashedPersistent as unknown as BrowserContext)
+      .mockResolvedValueOnce(cpuPersistent as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+    const work = await pool.contextFor("work");
+    expect(crashedPersistent.close).toHaveBeenCalledTimes(2);
+    expect(launches.persistent).toHaveBeenCalledTimes(2);
+    expect(launches.persistent.mock.calls[1]?.[1]?.args).toContain("--disable-gpu");
+    await work.close();
+    await pool.close();
+
+    const stuckPersistent = makeContext(swiftShaderGpuInfo);
+    stuckPersistent.close.mockRejectedValueOnce(new Error("profile still locked"));
+    launches.persistent.mockResolvedValueOnce(stuckPersistent as unknown as BrowserContext);
+    const stuckPool = new ServerBrowserContexts(options());
+    await expect(stuckPool.contextFor("work")).rejects.toThrow("profile still locked");
+    expect(launches.persistent).toHaveBeenCalledTimes(3);
+    await stuckPool.close();
   });
 
   it("does not retry host or sandbox failures when Linux NVIDIA EGL GPU flags are active", async () => {
