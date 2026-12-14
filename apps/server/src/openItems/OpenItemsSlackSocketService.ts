@@ -111,13 +111,16 @@ export const layerSlackSocketTransportLive = Layer.effect(
       token: string,
       params?: Readonly<Record<string, string>>,
     ) {
-      const isUsergroupsList = method === "usergroups.list";
-      const makeRequest = isUsergroupsList ? HttpClientRequest.get : HttpClientRequest.post;
+      const isGetMethod =
+        method === "usergroups.list" ||
+        method === "conversations.history" ||
+        method === "conversations.replies";
+      const makeRequest = isGetMethod ? HttpClientRequest.get : HttpClientRequest.post;
       let request = makeRequest(`${SLACK_API_BASE_URL}/${method}`).pipe(
         HttpClientRequest.bearerToken(token),
       );
       if (params) {
-        request = isUsergroupsList
+        request = isGetMethod
           ? HttpClientRequest.setUrlParams(request, params)
           : HttpClientRequest.bodyUrlParams(request, params);
       }
@@ -440,6 +443,52 @@ const readSlackErrorCode = (response: Readonly<Record<string, unknown>>): string
 const asNonEmptyString = (value: unknown): string | null =>
   typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 
+export interface SlackItemActivityTarget {
+  readonly id: string;
+  readonly conversationKey: string;
+  readonly messageId: string;
+  readonly url: string;
+}
+
+export interface SlackItemActivityMessage {
+  readonly ts: string;
+  readonly sender: string;
+  readonly isSelf: boolean;
+  readonly text: string;
+  readonly url: string;
+}
+
+export interface SlackItemActivitySnapshot {
+  readonly messages: ReadonlyArray<SlackItemActivityMessage>;
+  readonly complete: boolean;
+}
+
+const SLACK_CHANNEL_ID_PATTERN = /^[CDG][A-Z0-9]+$/;
+
+const normalizeSlackTs = (raw: string): string | null => {
+  const trimmed = raw.trim();
+  if (SLACK_TS_SEGMENT.test(trimmed)) return trimmed;
+  if (/^\d{13,}$/.test(trimmed)) {
+    return `${trimmed.slice(0, -6)}.${trimmed.slice(-6)}`;
+  }
+  return null;
+};
+
+const extractChannelAndTsFromSlackUrl = (
+  rawUrl: string,
+): { readonly channelId: string | null; readonly messageTs: string | null } => {
+  try {
+    const parsed = new URL(rawUrl);
+    const match = /\/archives\/([CDG][A-Z0-9]+)(?:\/p(\d{13,}))?/.exec(parsed.pathname);
+    if (!match) return { channelId: null, messageTs: null };
+    return {
+      channelId: match[1] ?? null,
+      messageTs: match[2] !== undefined ? normalizeSlackTs(match[2]) : null,
+    };
+  } catch {
+    return { channelId: null, messageTs: null };
+  }
+};
 export class OpenItemsSlackSocketService extends Context.Service<
   OpenItemsSlackSocketService,
   {
@@ -456,6 +505,9 @@ export class OpenItemsSlackSocketService extends Context.Service<
     readonly requestTriage: () => Effect.Effect<void>;
     readonly statusChanges: Stream.Stream<void>;
     readonly triageRequests: Stream.Stream<void>;
+    readonly readItemActivity?: (
+      items: ReadonlyArray<SlackItemActivityTarget>,
+    ) => Effect.Effect<ReadonlyMap<string, SlackItemActivitySnapshot>>;
   }
 >()("t3/openItems/OpenItemsSlackSocketService") {}
 
@@ -1514,6 +1566,406 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const fetchThreadMessages = Effect.fn("OpenItemsSlackSocketService.fetchThreadMessages")(
+    function* (channelId: string, ts: string, userToken: string) {
+      const first = yield* transport
+        .apiCall("conversations.replies", userToken, {
+          channel: channelId,
+          ts,
+          limit: "200",
+        })
+        .pipe(
+          Effect.timeout(Duration.seconds(5)),
+          Effect.orElseSucceed(() => null),
+        );
+      if (first === null || first.ok !== true) return null;
+      const collected: Array<Record<string, unknown>> = Array.isArray(first.messages)
+        ? first.messages.filter(
+            (entry): entry is Record<string, unknown> =>
+              typeof entry === "object" && entry !== null,
+          )
+        : [];
+      const metadata1 =
+        typeof first.response_metadata === "object" && first.response_metadata !== null
+          ? (first.response_metadata as Record<string, unknown>)
+          : undefined;
+      const nextCursor1 = asNonEmptyString(metadata1?.next_cursor);
+      const hasMore1 = first.has_more === true || nextCursor1 !== null;
+      if (!hasMore1) {
+        return { messages: collected, complete: true };
+      }
+      if (nextCursor1 === null) {
+        return { messages: collected, complete: false };
+      }
+      const second = yield* transport
+        .apiCall("conversations.replies", userToken, {
+          channel: channelId,
+          ts,
+          limit: "200",
+          cursor: nextCursor1,
+        })
+        .pipe(
+          Effect.timeout(Duration.seconds(5)),
+          Effect.orElseSucceed(() => null),
+        );
+      if (second === null || second.ok !== true || !Array.isArray(second.messages)) {
+        return { messages: collected, complete: false };
+      }
+      for (const entry of second.messages) {
+        if (typeof entry === "object" && entry !== null) {
+          collected.push(entry as Record<string, unknown>);
+        }
+      }
+      const metadata2 =
+        typeof second.response_metadata === "object" && second.response_metadata !== null
+          ? (second.response_metadata as Record<string, unknown>)
+          : undefined;
+      const nextCursor2 = asNonEmptyString(metadata2?.next_cursor);
+      const hasMore2 = second.has_more === true || nextCursor2 !== null;
+      return { messages: collected, complete: !hasMore2 };
+    },
+  );
+
+  interface FetchedChannelHistory {
+    readonly messages: ReadonlyArray<Record<string, unknown>>;
+    readonly complete: boolean;
+  }
+
+  const fetchChannelHistoryMessages = Effect.fn(
+    "OpenItemsSlackSocketService.fetchChannelHistoryMessages",
+  )(function* (channelId: string, userToken: string) {
+    const response = yield* transport
+      .apiCall("conversations.history", userToken, {
+        channel: channelId,
+        limit: "15",
+      })
+      .pipe(
+        Effect.timeout(Duration.seconds(5)),
+        Effect.orElseSucceed(() => null),
+      );
+    if (response === null || response.ok !== true || !Array.isArray(response.messages)) {
+      return null;
+    }
+    const metadata =
+      typeof response.response_metadata === "object" && response.response_metadata !== null
+        ? (response.response_metadata as Record<string, unknown>)
+        : undefined;
+    const nextCursor = asNonEmptyString(metadata?.next_cursor);
+    const hasMore = response.has_more === true || nextCursor !== null;
+    return {
+      messages: response.messages.filter(
+        (entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null,
+      ),
+      complete: !hasMore,
+    };
+  });
+
+  const readItemActivity = Effect.fn("OpenItemsSlackSocketService.readItemActivity")(function* (
+    items: ReadonlyArray<SlackItemActivityTarget>,
+  ) {
+    const empty = new Map<string, SlackItemActivitySnapshot>();
+    if (items.length === 0) return empty;
+    const current = yield* Ref.get(stateRef);
+    if (current.state !== "connected" || current.teamId === null || current.selfUserId === null) {
+      return empty;
+    }
+    const credentials = yield* loadStoredCredentials();
+    if (credentials === null) return empty;
+    const selfUserId = current.selfUserId;
+    const selfUserName = current.selfUserName ?? selfUserId;
+    const workspaceUrl = current.workspaceUrl ?? "https://app.slack.com";
+    const userToken = credentials.userToken;
+
+    interface LookupGroup {
+      readonly key: string;
+      readonly channelId: string;
+      readonly threadTs: string | null;
+      readonly messageTs: string | null;
+      readonly itemIds: Array<string>;
+    }
+    const groups = new Map<string, LookupGroup>();
+    for (const item of items) {
+      const fromKey = canonicalSlackChannel(item.conversationKey);
+      const fromUrl = extractChannelAndTsFromSlackUrl(item.url);
+      const channelId = SLACK_CHANNEL_ID_PATTERN.test(fromKey)
+        ? fromKey
+        : fromUrl.channelId !== null && SLACK_CHANNEL_ID_PATTERN.test(fromUrl.channelId)
+          ? fromUrl.channelId
+          : null;
+      if (channelId === null) continue;
+      const threadTs = slackItemThreadTs(item);
+      const messageTs = normalizeSlackTs(item.messageId) ?? fromUrl.messageTs;
+      const key =
+        threadTs !== null
+          ? `thread:${channelId}:${threadTs}:${messageTs ?? threadTs}`
+          : `top:${channelId}:${messageTs ?? ""}`;
+      const existing = groups.get(key);
+      if (existing !== undefined) {
+        existing.itemIds.push(item.id);
+      } else {
+        groups.set(key, { key, channelId, threadTs, messageTs, itemIds: [item.id] });
+      }
+    }
+    if (groups.size === 0) return empty;
+
+    const historyInFlight = new Map<string, Deferred.Deferred<FetchedChannelHistory | null>>();
+    const readHistoryOnce = Effect.fn("OpenItemsSlackSocketService.readHistoryOnce")(function* (
+      channelId: string,
+    ) {
+      const existing = historyInFlight.get(channelId);
+      if (existing !== undefined) return yield* Deferred.await(existing);
+      const deferred = yield* Deferred.make<FetchedChannelHistory | null>();
+      historyInFlight.set(channelId, deferred);
+      return yield* fetchChannelHistoryMessages(channelId, userToken).pipe(
+        Effect.tap((loaded) => Deferred.succeed(deferred, loaded)),
+        Effect.ensuring(
+          Effect.suspend(() =>
+            Deferred.isDone(deferred).pipe(
+              Effect.flatMap((done) => (done ? Effect.void : Deferred.succeed(deferred, null))),
+            ),
+          ),
+        ),
+      );
+    });
+
+    const threadInFlight = new Map<
+      string,
+      Deferred.Deferred<{
+        readonly messages: ReadonlyArray<Record<string, unknown>>;
+        readonly complete: boolean;
+      } | null>
+    >();
+    const readThreadOnce = Effect.fn("OpenItemsSlackSocketService.readThreadOnce")(function* (
+      channelId: string,
+      threadTs: string,
+    ) {
+      const cacheKey = `${channelId}:${threadTs}`;
+      const existing = threadInFlight.get(cacheKey);
+      if (existing !== undefined) return yield* Deferred.await(existing);
+      const deferred = yield* Deferred.make<{
+        readonly messages: ReadonlyArray<Record<string, unknown>>;
+        readonly complete: boolean;
+      } | null>();
+      threadInFlight.set(cacheKey, deferred);
+      return yield* fetchThreadMessages(channelId, threadTs, userToken).pipe(
+        Effect.tap((loaded) => Deferred.succeed(deferred, loaded)),
+        Effect.ensuring(
+          Effect.suspend(() =>
+            Deferred.isDone(deferred).pipe(
+              Effect.flatMap((done) => (done ? Effect.void : Deferred.succeed(deferred, null))),
+            ),
+          ),
+        ),
+      );
+    });
+
+    const renderRawMessageText = (raw: Record<string, unknown>): string => {
+      const rawText = typeof raw.text === "string" ? raw.text.trim() : "";
+      if (rawText.length > 0) return rawText.slice(0, 400);
+      if (raw.subtype === "file_share" || Array.isArray(raw.files)) return "[shared a file]";
+      if (Array.isArray(raw.attachments) || Array.isArray(raw.blocks)) return "[attachment]";
+      return "";
+    };
+
+    const compareSlackTs = (a: string, b: string): number => {
+      const [secA = "0", fracA = ""] = a.split(".");
+      const [secB = "0", fracB = ""] = b.split(".");
+      if (secA.length !== secB.length) return secA.length - secB.length;
+      if (secA !== secB) return secA < secB ? -1 : 1;
+      const paddedA = fracA.padEnd(6, "0");
+      const paddedB = fracB.padEnd(6, "0");
+      return paddedA === paddedB ? 0 : paddedA < paddedB ? -1 : 1;
+    };
+
+    const extractValidMessageEntries = (
+      rawMessages: ReadonlyArray<Record<string, unknown>>,
+    ): Array<readonly [string, Record<string, unknown>]> => {
+      const byTs = new Map<string, Record<string, unknown>>();
+      for (const raw of rawMessages) {
+        if (raw.subtype !== undefined && raw.subtype !== null) {
+          if (typeof raw.subtype !== "string" || !ALLOWED_MESSAGE_SUBTYPES.has(raw.subtype)) {
+            continue;
+          }
+        }
+        const ts = asNonEmptyString(raw.ts);
+        const senderId = asNonEmptyString(raw.user) ?? asNonEmptyString(raw.bot_id);
+        if (ts === null || senderId === null || !SLACK_TS_SEGMENT.test(ts)) continue;
+        if (renderRawMessageText(raw).length === 0) continue;
+        byTs.set(ts, raw);
+      }
+      return [...byTs.entries()].toSorted(([a], [b]) => compareSlackTs(a, b));
+    };
+
+    const selectTrackedSlice = (
+      sortedEntries: ReadonlyArray<readonly [string, Record<string, unknown>]>,
+      anchorTs: string | null,
+      maxTail: number,
+    ): Array<readonly [string, Record<string, unknown>]> => {
+      if (sortedEntries.length <= maxTail) return [...sortedEntries];
+      const tail = sortedEntries.slice(-maxTail);
+      if (anchorTs === null || tail.some(([ts]) => ts === anchorTs)) {
+        return [...tail];
+      }
+      const anchorEntry = sortedEntries.find(([ts]) => ts === anchorTs);
+      return anchorEntry !== undefined ? [anchorEntry, ...tail] : [...tail];
+    };
+
+    const formatSelectedEntries = Effect.fn("OpenItemsSlackSocketService.formatSnapshotMessages")(
+      function* (
+        channelId: string,
+        selectedEntries: ReadonlyArray<readonly [string, Record<string, unknown>]>,
+        fallbackThreadTs: string | null,
+      ) {
+        const formatted: Array<SlackItemActivityMessage> = [];
+        for (const [ts, raw] of selectedEntries) {
+          const userId = asNonEmptyString(raw.user);
+          const isSelf = userId === selfUserId;
+          const resolvedName = isSelf
+            ? selfUserName
+            : userId !== null
+              ? ((yield* resolveUserName(userId, userToken)) ??
+                asNonEmptyString(raw.username) ??
+                userId)
+              : (asNonEmptyString(raw.username) ?? asNonEmptyString(raw.bot_id) ?? "bot");
+          const msgThreadTs = asNonEmptyString(raw.thread_ts) ?? fallbackThreadTs;
+          formatted.push({
+            ts,
+            sender: resolvedName,
+            isSelf,
+            text: renderRawMessageText(raw),
+            url: buildSlackPermalink({
+              workspaceUrl,
+              channelId,
+              ts,
+              threadTs: msgThreadTs,
+            }),
+          });
+        }
+        return formatted;
+      },
+    );
+
+    const results = new Map<string, SlackItemActivitySnapshot>();
+    yield* Effect.forEach(
+      [...groups.values()],
+      (group) =>
+        Effect.gen(function* () {
+          let selectedEntries: Array<readonly [string, Record<string, unknown>]> = [];
+          let complete = false;
+          let fallbackThreadTs: string | null = group.threadTs;
+          if (group.threadTs !== null) {
+            const threadResult = yield* readThreadOnce(group.channelId, group.threadTs);
+            if (threadResult !== null) {
+              const allThreadEntries = extractValidMessageEntries(threadResult.messages);
+              const anchorTs = group.messageTs ?? group.threadTs;
+              const hasAnchor = allThreadEntries.some(([ts]) => ts === anchorTs);
+              const sinceAnchor = allThreadEntries.filter(
+                ([ts]) => compareSlackTs(ts, anchorTs) >= 0,
+              );
+              const relevantThread = hasAnchor ? sinceAnchor : allThreadEntries;
+              const slicedSinceAnchor = selectTrackedSlice(relevantThread, anchorTs, 8);
+              const rootEntry = allThreadEntries[0];
+              selectedEntries =
+                rootEntry !== undefined && !slicedSinceAnchor.some(([ts]) => ts === rootEntry[0])
+                  ? [rootEntry, ...slicedSinceAnchor]
+                  : slicedSinceAnchor;
+              complete =
+                threadResult.complete &&
+                hasAnchor &&
+                slicedSinceAnchor.length === relevantThread.length;
+            }
+          } else {
+            const historyResult = yield* readHistoryOnce(group.channelId);
+            if (historyResult !== null) {
+              const history = historyResult.messages;
+              const allHistoryEntries = extractValidMessageEntries(history);
+              const hasRootInHistory =
+                group.messageTs !== null
+                  ? allHistoryEntries.some(([ts]) => ts === group.messageTs)
+                  : historyResult.complete;
+              const sinceRootEntries =
+                group.messageTs !== null
+                  ? allHistoryEntries.filter(([ts]) => compareSlackTs(ts, group.messageTs!) >= 0)
+                  : allHistoryEntries;
+              const relevantHistory =
+                sinceRootEntries.length > 0 ? sinceRootEntries : allHistoryEntries;
+              let threadEntries: Array<readonly [string, Record<string, unknown>]> = [];
+              complete = true;
+              if (group.messageTs !== null) {
+                const root = history.find((m) => asNonEmptyString(m.ts) === group.messageTs);
+                const replyCount =
+                  typeof root?.reply_count === "number" ? root.reply_count : undefined;
+                if (root === undefined || (replyCount !== undefined && replyCount > 0)) {
+                  const threadResult = yield* readThreadOnce(group.channelId, group.messageTs);
+                  if (threadResult === null) {
+                    complete = false;
+                  } else {
+                    if (
+                      !threadResult.complete ||
+                      threadResult.messages.length === 0 ||
+                      (replyCount !== undefined &&
+                        replyCount > 0 &&
+                        threadResult.messages.length <= 1)
+                    ) {
+                      complete = false;
+                    }
+                    threadEntries = extractValidMessageEntries(threadResult.messages);
+                  }
+                }
+              }
+              const threadSlice =
+                threadEntries.length > 0
+                  ? selectTrackedSlice(threadEntries, group.messageTs, 6)
+                  : [];
+              const historySlice = selectTrackedSlice(relevantHistory, group.messageTs, 6);
+              if (
+                !hasRootInHistory ||
+                historySlice.length < relevantHistory.length ||
+                threadSlice.length < threadEntries.length
+              ) {
+                complete = false;
+              }
+              const merged = new Map<string, Record<string, unknown>>();
+              for (const [ts, raw] of historySlice) merged.set(ts, raw);
+              for (const [ts, raw] of threadSlice) merged.set(ts, raw);
+              selectedEntries = [...merged.entries()].toSorted(([a], [b]) => compareSlackTs(a, b));
+            } else if (group.messageTs !== null) {
+              const threadResult = yield* readThreadOnce(group.channelId, group.messageTs);
+              if (threadResult !== null) {
+                const threadEntries = extractValidMessageEntries(threadResult.messages);
+                selectedEntries = selectTrackedSlice(threadEntries, group.messageTs, 6);
+                complete = false;
+                if (threadResult.messages.length > 1) {
+                  fallbackThreadTs = group.messageTs;
+                }
+              }
+            }
+          }
+          if (selectedEntries.length === 0) return;
+          const formatted = yield* formatSelectedEntries(
+            group.channelId,
+            selectedEntries,
+            fallbackThreadTs,
+          );
+          if (formatted.length === 0) return;
+          for (const id of group.itemIds) {
+            results.set(id, { messages: formatted, complete });
+          }
+        }).pipe(Effect.orElseSucceed(() => undefined)),
+      { concurrency: 4 },
+    ).pipe(Effect.timeoutOption(Duration.seconds(12)));
+
+    const latest = yield* Ref.get(stateRef);
+    if (
+      latest.state !== "connected" ||
+      latest.teamId !== current.teamId ||
+      latest.selfUserId !== current.selfUserId
+    ) {
+      return empty;
+    }
+    return results;
+  });
+
   // Auto-start if credentials were already configured before server restart.
   yield* pruneExpiredEvents;
   const existing = yield* loadStoredCredentials();
@@ -1528,6 +1980,7 @@ const make = Effect.gen(function* () {
     disconnect,
     reconnect,
     requestTriage,
+    readItemActivity,
     statusChanges: Stream.fromPubSub(statusPubSub),
     triageRequests: Stream.fromPubSub(triagePubSub),
   });

@@ -142,7 +142,7 @@ export function scopeRequiredError(scope: AuthEnvironmentScope): EnvironmentAuth
 }
 
 /** A subscription never retries an authorization failure on its own. */
-export const isAuthorizationFailure = (cause: Cause.Cause<unknown>) =>
+const isAuthorizationFailure = (cause: Cause.Cause<unknown>) =>
   cause.reasons.some(
     (reason) => reason._tag === "Fail" && isEnvironmentAuthorizationError(reason.error),
   );

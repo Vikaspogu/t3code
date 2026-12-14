@@ -72,12 +72,10 @@ function OpenWorkThreadButton({
   environmentId,
   threadId,
   size,
-  onNavigate,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly size: "xs" | "compact" | "sm";
-  readonly onNavigate?: () => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -86,7 +84,6 @@ function OpenWorkThreadButton({
       size={size}
       variant="outline"
       onClick={() => {
-        onNavigate?.();
         void navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
@@ -109,26 +106,6 @@ function useOpenItemWork(item: OpenItem, environmentId: EnvironmentId) {
       },
     }),
   );
-}
-
-export function OpenItemPopoverWorkButton({
-  item,
-  environmentId,
-  onNavigate,
-}: {
-  readonly item: OpenItem;
-  readonly environmentId: EnvironmentId;
-  readonly onNavigate: () => void;
-}) {
-  const work = useOpenItemWork(item, environmentId);
-  return work.isSuccess && !work.isPending && work.data?.status === "open_thread" ? (
-    <OpenWorkThreadButton
-      environmentId={environmentId}
-      threadId={work.data.threadId}
-      size="xs"
-      onNavigate={onNavigate}
-    />
-  ) : null;
 }
 
 export function OpenItemWorkAction({

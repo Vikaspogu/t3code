@@ -1630,10 +1630,15 @@ export const layer = Layer.effect(
           ...active,
           prompt: webhook?.prompt ?? active.prompt,
         });
-        const prompt =
-          prepared !== undefined && prepared !== null && "contextBlock" in prepared
-            ? `${basePrompt}\n${prepared.contextBlock}`
-            : basePrompt;
+        const contextBlock =
+          prepared !== undefined && prepared !== null && prepared.contextBlock !== undefined
+            ? prepared.enrichContextBlock !== undefined
+              ? yield* prepared.enrichContextBlock.pipe(
+                  Effect.catchCause(() => Effect.succeed(prepared.contextBlock)),
+                )
+              : prepared.contextBlock
+            : undefined;
+        const prompt = contextBlock !== undefined ? `${basePrompt}\n${contextBlock}` : basePrompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while

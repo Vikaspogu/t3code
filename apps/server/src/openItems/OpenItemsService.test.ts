@@ -1126,9 +1126,12 @@ it.layer(layer)("OpenItemsService", (it) => {
             title: `Reply ${index}`,
             direction: "needs_me" as const,
             source: "slack" as const,
-            conversationKey: "channel:D123",
+            conversationKey:
+              index < 2
+                ? `C09D0N16JTB:1712345678.${String(index).padStart(6, "0")}`
+                : "channel:D123",
             messageId: `1712345678.${String(index).padStart(6, "0")}`,
-            url: `https://app.slack.com/client/T123/D123/p1712345678${String(index).padStart(6, "0")}`,
+            url: `https://app.slack.com/client/T123/${index < 2 ? "C09D0N16JTB" : "D123"}/p1712345678${String(index).padStart(6, "0")}`,
             excerpt: `Reply ${index}`,
           })),
         },
@@ -1147,15 +1150,25 @@ it.layer(layer)("OpenItemsService", (it) => {
         SELECT source, dispatch_run_id AS run, dispatch_item_ids AS items
         FROM open_item_source_health WHERE task_id = ${scheduledTaskId} ORDER BY source
       `;
-      assert.isNotNull(
-        yield* service.prepareRun({
-          taskId: scheduledTaskId,
-          createdAt: startedAt,
-          sources: ["slack", "jira"],
-          runId: "run:1",
-          startedAt,
-        }),
-      );
+      const prepared = yield* service.prepareRun({
+        taskId: scheduledTaskId,
+        createdAt: startedAt,
+        sources: ["slack", "jira"],
+        runId: "run:1",
+        startedAt,
+      });
+      assert.isNotNull(prepared);
+      assert.isTrue("contextBlock" in prepared);
+      if ("contextBlock" in prepared && prepared.contextBlock !== undefined) {
+        assert.include(
+          prepared.contextBlock,
+          "slack-cli thread replies --channel <conversation> --ts <thread>",
+        );
+        assert.match(
+          prepared.contextBlock,
+          /conversation=C09D0N16JTB message=1712345678\.00000[01] thread=1712345678\.00000[01]/,
+        );
+      }
       const claimed = yield* dispatched;
       assert.deepStrictEqual(
         claimed.map(({ source, run }) => [source, run]),
