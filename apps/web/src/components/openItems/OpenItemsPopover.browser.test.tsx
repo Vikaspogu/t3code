@@ -44,8 +44,6 @@ const state = vi.hoisted(() => ({
   canRetry: true,
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
-  removeItem: vi.fn(async () => true),
-  updateItem: vi.fn(async () => true),
   threads: [] as Array<Record<string, unknown>>,
   navigate: vi.fn(),
   tasksAtom: Symbol("tasks"),
@@ -77,17 +75,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
-  const linkedWork = Atom.make(
-    AsyncResult.success({
-      status: "open_thread",
-      threadId: ThreadId.make("work:popover"),
-    }),
-  );
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      openItemWork: () => linkedWork,
       runScheduledTaskNow: {
         __cmd: state.runCmd,
         permissionAtom: () => Atom.make(() => state.canRun),
@@ -138,13 +129,6 @@ vi.mock(import("../../state/openItems"), () => ({
   }),
   useOpenItemsClock: () => state.now,
   useOpenItemsSourceHealthClock: () => state.now,
-  useOpenItemActions: () => ({
-    canWrite: true,
-    canWriteItem: () => true,
-    add: vi.fn(async () => true),
-    update: state.updateItem,
-    remove: state.removeItem,
-  }),
 }));
 
 vi.mock(import("../../state/entities"), async (original) => ({
@@ -160,6 +144,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
 }));
 
 import { OpenItemsBoardButton } from "./OpenItemsPopover";
+import { OpenItemsSourceHealth } from "./OpenItemsShared";
 
 function makeTask(patch: Partial<ScheduledTask> = {}): ScheduledTask {
   return {
@@ -203,23 +188,147 @@ function setup() {
   state.error = null;
   state.canRun = true;
   state.canRetry = true;
+  state.navigate.mockClear();
   state.runCommand.mockClear();
   state.retryCommand.mockClear();
-  state.removeItem.mockClear();
 }
 
-describe("OpenItemsPopover Sources", () => {
-  it("renders per-source health and retries a failing source", async () => {
+describe("OpenItemsBoardButton", () => {
+  it("navigates directly to /open-items instead of opening a popover", async () => {
     setup();
+    const onNavigate = vi.fn();
     await using screen = await render(
       <RegistryProvider>
         <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
+          <OpenItemsBoardButton onNavigate={onNavigate} />
         </SidebarProvider>
       </RegistryProvider>,
     );
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
+
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/open-items" });
+    expect(screen.getByRole("region", { name: "Sources" }).elements()).toHaveLength(0);
+  });
+
+  it("highlights the badge for unseen items and marks loaded environments seen on click", async () => {
+    setup();
+    const seenAt = new Date(2026, 11, 3, 9, 0).getTime();
+    resetOpenItemsLastSeenForTest();
+    const remoteId = EnvironmentId.make("remote-pending");
+    state.environmentIds = [state.environmentId!, remoteId];
+    markOpenItemsSeen(state.environmentId!, seenAt);
+    state.items = [
+      {
+        id: OpenItemId.make("seen-item"),
+        title: "Already viewed follow-up",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+        updatedAt: new Date(2026, 11, 3, 8, 30).toISOString(),
+        closedAt: null,
+      },
+      {
+        id: OpenItemId.make("fresh-item"),
+        title: "Urgent CVE alert",
+        direction: "needs_me",
+        status: "open",
+        dueAt: null,
+        snoozedUntil: null,
+        threadId: null,
+        createdAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+        updatedAt: new Date(2026, 11, 3, 9, 30).toISOString(),
+        closedAt: null,
+      },
+    ];
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </RegistryProvider>,
+      );
+
+      const trigger = screen.getByRole("button", { name: "Open items, 2 need you, 1 new" });
+      await expect.element(trigger).toBeVisible();
+
+      await userEvent.click(trigger);
+
+      expect(state.navigate).toHaveBeenCalledWith({ to: "/open-items" });
+      await expect
+        .element(screen.getByRole("button", { name: "Open items, 2 need you" }))
+        .toBeVisible();
+      expect(readOpenItemsLastSeenAt(state.environmentId!)).toBeGreaterThan(seenAt);
+      expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
+    } finally {
+      state.environmentIds = null;
+    }
+  });
+
+  it("counts waiting agent threads in the sidebar badge", async () => {
+    setup();
+    const envId = state.environmentId!;
+    const stamp = state.now.toISOString();
+    state.threads = [
+      {
+        id: ThreadId.make("t-wait"),
+        environmentId: envId,
+        projectId: "proj-1",
+        title: "Waiting thread",
+        archivedAt: null,
+        deletedAt: null,
+        hasPendingApprovals: true,
+        hasPendingUserInput: false,
+        pendingSubagentRequest: null,
+        latestRun: null,
+        runtime: {
+          status: "waiting",
+          activeRunId: null,
+          providerInstanceId: "pi",
+          providerName: "Pi",
+          lastError: null,
+          updatedAt: stamp,
+        },
+        remoteWorking: false,
+        updatedAt: stamp,
+      },
+    ];
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </RegistryProvider>,
+      );
+
+      await expect
+        .element(screen.getByRole("button", { name: "Open items, 1 need you" }))
+        .toBeVisible();
+    } finally {
+      state.threads = [];
+    }
+  });
+});
+
+describe("OpenItemsSourceHealth", () => {
+  it("renders per-source health and retries a failing source", async () => {
+    setup();
+    await using screen = await render(
+      <RegistryProvider>
+        <OpenItemsSourceHealth
+          environmentId={state.environmentId}
+          sourceHealth={state.sourceHealth}
+          layout="popover"
+        />
+      </RegistryProvider>,
+    );
+
     const sources = screen.getByRole("region", { name: "Sources" });
 
     await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
@@ -247,13 +356,13 @@ describe("OpenItemsPopover Sources", () => {
     state.canRetry = false;
     await using screen = await render(
       <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
+        <OpenItemsSourceHealth
+          environmentId={state.environmentId}
+          sourceHealth={state.sourceHealth}
+        />
       </RegistryProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
     const sources = screen.getByRole("region", { name: "Sources" });
     await expect.element(sources.getByRole("button", { name: "Retry Outlook" })).toBeDisabled();
   });
@@ -263,33 +372,15 @@ describe("OpenItemsPopover Sources", () => {
     state.tasks = [makeTask({ lastRunStatus: "running" })];
     await using screen = await render(
       <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
+        <OpenItemsSourceHealth
+          environmentId={state.environmentId}
+          sourceHealth={state.sourceHealth}
+        />
       </RegistryProvider>,
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
     const sources = screen.getByRole("region", { name: "Sources" });
     await expect.element(sources.getByRole("button", { name: "Retry Outlook" })).toBeDisabled();
-  });
-
-  it("shows the subscription error instead of Nothing open when loading fails", async () => {
-    setup();
-    state.error = "Open items stream disconnected";
-    await using screen = await render(
-      <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
-      </RegistryProvider>,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
-    await expect
-      .element(screen.getByRole("alert"))
-      .toHaveTextContent("Open items stream disconnected");
-    expect(screen.getByText("Nothing open").elements()).toHaveLength(0);
   });
 
   it("shows remote environment sources and routes Refresh and Retry to the remote server", async () => {
@@ -326,123 +417,51 @@ describe("OpenItemsPopover Sources", () => {
     state.runCommand.mockClear();
     state.retryCommand.mockClear();
 
-    await using screen = await render(
-      <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
-      </RegistryProvider>,
-    );
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <OpenItemsSourceHealth
+            environmentId={primaryEnv}
+            environmentIds={[primaryEnv, remoteEnv]}
+            sourceHealth={state.sourceHealth}
+            sourceHealthByEnvironment={state.sourceHealthByEnvironment}
+            layout="popover"
+          />
+        </RegistryProvider>,
+      );
 
-    await userEvent.click(screen.getByRole("button", { name: "Open items" }));
-    const sources = screen.getByRole("region", { name: "Sources" });
-    await expect.element(sources.getByText("Open items")).toBeVisible();
-    await expect.element(sources.getByText("omniblue-ubuntu24")).toBeVisible();
-    await expect.element(sources.getByText(/rate limited ×1/)).toBeVisible();
+      const sources = screen.getByRole("region", { name: "Sources" });
+      await expect.element(sources.getByText("Open items")).toBeVisible();
+      await expect.element(sources.getByText("omniblue-ubuntu24")).toBeVisible();
+      await expect.element(sources.getByText(/rate limited ×1/)).toBeVisible();
 
-    await userEvent.click(sources.getByRole("button", { name: "Refresh" }));
-    expect(state.runCommand).toHaveBeenCalledWith({
-      environmentId: remoteEnv,
-      input: { id: remoteTask.id },
-    });
+      await userEvent.click(sources.getByRole("button", { name: "Refresh" }));
+      expect(state.runCommand).toHaveBeenCalledWith({
+        environmentId: remoteEnv,
+        input: { id: remoteTask.id },
+      });
 
-    await userEvent.click(sources.getByRole("button", { name: "Retry Slack" }));
-    expect(state.retryCommand).toHaveBeenCalledWith({
-      environmentId: remoteEnv,
-      input: { scheduledTaskId: remoteTask.id, source: "slack" },
-    });
-
-    state.environmentIds = null;
-    state.environmentIdentities = [];
-    state.tasksByEnv = null;
-    state.sourceHealthByEnvironment = undefined;
+      await userEvent.click(sources.getByRole("button", { name: "Retry Slack" }));
+      expect(state.retryCommand).toHaveBeenCalledWith({
+        environmentId: remoteEnv,
+        input: { scheduledTaskId: remoteTask.id, source: "slack" },
+      });
+    } finally {
+      state.environmentIds = null;
+      state.environmentIdentities = [];
+      state.tasksByEnv = null;
+      state.sourceHealthByEnvironment = undefined;
+    }
   });
 
-  it("moves Dismiss into the More actions menu on popover cards", async () => {
+  it("shows compact Slack live events status when configured in compact layout", async () => {
     setup();
-    const stamp = state.now.toISOString();
-    state.items = [
-      {
-        id: OpenItemId.make("outlook-1"),
-        title: "PSIRT Bug 7077322 (ARB): AWS S3 bucket takeover blocking buckets",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-        source: {
-          kind: "outlook",
-          scheduledTaskId: ScheduledTaskId.make("task-1"),
-          conversationKey: "conv-1",
-          messageId: "msg-1",
-          url: "https://outlook.office.com/mail/id/1",
-          excerpt: "Drew Como added you to ARB on PSIRT bug 7077322.",
-        },
-      },
-    ];
-    await using screen = await render(
-      <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
-      </RegistryProvider>,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
-    const needsYou = screen.getByRole("region", { name: "Needs you" });
-    await expect.element(needsYou.getByRole("button", { name: "Open in Outlook" })).toBeVisible();
-    await expect.element(needsYou.getByRole("button", { name: "Snooze" })).toBeVisible();
-    await expect.element(needsYou.getByRole("button", { name: "Done" })).toBeVisible();
-    expect(needsYou.getByRole("button", { name: "Dismiss" }).elements()).toHaveLength(0);
-
-    await userEvent.click(needsYou.getByRole("button", { name: "More actions" }));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
-    expect(state.removeItem).toHaveBeenCalledWith(OpenItemId.make("outlook-1"));
-  });
-
-  it("opens a confirmed Ask agent thread from its popover card", async () => {
-    setup();
-    const stamp = state.now.toISOString();
-    state.items = [
-      {
-        id: OpenItemId.make("with-work"),
-        title: "Check the deployment",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        threadId: null,
-        workRevision: "work:popover:accepted",
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-      },
-    ];
-    await using screen = await render(
-      <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
-      </RegistryProvider>,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
-    await userEvent.click(screen.getByRole("button", { name: "Open work thread" }));
-    expect(state.navigate).toHaveBeenLastCalledWith({
-      to: "/$environmentId/$threadId",
-      params: { environmentId: "primary", threadId: "work:popover" },
-    });
-  });
-  it("shows compact Slack live events status in the popover when configured", async () => {
-    setup();
-    state.slackSocketByEnvironment = new Map([
+    const slackMap = new Map([
       [
         EnvironmentId.make("primary"),
         {
           configured: true,
-          state: "connected",
+          state: "connected" as const,
           workspaceUrl: "https://example.slack.com",
           selfUserId: "U123",
           selfUserName: "vikas",
@@ -453,196 +472,20 @@ describe("OpenItemsPopover Sources", () => {
         },
       ],
     ]);
-    try {
-      await using screen = await render(
-        <RegistryProvider>
-          <SidebarProvider>
-            <OpenItemsBoardButton onNavigate={vi.fn()} />
-          </SidebarProvider>
-        </RegistryProvider>,
-      );
-
-      await userEvent.click(screen.getByRole("button", { name: "Open items" }));
-      const sources = screen.getByRole("region", { name: "Sources" });
-      await expect.element(sources.getByText("Slack live events")).toBeVisible();
-      await expect.element(sources.getByText(/1 queued/)).toBeVisible();
-      await expect.element(sources.getByRole("button", { name: "Manage" })).toBeVisible();
-    } finally {
-      state.slackSocketByEnvironment = undefined;
-    }
-  });
-
-  it("highlights the badge and marks new items until the popover closes", async () => {
-    setup();
-    const seenAt = new Date(2026, 11, 3, 9, 0).getTime();
-    resetOpenItemsLastSeenForTest();
-    const remoteId = EnvironmentId.make("remote-pending");
-    state.environmentIds = [state.environmentId!, remoteId];
-    markOpenItemsSeen(state.environmentId!, seenAt);
-    state.items = [
-      {
-        id: OpenItemId.make("seen-item"),
-        title: "Already viewed follow-up",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        threadId: null,
-        createdAt: new Date(2026, 11, 3, 8, 30).toISOString(),
-        updatedAt: new Date(2026, 11, 3, 8, 30).toISOString(),
-        closedAt: null,
-      },
-      {
-        id: OpenItemId.make("fresh-item"),
-        title: "Urgent CVE alert",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        threadId: null,
-        createdAt: new Date(2026, 11, 3, 9, 30).toISOString(),
-        updatedAt: new Date(2026, 11, 3, 9, 30).toISOString(),
-        closedAt: null,
-      },
-    ];
     await using screen = await render(
       <RegistryProvider>
-        <SidebarProvider>
-          <OpenItemsBoardButton onNavigate={vi.fn()} />
-        </SidebarProvider>
+        <OpenItemsSourceHealth
+          environmentId={state.environmentId}
+          sourceHealth={state.sourceHealth}
+          slackSocketByEnvironment={slackMap}
+          layout="popover"
+        />
       </RegistryProvider>,
     );
 
-    const trigger = screen.getByRole("button", { name: "Open items, 2 need you, 1 new" });
-    await expect.element(trigger).toBeVisible();
-
-    await userEvent.click(trigger);
-    const needsYou = screen.getByRole("region", { name: "Needs you" });
-    await expect.element(needsYou.getByText("Urgent CVE alert")).toBeVisible();
-    await expect.element(needsYou.getByText("New")).toBeVisible();
-
-    await userEvent.keyboard("{Escape}");
-    await expect
-      .element(screen.getByRole("button", { name: "Open items, 2 need you" }))
-      .toBeVisible();
-    expect(readOpenItemsLastSeenAt(state.environmentId!)).toBeGreaterThan(seenAt);
-    expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
-    state.environmentIds = null;
-  });
-
-  it("caps popover In progress rows at 3 and suppresses only visible waiting-agent duplicates", async () => {
-    setup();
-    const envId = state.environmentId!;
-    const stamp = state.now.toISOString();
-    const makeThread = (id: string, title: string, approval: boolean) => ({
-      id: ThreadId.make(id),
-      environmentId: envId,
-      projectId: "proj-1",
-      title,
-      archivedAt: null,
-      deletedAt: null,
-      hasPendingApprovals: approval,
-      hasPendingUserInput: false,
-      pendingSubagentRequest: null,
-      latestRun: null,
-      runtime: {
-        status: approval ? "waiting" : "running",
-        activeRunId: null,
-        providerInstanceId: "pi",
-        providerName: "Pi",
-        lastError: null,
-        updatedAt: stamp,
-      },
-      remoteWorking: false,
-      updatedAt: stamp,
-    });
-    state.threads = [
-      makeThread("t-visible-wait", "Visible waiting thread", true),
-      makeThread("t-hidden-wait", "Hidden waiting thread", true),
-    ];
-    state.items = [
-      {
-        id: OpenItemId.make("ip-1"),
-        title: "First visible waiting item",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        inProgressAt: new Date(2026, 11, 3, 8, 0).toISOString(),
-        workThreadId: ThreadId.make("t-visible-wait"),
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-      },
-      {
-        id: OpenItemId.make("ip-2"),
-        title: "Second in-progress item",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        inProgressAt: new Date(2026, 11, 3, 8, 10).toISOString(),
-        workThreadId: null,
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-      },
-      {
-        id: OpenItemId.make("ip-3"),
-        title: "Third in-progress item",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        inProgressAt: new Date(2026, 11, 3, 8, 20).toISOString(),
-        workThreadId: null,
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-      },
-      {
-        id: OpenItemId.make("ip-4"),
-        title: "Fourth overflow item",
-        direction: "needs_me",
-        status: "open",
-        dueAt: null,
-        snoozedUntil: null,
-        inProgressAt: new Date(2026, 11, 3, 8, 30).toISOString(),
-        workThreadId: ThreadId.make("t-hidden-wait"),
-        threadId: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        closedAt: null,
-      },
-    ];
-    try {
-      await using screen = await render(
-        <RegistryProvider>
-          <SidebarProvider>
-            <OpenItemsBoardButton onNavigate={vi.fn()} />
-          </SidebarProvider>
-        </RegistryProvider>,
-      );
-
-      await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
-      const inProgress = screen.getByRole("region", { name: "In progress" });
-      await expect.element(inProgress.getByText("First visible waiting item")).toBeVisible();
-      await expect.element(inProgress.getByText("Fourth overflow item")).toBeVisible();
-      // Capped to 3 rows: two attention items + oldest remaining item, with View all 4 link.
-      expect(inProgress.getByText("Third in-progress item").elements()).toHaveLength(0);
-      await expect.element(inProgress.getByRole("button", { name: "View all 4" })).toBeVisible();
-      await userEvent.click(inProgress.getByRole("button", { name: "View all 4" }));
-      expect(state.navigate).toHaveBeenLastCalledWith({
-        to: "/open-items",
-        search: { tab: "in-progress" },
-      });
-      // Both waiting threads are visible in the top 3 (attention sorted first), so no duplicate Waiting agents section renders.
-      expect(screen.getByRole("region", { name: "Agents waiting" }).elements()).toHaveLength(0);
-    } finally {
-      state.threads = [];
-    }
+    const sources = screen.getByRole("region", { name: "Sources" });
+    await expect.element(sources.getByText("Slack live events")).toBeVisible();
+    await expect.element(sources.getByText(/1 queued/)).toBeVisible();
+    await expect.element(sources.getByRole("button", { name: "Manage" })).toBeVisible();
   });
 });

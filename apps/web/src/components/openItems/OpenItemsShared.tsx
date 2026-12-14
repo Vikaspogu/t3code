@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   openItemDueState,
-  openItemLinkHost,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -26,30 +25,22 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ActivityIcon,
   AlertCircleIcon,
-  BellRingIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CircleDotIcon,
   ClockIcon,
-  ExternalLinkIcon,
-  EyeIcon,
   GitBranchIcon,
   HashIcon,
   HelpCircleIcon,
   MailIcon,
-  MoreHorizontalIcon,
-  PencilIcon,
   RadioIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
   Settings2Icon,
   ShieldAlertIcon,
   TicketIcon,
-  Trash2Icon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
@@ -62,7 +53,6 @@ import {
   useState,
 } from "react";
 
-import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
@@ -81,7 +71,6 @@ import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
-import { OpenItemPopoverWorkButton } from "./OpenItemWorkAction";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -1086,257 +1075,6 @@ function OpenItemSourceRow({
         <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
           {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
         </p>
-      ) : null}
-    </li>
-  );
-}
-
-export function OpenItemRow({
-  item,
-  now,
-  environmentId,
-  actions,
-  edit,
-  setEdit,
-  layout = "page",
-  isNew = false,
-  onViewDetail,
-  onOpenWorkThread,
-}: {
-  readonly item: OpenItem;
-  readonly now: Date;
-  readonly environmentId: EnvironmentId | null;
-  readonly actions: OpenItemActions;
-  readonly edit: OpenItemTitleEdit | null;
-  readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly layout?: "page" | "popover";
-  readonly isNew?: boolean;
-  readonly onViewDetail?: (() => void) | undefined;
-  readonly onOpenWorkThread?: () => void;
-}) {
-  const gt = useGT();
-  const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
-  const sourceName = item.source ? OPEN_ITEM_SOURCE_NAMES[item.source.kind] : null;
-  const externalUrl = item.source?.url ?? null;
-  const linkHost = openItemLinkHost(item);
-  const externalExcerpt = item.source?.excerpt ?? null;
-  const isDone = item.status === "done";
-  const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
-  const isNeedsAttention =
-    !isDone && !snoozed && (item.direction === "needs_me" || item.direction === "maybe");
-  const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
-
-  const openExternal = () => {
-    if (externalUrl === null) return;
-    void openInSystemBrowser(externalUrl).catch(() => {
-      toastManager.add(stackedThreadToast({ type: "error", title: gt`Could not open link` }));
-    });
-  };
-
-  const rowButtonSize = layout === "popover" ? "xs" : "compact";
-  const rowIconButtonSize = layout === "popover" ? "icon-xs" : "icon-sm";
-  const actionControls = canWrite ? (
-    <div className="flex shrink-0 items-center gap-1.5">
-      {isDone ? (
-        <Button
-          size={rowButtonSize}
-          variant="outline"
-          onClick={() => void actions.update({ id: item.id, status: "open" })}
-        >
-          <RotateCcwIcon aria-hidden />
-          {gt`Reopen`}
-        </Button>
-      ) : (
-        <>
-          {snoozed ? (
-            <Button
-              size={rowButtonSize}
-              variant="outline"
-              onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
-            >
-              <BellRingIcon aria-hidden />
-              {gt`Wake`}
-            </Button>
-          ) : (
-            <OpenItemSnoozeMenu
-              itemId={item.id}
-              environmentId={environmentId}
-              actions={actions}
-              size={rowButtonSize}
-            />
-          )}
-          <Button
-            size={rowButtonSize}
-            variant="success-outline"
-            onClick={() => void actions.update({ id: item.id, status: "done" })}
-          >
-            <CheckIcon aria-hidden />
-            {gt`Done`}
-          </Button>
-          {layout === "page" ? (
-            <Button
-              size="compact"
-              variant="destructive-outline"
-              onClick={() => void actions.remove(item.id)}
-            >
-              <Trash2Icon aria-hidden />
-              {gt`Dismiss`}
-            </Button>
-          ) : null}
-        </>
-      )}
-      <Menu>
-        <MenuTrigger
-          render={
-            <Button size={rowIconButtonSize} variant="outline" aria-label={gt`More actions`} />
-          }
-        >
-          <MoreHorizontalIcon aria-hidden />
-        </MenuTrigger>
-        <MenuPopup align="end">
-          {onViewDetail ? (
-            <MenuItem onClick={onViewDetail}>
-              <EyeIcon aria-hidden />
-              {gt`View item details`}
-            </MenuItem>
-          ) : null}
-          <MenuItem
-            onClick={() =>
-              setEdit((current) =>
-                current?.id === item.id
-                  ? current
-                  : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
-              )
-            }
-          >
-            <PencilIcon aria-hidden />
-            {gt`Edit`}
-          </MenuItem>
-          {isDone ? null : (
-            <MenuItem
-              onClick={() =>
-                void actions.update({
-                  id: item.id,
-                  direction: item.direction === "needs_me" ? "waiting_on_other" : "needs_me",
-                })
-              }
-            >
-              {item.direction === "needs_me"
-                ? gt`Move to Waiting on others`
-                : gt`Move to Needs you`}
-            </MenuItem>
-          )}
-          {item.dueAt !== null && !isDone ? (
-            <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
-              {gt`Clear due date`}
-            </MenuItem>
-          ) : null}
-          {layout === "popover" && !isDone ? (
-            <MenuItem variant="destructive" onClick={() => void actions.remove(item.id)}>
-              <Trash2Icon aria-hidden />
-              {gt`Dismiss`}
-            </MenuItem>
-          ) : null}
-        </MenuPopup>
-      </Menu>
-    </div>
-  ) : null;
-
-  return (
-    <li
-      className={cn(
-        "grid min-w-0 grid-cols-1 gap-2 rounded-lg border transition-colors hover:bg-accent/30",
-        layout === "popover" ? "p-3" : "px-3.5 py-3",
-        isNeedsAttention
-          ? "border-border/80 border-l-2 border-l-destructive/75 bg-card/50"
-          : isDone
-            ? "border-border/50 bg-card/20 opacity-80"
-            : "border-border/65 bg-card/35",
-      )}
-    >
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
-        <div className="grid min-w-0 flex-1 basis-56 grid-cols-1 gap-1.5">
-          {edit ? (
-            <OpenItemTitleEditor
-              item={item}
-              edit={edit}
-              setEdit={setEdit}
-              onSave={(title) => actions.update({ id: item.id, title })}
-            />
-          ) : (
-            <p
-              className={cn(
-                "line-clamp-2 min-w-0 break-words font-medium text-sm leading-snug",
-                isDone ? "text-muted-foreground line-through" : "text-foreground",
-              )}
-            >
-              {item.title}
-            </p>
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-            {isNew ? (
-              <Badge size="sm" variant="info" className="shrink-0">
-                {gt`New`}
-              </Badge>
-            ) : null}
-            <OpenItemSourceBadge source={item.source?.kind ?? null} />
-            {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
-            {item.direction === "maybe" && !isDone ? (
-              <Badge size="sm" variant="warning" className="shrink-0">
-                <EyeIcon aria-hidden />
-                {gt`Needs review`}
-              </Badge>
-            ) : null}
-            {isDone ? null : (
-              <span className="shrink-0 tabular-nums">
-                {formatRelativeTimeLabel(item.createdAt, now.getTime())}
-              </span>
-            )}
-            {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
-            {snoozed && item.snoozedUntil !== null ? (
-              <Badge size="sm" variant="outline" className="shrink-0">
-                <ClockIcon aria-hidden />
-                {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-              </Badge>
-            ) : null}
-            {item.threadId !== null && environmentId !== null ? (
-              <OpenItemThreadLink environmentId={environmentId} threadId={item.threadId} />
-            ) : null}
-            {onOpenWorkThread && environmentId !== null && item.workRevision != null ? (
-              <OpenItemPopoverWorkButton
-                item={item}
-                environmentId={environmentId}
-                onNavigate={onOpenWorkThread}
-              />
-            ) : null}
-          </div>
-        </div>
-        {layout === "page" ? actionControls : null}
-      </div>
-      {externalExcerpt !== null ? (
-        <p className="line-clamp-2 min-w-0 break-words text-muted-foreground text-xs leading-relaxed">
-          {externalExcerpt}
-        </p>
-      ) : null}
-      {layout === "popover" ? (
-        externalUrl !== null || actionControls !== null ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/45 pt-2 text-xs">
-            {externalUrl !== null ? (
-              <Button size="xs" variant="outline" onClick={openExternal}>
-                {gt`Open in ${{ source: sourceName ?? "" }}`}
-                <ExternalLinkIcon aria-hidden />
-              </Button>
-            ) : null}
-            {actionControls !== null ? <div className="ml-auto">{actionControls}</div> : null}
-          </div>
-        ) : null
-      ) : externalUrl !== null ? (
-        <div className="flex min-w-0 items-center text-xs">
-          <Button size="compact" variant="outline" onClick={openExternal}>
-            {gt`Open in ${{ source: sourceName ?? "" }}`}
-            <ExternalLinkIcon aria-hidden />
-          </Button>
-        </div>
       ) : null}
     </li>
   );

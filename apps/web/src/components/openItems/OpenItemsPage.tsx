@@ -91,7 +91,6 @@ import {
 import {
   formatRetryDuration,
   type OpenItemActions,
-  OpenItemRow,
   OpenItemsSectionHeader,
   OpenItemSourceIcon,
   OpenItemsSourceHealth,
@@ -103,14 +102,6 @@ import {
   type OpenItemsTab,
   OpenItemsWorkbench,
 } from "./OpenItemsWorkbench";
-
-export {
-  OpenItemRow,
-  OpenItemsSectionHeader,
-  OpenItemsSourceHealth,
-  OpenItemThreadLink,
-  type OpenItemTitleEdit,
-};
 
 const OpenItemPriorityOverridesSchema = Schema.Record(
   Schema.String,
