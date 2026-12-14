@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
   compactHistoryEntryId,
+  compactHistoryUrlEntryId,
   hashHistoryEntryId,
   isCompactHistoryEntryId,
   matchesHistoryEntryId,
@@ -106,7 +107,6 @@ const ThreadHistoryCursorPayloadSchema = Schema.Struct({
   dt: Schema.optionalKey(Schema.Boolean),
   ds: Schema.optionalKey(Schema.Boolean),
   ao: Schema.optionalKey(NonNegativeInt),
-  ca: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadHistoryCursorPayload = typeof ThreadHistoryCursorPayloadSchema.Type;
@@ -226,7 +226,6 @@ export function encodeThreadHistoryCursor(input: {
   readonly position: number;
   readonly ordinal?: number | undefined;
   readonly anchorOrdinal?: number | undefined;
-  readonly compactAnchor?: boolean | undefined;
   readonly inclusive?: boolean;
   readonly deferredTurn?: boolean;
   readonly deferredSubagents?: boolean | undefined;
@@ -247,7 +246,6 @@ export function encodeThreadHistoryCursor(input: {
     ...(input.ordinal === undefined ? {} : { o: input.ordinal }),
     ...(tp === undefined ? {} : { tp }),
     ...(input.anchorOrdinal === undefined ? {} : { ao: input.anchorOrdinal }),
-    ...(input.compactAnchor ? { ca: true } : {}),
     ...(input.inclusive ? { inclusive: true } : {}),
     ...(input.deferredTurn ? { dt: true } : {}),
     ...(input.deferredTurn && input.deferredSubagents !== undefined
@@ -782,13 +780,10 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
             ...(last.visibility === "local" && last.item.ordinal !== undefined
               ? { ordinal: last.item.ordinal }
               : {}),
-            ...(isCompactHistoryEntryId(compactHistoryEntryId(String(first.sourceItemId)))
-              ? {
-                  compactAnchor: true,
-                  ...(first.visibility === "local" && first.item.ordinal !== undefined
-                    ? { anchorOrdinal: first.item.ordinal }
-                    : {}),
-                }
+            ...(isCompactHistoryEntryId(compactHistoryUrlEntryId(String(first.sourceItemId))) &&
+            first.visibility === "local" &&
+            first.item.ordinal !== undefined
+              ? { anchorOrdinal: first.item.ordinal }
               : {}),
             inclusive: true,
             ...(deferredTurn ? { deferredTurn: true, deferredSubagents } : {}),
@@ -866,7 +861,6 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
     rowEncodedBytes: input.rowEncodedBytes,
     policy: OLDER_THREAD_HISTORY_PAGE_POLICY,
     ...(cursor.ao === undefined ? {} : { anchorOrdinal: cursor.ao }),
-    ...(cursor.ca === true ? { compactAnchor: true } : {}),
     ...(cursor.dt === true ? { deferredTurn: true, deferredSubagents } : {}),
   });
 }
@@ -906,7 +900,6 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
   readonly prefix?: ThreadHistoryPrefix | undefined;
   readonly anchorOrdinal?: number | undefined;
-  readonly compactAnchor?: boolean | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
 }): SelectTimelinePageResult<Row> {
@@ -987,7 +980,6 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
           position: oldest.position,
           ordinal: oldest.visibility === "local" ? oldest.item.ordinal : undefined,
           ...(input.anchorOrdinal === undefined ? {} : { anchorOrdinal: input.anchorOrdinal }),
-          ...(input.compactAnchor === true ? { compactAnchor: true } : {}),
           ...(input.deferredTurn === true
             ? { deferredTurn: true, deferredSubagents: input.deferredSubagents }
             : {}),
@@ -1010,7 +1002,6 @@ export function selectRecentTimelineWindow(input: {
   readonly rowEncodedBytes?: ((row: OrchestrationV2ProjectedTurnItem) => number) | undefined;
   readonly prefix?: ThreadHistoryPrefix | undefined;
   readonly anchorOrdinal?: number | undefined;
-  readonly compactAnchor?: boolean | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
 }): SelectTimelinePageResult {
@@ -1022,7 +1013,6 @@ export function selectRecentTimelineWindow(input: {
     ...(input.rowEncodedBytes === undefined ? {} : { rowEncodedBytes: input.rowEncodedBytes }),
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
     ...(input.anchorOrdinal === undefined ? {} : { anchorOrdinal: input.anchorOrdinal }),
-    ...(input.compactAnchor === true ? { compactAnchor: true } : {}),
     ...(input.deferredTurn === true
       ? { deferredTurn: true, deferredSubagents: input.deferredSubagents }
       : {}),
@@ -1047,7 +1037,7 @@ function isAtOrAfterCursorTieBreak(
   if (prefix !== cursor.tp) {
     return prefix > cursor.tp;
   }
-  return candidateItemId.length > cursor.tp.length;
+  return false;
 }
 
 export function findCursorEndIndex(

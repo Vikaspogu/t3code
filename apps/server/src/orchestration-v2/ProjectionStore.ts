@@ -157,9 +157,9 @@ import {
   type TurnFoldCandidateRun,
 } from "./threadHistoryPaging.ts";
 import {
-  compactHistoryEntryId,
+  compactHistoryUrlEntryId,
   isCompactHistoryEntryId,
-  MAX_INLINE_HISTORY_ENTRY_ID_LENGTH,
+  MAX_INLINE_HISTORY_URL_ENTRY_ID_LENGTH,
   matchesHistoryEntryId,
 } from "@t3tools/shared/compactHistoryEntryId";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -4256,8 +4256,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   sourceItemId: last.sourceItemId,
                   position: last.item.ordinal,
                   ordinal: last.item.ordinal,
-                  ...(isCompactHistoryEntryId(compactHistoryEntryId(String(anchor.sourceItemId)))
-                    ? { compactAnchor: true, anchorOrdinal: anchor.item.ordinal }
+                  ...(isCompactHistoryEntryId(compactHistoryUrlEntryId(String(anchor.sourceItemId)))
+                    ? { anchorOrdinal: anchor.item.ordinal }
                     : {}),
                   inclusive: true,
                   ...(groupDeferredTurn
@@ -4791,8 +4791,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       sourceItemId: TurnItemId.make(row.work_last_id),
                       position: row.work_last_ordinal,
                       ordinal: row.work_last_ordinal,
-                      ...(isCompactHistoryEntryId(compactHistoryEntryId(String(item.id)))
-                        ? { compactAnchor: true, anchorOrdinal: item.ordinal }
+                      ...(isCompactHistoryEntryId(compactHistoryUrlEntryId(String(item.id)))
+                        ? { anchorOrdinal: item.ordinal }
                         : {}),
                       inclusive: true,
                     }),
@@ -9026,6 +9026,89 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       );
     });
 
+    const COMPACT_TARGET_SCAN_BATCH_SIZE = 64;
+
+    const findCompactTurnItemBeforeOrdinal = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      compactEntryId: string,
+      maxOrdinalExclusive: number,
+    ) {
+      let cursor: { readonly turn_item_id: string; readonly ordinal: number } | undefined;
+      for (;;) {
+        const batch: ReadonlyArray<{ readonly turn_item_id: string; readonly ordinal: number }> =
+          cursor === undefined
+            ? yield* sql<{ turn_item_id: string; ordinal: number }>`
+                SELECT turn_item_id, ordinal
+                FROM orchestration_v2_projection_turn_items
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
+                WHERE thread_id = ${threadId}
+                  AND ordinal < ${maxOrdinalExclusive}
+                  AND OCTET_LENGTH(turn_item_id) > ${MAX_INLINE_HISTORY_URL_ENTRY_ID_LENGTH}
+                ORDER BY ordinal ASC, turn_item_id ASC
+                LIMIT ${COMPACT_TARGET_SCAN_BATCH_SIZE}`
+            : yield* sql<{ turn_item_id: string; ordinal: number }>`
+                SELECT turn_item_id, ordinal
+                FROM orchestration_v2_projection_turn_items
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
+                WHERE thread_id = ${threadId}
+                  AND (ordinal, turn_item_id) > (${cursor.ordinal}, ${cursor.turn_item_id})
+                  AND ordinal < ${maxOrdinalExclusive}
+                  AND OCTET_LENGTH(turn_item_id) > ${MAX_INLINE_HISTORY_URL_ENTRY_ID_LENGTH}
+                ORDER BY ordinal ASC, turn_item_id ASC
+                LIMIT ${COMPACT_TARGET_SCAN_BATCH_SIZE}`;
+        const match = batch.find((row) => matchesHistoryEntryId(row.turn_item_id, compactEntryId));
+        if (match !== undefined) return match;
+        if (batch.length < COMPACT_TARGET_SCAN_BATCH_SIZE) return undefined;
+        cursor = batch.at(-1);
+      }
+    });
+
+    const findCompactMessageOrdinalBeforeOrdinal = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      compactEntryId: string,
+      maxOrdinalExclusive: number,
+    ) {
+      let cursor:
+        | { readonly message_id: string; readonly ordinal: number; readonly rowid: number }
+        | undefined;
+      for (;;) {
+        const batch: ReadonlyArray<{
+          readonly message_id: string;
+          readonly ordinal: number;
+          readonly rowid: number;
+        }> =
+          cursor === undefined
+            ? yield* sql<{ message_id: string; ordinal: number; rowid: number }>`
+                SELECT json_extract(payload_json, '$.messageId') AS message_id, ordinal, rowid
+                FROM orchestration_v2_projection_turn_items
+                  INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+                WHERE thread_id = ${threadId}
+                  AND type IN ('user_message', 'assistant_message')
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json, '$.messageId') IS NOT NULL
+                  AND ordinal < ${maxOrdinalExclusive}
+                  AND OCTET_LENGTH(json_extract(payload_json, '$.messageId')) > ${MAX_INLINE_HISTORY_URL_ENTRY_ID_LENGTH}
+                ORDER BY json_extract(payload_json, '$.messageId') ASC, ordinal ASC, rowid ASC
+                LIMIT ${COMPACT_TARGET_SCAN_BATCH_SIZE}`
+            : yield* sql<{ message_id: string; ordinal: number; rowid: number }>`
+                SELECT json_extract(payload_json, '$.messageId') AS message_id, ordinal, rowid
+                FROM orchestration_v2_projection_turn_items
+                  INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+                WHERE thread_id = ${threadId}
+                  AND type IN ('user_message', 'assistant_message')
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json, '$.messageId') >= ${cursor.message_id}
+                  AND (json_extract(payload_json, '$.messageId'), ordinal, rowid) > (${cursor.message_id}, ${cursor.ordinal}, ${cursor.rowid})
+                  AND ordinal < ${maxOrdinalExclusive}
+                  AND OCTET_LENGTH(json_extract(payload_json, '$.messageId')) > ${MAX_INLINE_HISTORY_URL_ENTRY_ID_LENGTH}
+                ORDER BY json_extract(payload_json, '$.messageId') ASC, ordinal ASC, rowid ASC
+                LIMIT ${COMPACT_TARGET_SCAN_BATCH_SIZE}`;
+        const match = batch.find((row) => matchesHistoryEntryId(row.message_id, compactEntryId));
+        if (match !== undefined) return match.ordinal;
+        if (batch.length < COMPACT_TARGET_SCAN_BATCH_SIZE) return undefined;
+        cursor = batch.at(-1);
+      }
+    });
     /**
      * Selects an older history page from the rows near its cursor. The window grows until the
      * page ends inside rows whose inputs are all known, so `select` gives the page it gives on
@@ -9100,29 +9183,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   matchesHistoryEntryId(row.turn_item_id, input.throughEntryId!),
                 );
               } else if (input.workMode === "work" && cursorEnd !== undefined) {
-                const [cursorMeta] = yield* sql<{ run_id: string | null }>`
-                  SELECT run_id FROM orchestration_v2_projection_turn_items
-                  WHERE turn_item_id = ${cursorEnd.turn_item_id} AND thread_id = ${threadId}
-                  LIMIT 1`;
-                if (cursorMeta?.run_id != null) {
-                  const candidates = yield* sql<{ turn_item_id: string; ordinal: number }>`
-                    SELECT turn_item_id, ordinal FROM orchestration_v2_projection_turn_items
-                    WHERE thread_id = ${threadId}
-                      AND run_id = ${cursorMeta.run_id}
-                      AND OCTET_LENGTH(turn_item_id) > ${MAX_INLINE_HISTORY_ENTRY_ID_LENGTH}`;
-                  throughEnd = candidates.find((row) =>
-                    matchesHistoryEntryId(row.turn_item_id, input.throughEntryId!),
-                  );
-                }
-              } else if (cursorEnd !== undefined) {
-                const candidates = yield* sql<{ turn_item_id: string; ordinal: number }>`
-                  SELECT turn_item_id, ordinal FROM orchestration_v2_projection_turn_items
-                    INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-                  WHERE thread_id = ${threadId}
-                    AND ordinal <= ${cursorEnd.ordinal}
-                    AND OCTET_LENGTH(turn_item_id) > ${MAX_INLINE_HISTORY_ENTRY_ID_LENGTH}`;
-                throughEnd = candidates.find((row) =>
-                  matchesHistoryEntryId(row.turn_item_id, input.throughEntryId!),
+                throughEnd = yield* findCompactTurnItemBeforeOrdinal(
+                  threadId,
+                  input.throughEntryId,
+                  cursorEnd.ordinal + 1,
                 );
               }
             } else {
@@ -9922,13 +9986,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               policy,
               prefix: pass2Prefix,
               rowEncodedBytes: (row) => projectedBytes.get(row) ?? projectedRowEncodedBytes(row),
-              ...(workMode === "work" && Result.isSuccess(decodedCursor)
-                ? {
-                    ...(decodedCursor.success.ao === undefined
-                      ? {}
-                      : { anchorOrdinal: decodedCursor.success.ao }),
-                    ...(decodedCursor.success.ca === true ? { compactAnchor: true } : {}),
-                  }
+              ...(workMode === "work" &&
+              Result.isSuccess(decodedCursor) &&
+              decodedCursor.success.ao !== undefined
+                ? { anchorOrdinal: decodedCursor.success.ao }
                 : {}),
               ...(isDeferredTurnWork
                 ? { deferredTurn: true, deferredSubagents: deferredTurnSubagents }
@@ -10043,28 +10104,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ) ?? decoded.success.o);
         if (from === undefined) return null;
         const target = isCompactHistoryEntryId(throughEntryId)
-          ? ((yield* sql<{ message_id: string; ordinal: number }>`
-                SELECT json_extract(payload_json, '$.messageId') AS message_id, ordinal
-                FROM orchestration_v2_projection_turn_items
-                  INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-                WHERE thread_id = ${threadId}
-                  AND type IN ('user_message', 'assistant_message')
-                  AND json_valid(payload_json)
-                  AND ordinal < ${from}
-                  AND OCTET_LENGTH(json_extract(payload_json, '$.messageId')) > ${MAX_INLINE_HISTORY_ENTRY_ID_LENGTH}
-                ORDER BY ordinal ASC`).find((row) =>
-              matchesHistoryEntryId(row.message_id, throughEntryId),
-            )?.ordinal ??
-            (yield* sql<{ turn_item_id: string; ordinal: number }>`
-                SELECT turn_item_id, ordinal
-                FROM orchestration_v2_projection_turn_items
-                  INDEXED BY orchestration_v2_projection_turn_items_thread_ordinal_idx
-                WHERE thread_id = ${threadId}
-                  AND ordinal < ${from}
-                  AND OCTET_LENGTH(turn_item_id) > ${MAX_INLINE_HISTORY_ENTRY_ID_LENGTH}
-                ORDER BY ordinal ASC`).find((row) =>
-              matchesHistoryEntryId(row.turn_item_id, throughEntryId),
-            )?.ordinal)
+          ? ((yield* findCompactMessageOrdinalBeforeOrdinal(threadId, throughEntryId, from)) ??
+            (yield* findCompactTurnItemBeforeOrdinal(threadId, throughEntryId, from))?.ordinal)
           : (ordinalOf(
               yield* sql<{ ordinal: number }>`
                 SELECT ordinal FROM orchestration_v2_projection_turn_items

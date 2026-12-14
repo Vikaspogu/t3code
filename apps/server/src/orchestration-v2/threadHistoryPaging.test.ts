@@ -1958,6 +1958,34 @@ describe("threadHistoryPaging", () => {
       findCursorEndIndex([sameOrdEarlier, sameOrdLater], decodeThreadHistoryCursor(sameOrdToken)),
     ).toBe(1);
 
+    // Ambiguous same-ordinal siblings sharing the 128-char prefix replay rather than skip when the cursor row is gone.
+    const sharedPrefix = `turn-item:provider:pi:native-item:${"P".repeat(120)}`;
+    const sharedEarlier = {
+      ...sameOrdEarlier,
+      sourceItemId: TurnItemId.make(`${sharedPrefix}__A__${"X".repeat(1_500)}`),
+    };
+    const sharedMissingCursor = {
+      ...sameOrdCursor,
+      sourceItemId: TurnItemId.make(`${sharedPrefix}__B__${"X".repeat(1_500)}`),
+    };
+    const sharedLater = {
+      ...sameOrdLater,
+      sourceItemId: TurnItemId.make(`${sharedPrefix}__C__${"X".repeat(1_500)}`),
+    };
+    const sharedPrefixToken = encodeThreadHistoryCursor({
+      snapshotSequence: 12,
+      sourceThreadId: sharedMissingCursor.sourceThreadId,
+      sourceItemId: sharedMissingCursor.sourceItemId,
+      position: sharedMissingCursor.position,
+      ordinal: 7,
+    });
+    expect(
+      findCursorEndIndex(
+        [sharedEarlier, sharedLater],
+        decodeThreadHistoryCursor(sharedPrefixToken),
+      ),
+    ).toBe(2);
+
     expect(expanded.items.map((row) => row.sourceItemId)).toEqual(
       workItems.map((row) => row.sourceItemId),
     );

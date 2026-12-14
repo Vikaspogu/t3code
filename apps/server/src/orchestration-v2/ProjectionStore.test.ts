@@ -15398,7 +15398,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           ordinal: number,
         ) => {
           const itemId = TurnItemId.make(
-            `turn-item:provider:pi:native-item:call_${ordinal}__thought__${ordinal === 12 ? `a\0${"🧪".repeat(600)}` : "A".repeat(6_000)}`,
+            `turn-item:provider:pi:native-item:call_${ordinal}__thought__${ordinal === 8 ? "B".repeat(300) : ordinal === 12 ? `a\0${"🧪".repeat(600)}` : "A".repeat(6_000)}`,
           );
           return store
             .apply({
@@ -15442,7 +15442,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           yield* createCompletedRun(oversizedThread, rId, nId, pId, r);
           yield* addUserPrompt(oversizedThread, rId, nId, pId, ord++, `Oversized run ${r}`);
           if (r < 4) {
-            for (let i = 0; i < (r === 2 ? 900 : 155); i += 1) {
+            for (let i = 0; i < (r === 2 ? 1000 : 155); i += 1) {
               const id = yield* addOversizedWork(oversizedThread, rId, nId, ord++);
               allOversizedWorkIds.push(String(id));
             }
@@ -15471,7 +15471,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isAtMost(oversizedFold!.item.deferredWork!.cursor.length, 512);
 
         const oversizedTrace = traceSqlStatements();
-        const { compactHistoryEntryId } = yield* Effect.promise(
+        const { compactHistoryEntryId, compactHistoryUrlEntryId } = yield* Effect.promise(
           () => import("@t3tools/shared/compactHistoryEntryId"),
         );
         assert.isAbove(String(oversizedFold!.sourceItemId).length, 6_000);
@@ -15548,12 +15548,97 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         );
         assert.isTrue(compactDetachedJumpPage.detached);
 
+        const urlCompactOnlyTargetId = allOversizedWorkIds.find((id) => id.length < 512)!;
+        assert.isAbove(urlCompactOnlyTargetId.length, 256);
+        assert.strictEqual(compactHistoryEntryId(urlCompactOnlyTargetId), urlCompactOnlyTargetId);
+        const urlCompactTarget = compactHistoryUrlEntryId(urlCompactOnlyTargetId);
+        const urlCompactDetachedPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            urlCompactTarget,
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          urlCompactDetachedPage.items.some(
+            (row) => String(row.sourceItemId) === urlCompactOnlyTargetId,
+          ),
+        );
+        assert.isTrue(urlCompactDetachedPage.detached);
+
+        const multiBatchDetachedTargetId = allOversizedWorkIds[100]!;
+        const multiBatchDetachedPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactHistoryUrlEntryId(multiBatchDetachedTargetId),
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          multiBatchDetachedPage.items.some(
+            (row) => String(row.sourceItemId) === multiBatchDetachedTargetId,
+          ),
+        );
+        assert.isTrue(multiBatchDetachedPage.detached);
+
+        const olderDeferredPage: OrchestrationV2ThreadHistoryPage =
+          yield* store.getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            undefined,
+            false,
+            "deferred-turns",
+          );
+        const run2AnchorId = allOversizedWorkIds[155]!;
+        const run2AnchorRow = olderDeferredPage.items.find(
+          (row) => String(row.sourceItemId) === run2AnchorId,
+        );
+        assert.isDefined(run2AnchorRow?.item.deferredWork);
+        const rawWorkCursorPayload = JSON.parse(
+          Buffer.from(run2AnchorRow.item.deferredWork.cursor, "base64url").toString("utf8"),
+        ) as Record<string, unknown>;
+        delete rawWorkCursorPayload.ao;
+        const legacyWorkCursorWithoutAo = Buffer.from(
+          JSON.stringify(rawWorkCursorPayload),
+          "utf8",
+        ).toString("base64url");
+        const multiBatchWindowWorkPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            legacyWorkCursorWithoutAo,
+            compactHistoryUrlEntryId(run2AnchorId),
+            false,
+            "work",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isNotEmpty(multiBatchWindowWorkPage.items);
+
+        const deepBatchTargetId = allOversizedWorkIds[500]!;
+        const deepBatchPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactHistoryUrlEntryId(deepBatchTargetId),
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          deepBatchPage.items.some((row) => String(row.sourceItemId) === deepBatchTargetId),
+        );
+
         assert.isEmpty(
           oversizedTrace.statements.filter(
             (stmt) =>
-              /FROM orchestration_v2_projection_turn_items(\s+AS item)?\s+WHERE (item\.)?thread_id = \?\s*(ORDER BY|$)/.test(
+              (/FROM orchestration_v2_projection_turn_items(\s+AS item)?\s+WHERE (item\.)?thread_id = \?\s*(ORDER BY|$)/.test(
                 stmt,
-              ) && !/\bLIMIT\b/.test(stmt),
+              ) &&
+                !/\bLIMIT\b/.test(stmt)) ||
+              (stmt.includes("OCTET_LENGTH") && !/\bLIMIT\b/.test(stmt)),
           ),
         );
       }),

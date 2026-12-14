@@ -10,7 +10,7 @@ import {
   executeAuthenticatedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
-import { resolveHistoryQueryThroughEntryId } from "@t3tools/shared/compactHistoryEntryId";
+import { compactHistoryUrlEntryId } from "@t3tools/shared/compactHistoryEntryId";
 
 const DEFAULT_THREAD_HISTORY_TIMEOUT_MS = 6_000;
 
@@ -43,11 +43,7 @@ export const fetchEnvironmentThreadHistoryPage = Effect.fn(
       ...(input.throughEntryId === undefined
         ? {}
         : {
-            throughEntryId: resolveHistoryQueryThroughEntryId({
-              cursor: input.cursor,
-              throughEntryId: input.throughEntryId,
-              isWorkView: input.view === "work",
-            }),
+            throughEntryId: compactHistoryUrlEntryId(input.throughEntryId),
           }),
     },
   };

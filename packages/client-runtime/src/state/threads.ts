@@ -13,6 +13,7 @@ import {
   type ScopedThreadRef,
   type ThreadId as ThreadIdType,
 } from "@t3tools/contracts";
+import { matchesHistoryEntryId } from "@t3tools/shared/compactHistoryEntryId";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
@@ -1024,7 +1025,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           : current.history.historyCursor;
     const jumping = workAnchorId === undefined && throughEntryId !== undefined;
     const reachesTarget = (item: OrchestrationV2TurnItem) =>
-      item.id === throughEntryId || ("messageId" in item && item.messageId === throughEntryId);
+      throughEntryId !== undefined &&
+      (matchesHistoryEntryId(item.id, throughEntryId) ||
+        ("messageId" in item && matchesHistoryEntryId(item.messageId, throughEntryId)));
     if (current.status === "deleted" || Option.isNone(current.data)) return { _tag: "noop" };
     const alreadyLoaded =
       jumping && current.data.value.visibleTurnItems.some(({ item }) => reachesTarget(item));
