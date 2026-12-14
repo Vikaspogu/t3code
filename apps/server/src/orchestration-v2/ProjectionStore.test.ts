@@ -15385,6 +15385,177 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isTrue(selExpandedIds.has(String(selIntermediate.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSubstantive.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
+
+        // 7. Oversized provider turn item IDs (>28 KB Gemini __thought__ signatures) stay within the
+        // 4,096-char cursor limit and page via SQLite windows without whole-thread scans.
+        const oversizedThread = ThreadId.make("thread:defer-inv:oversized-ids");
+        yield* createThread(oversizedThread, "Oversized thought item IDs");
+        ord = 1;
+        const addOversizedWork = (
+          threadId: ThreadId,
+          runId: RunId,
+          nodeId: NodeId,
+          ordinal: number,
+        ) => {
+          const itemId = TurnItemId.make(
+            `turn-item:provider:pi:native-item:call_${ordinal}__thought__${ordinal === 12 ? `a\0${"🧪".repeat(600)}` : "A".repeat(6_000)}`,
+          );
+          return store
+            .apply({
+              id: nextEventId(),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              nodeId,
+              driver,
+              providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: itemId,
+                type: "command_execution",
+                threadId,
+                runId,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status: "completed",
+                title: `cmd ${ordinal}`,
+                input: "echo",
+                output: "ok",
+                exitCode: 0,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            })
+            .pipe(Effect.as(itemId));
+        };
+
+        const allOversizedWorkIds: Array<string> = [];
+        for (let r = 1; r <= 4; r += 1) {
+          const rId = RunId.make(`run:defer-inv:oversized:${r}`);
+          const nId = NodeId.make(`node:defer-inv:oversized:${r}`);
+          const pId = MessageId.make(`msg:defer-inv:oversized:${r}:u`);
+          yield* createCompletedRun(oversizedThread, rId, nId, pId, r);
+          yield* addUserPrompt(oversizedThread, rId, nId, pId, ord++, `Oversized run ${r}`);
+          if (r < 4) {
+            for (let i = 0; i < (r === 2 ? 900 : 155); i += 1) {
+              const id = yield* addOversizedWork(oversizedThread, rId, nId, ord++);
+              allOversizedWorkIds.push(String(id));
+            }
+          }
+          yield* addAssistant(oversizedThread, rId, nId, ord++, `Finished run ${r}.`);
+        }
+
+        const oversizedWin = yield* store.getThreadSnapshotWindow(oversizedThread, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: 2,
+          deferWork: "turn",
+        });
+        const boundedOversized = buildBoundedThreadProjection({
+          projection: oversizedWin.projection,
+          snapshotSequence: oversizedWin.snapshotSequence,
+          policy: { ...THREAD_HISTORY_PAGE_POLICY, maxUserTurns: 2 },
+        });
+        assert.isTrue(boundedOversized.hasMoreHistory);
+        assert.isNotNull(boundedOversized.historyCursor);
+        assert.isAtMost(boundedOversized.historyCursor!.length, 512);
+
+        const oversizedFold = boundedOversized.projection.visibleTurnItems.find(
+          (row) => row.item.deferredWork !== undefined,
+        );
+        assert.isDefined(oversizedFold?.item.deferredWork);
+        assert.isAtMost(oversizedFold!.item.deferredWork!.cursor.length, 512);
+
+        const oversizedTrace = traceSqlStatements();
+        const { compactHistoryEntryId } = yield* Effect.promise(
+          () => import("@t3tools/shared/compactHistoryEntryId"),
+        );
+        assert.isAbove(String(oversizedFold!.sourceItemId).length, 6_000);
+        const compactAnchorId = compactHistoryEntryId(String(oversizedFold!.sourceItemId));
+        assert.isAtMost(compactAnchorId.length, 128);
+        let workCursor: string | null = oversizedFold!.item.deferredWork!.cursor;
+        let workPages = 0;
+        const expandedWorkIds = new Set<string>();
+        while (workCursor !== null) {
+          assert.isAtMost(workCursor.length, 512);
+          const workPage: OrchestrationV2ThreadHistoryPage = yield* store
+            .getThreadHistoryPage(oversizedThread, workCursor, compactAnchorId, false, "work")
+            .pipe(Effect.withTracer(oversizedTrace.tracer));
+          for (const row of workPage.items) {
+            expandedWorkIds.add(String(row.sourceItemId));
+          }
+          workPages += 1;
+          workCursor = workPage.hasMoreHistory ? workPage.nextCursor : null;
+        }
+        assert.strictEqual(workPages, 2);
+        assert.strictEqual(expandedWorkIds.size, 155);
+        assert.isTrue(expandedWorkIds.has(String(oversizedFold!.sourceItemId)));
+
+        let oversizedCursor: string | null = boundedOversized.historyCursor;
+        let oversizedPages = 0;
+        while (oversizedCursor !== null) {
+          assert.isAtMost(oversizedCursor.length, 512);
+          const page: OrchestrationV2ThreadHistoryPage = yield* store
+            .getThreadHistoryPage(
+              oversizedThread,
+              oversizedCursor,
+              undefined,
+              false,
+              "deferred-turns",
+            )
+            .pipe(Effect.withTracer(oversizedTrace.tracer));
+          const pageFolds = page.items.filter((row) => row.item.deferredWork !== undefined);
+          assert.lengthOf(pageFolds, 2);
+          for (const fold of pageFolds) {
+            assert.isAtMost(fold.item.deferredWork!.cursor.length, 512);
+          }
+          oversizedPages += 1;
+          oversizedCursor = page.hasMoreHistory ? page.nextCursor : null;
+        }
+        assert.strictEqual(oversizedPages, 1);
+        // Jump-to-message (`throughEntryId` without `work` view) resolves compact hashes on oversized items
+        // and retains the folded target item inline across both deferred-turns and detached-turns modes.
+        const jumpTargetId = allOversizedWorkIds[10]!;
+        const compactJumpTarget = compactHistoryEntryId(jumpTargetId);
+        const compactJumpPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactJumpTarget,
+            false,
+            "deferred-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          compactJumpPage.items.some((row) => String(row.sourceItemId) === jumpTargetId),
+        );
+
+        const compactDetachedJumpPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactJumpTarget,
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          compactDetachedJumpPage.items.some((row) => String(row.sourceItemId) === jumpTargetId),
+        );
+        assert.isTrue(compactDetachedJumpPage.detached);
+
+        assert.isEmpty(
+          oversizedTrace.statements.filter(
+            (stmt) =>
+              /FROM orchestration_v2_projection_turn_items(\s+AS item)?\s+WHERE (item\.)?thread_id = \?\s*(ORDER BY|$)/.test(
+                stmt,
+              ) && !/\bLIMIT\b/.test(stmt),
+          ),
+        );
       }),
   );
 });

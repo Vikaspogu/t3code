@@ -751,6 +751,10 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./compactHistoryEntryId": {
+      "types": "./src/compactHistoryEntryId.ts",
+      "import": "./src/compactHistoryEntryId.ts"
     }
   },
   "scripts": {

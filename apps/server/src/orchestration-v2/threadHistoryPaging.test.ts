@@ -19,6 +19,7 @@ import {
   computeLatestLocalTurnOrdinal,
   decodeThreadHistoryCursor,
   encodeThreadHistoryCursor,
+  findCursorEndIndex,
   OLDER_THREAD_HISTORY_PAGE_POLICY,
   projectedRowBoundedSnapshotEncodedBytes,
   projectedRowEncodedBytes,
@@ -29,6 +30,7 @@ import {
   type SelectTimelinePageResult,
   THREAD_HISTORY_PAGE_POLICY,
 } from "./threadHistoryPaging.ts";
+import { compactHistoryEntryId } from "@t3tools/shared/compactHistoryEntryId";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -1830,5 +1832,134 @@ describe("threadHistoryPaging", () => {
         snapshotSequence: 9,
       }),
     ).toThrow("Invalid thread history cursor.");
+  });
+
+  it("keeps cursors within the 4,096-char wire cap when provider turn item IDs embed oversized thought signatures", () => {
+    const oversizedItemId = (index: number, suffix = "") =>
+      TurnItemId.make(
+        `turn-item:provider:pi:native-item:call_${index}__thought__${"A".repeat(28_000)}${suffix}`,
+      );
+    const makeOversizedRow = (index: number, ordinal = index + 1) => {
+      const base = makeRow(index);
+      const id = oversizedItemId(index);
+      return {
+        ...base,
+        sourceItemId: id,
+        item: {
+          ...base.item,
+          id,
+          ordinal,
+          runId: RUN,
+          runStatus: "completed" as const,
+        },
+      };
+    };
+
+    const rows = Array.from({ length: 120 }, (_, index) => makeOversizedRow(index));
+    const bounded = buildBoundedThreadProjection({
+      projection: makeProjection(rows),
+      snapshotSequence: 12,
+      policy: { maxItems: 50, maxEncodedBytes: 512 * 1024 },
+    });
+    expect(bounded.hasMoreHistory).toBe(true);
+    expect(bounded.historyCursor).not.toBeNull();
+    expect(bounded.historyCursor!.length).toBeLessThanOrEqual(512);
+    expect(() => decodeThreadHistoryCursor(bounded.historyCursor!)).not.toThrow();
+
+    const collected = bounded.projection.visibleTurnItems.map((row) => row.sourceItemId);
+    let cursor = bounded.historyCursor;
+    while (cursor !== null) {
+      expect(cursor.length).toBeLessThanOrEqual(512);
+      const page = selectHistoryPageFromCursor({
+        items: rows,
+        cursor,
+        snapshotSequence: 12,
+        policy: { maxItems: 50, maxEncodedBytes: 512 * 1024 },
+      });
+      collected.unshift(...page.items.map((row) => row.sourceItemId));
+      cursor = page.nextCursor;
+    }
+    expect(collected).toEqual(rows.map((row) => row.sourceItemId));
+
+    // When the cursor row is hidden by rollback, ordinal fallback must not compare a hashed `si` lexicographically.
+    const cursorAnchorItemId = bounded.projection.visibleTurnItems[0]!.sourceItemId;
+    const cursorAnchorIndex = rows.findIndex((row) => row.sourceItemId === cursorAnchorItemId);
+    const survivingRows = rows.filter((_, index) => index !== cursorAnchorIndex);
+    const rollbackPage = selectHistoryPageFromCursor({
+      items: survivingRows,
+      cursor: bounded.historyCursor!,
+      snapshotSequence: 12,
+      policy: { maxItems: 50, maxEncodedBytes: 512 * 1024 },
+    });
+    expect(rollbackPage.items.at(-1)?.sourceItemId).toBe(rows[cursorAnchorIndex - 1]!.sourceItemId);
+
+    // Deferred work cursors on oversized tool items also fit within the wire limit and expand cleanly.
+    const prompt = makeTurnStart(0, "user");
+    const promptWithRun = {
+      ...prompt,
+      item: { ...prompt.item, runId: RUN, runStatus: "completed" as const },
+    };
+    const workItems = [makeOversizedRow(1, 2), makeOversizedRow(2, 3), makeOversizedRow(3, 4)];
+    const fullTurn = [promptWithRun, ...workItems];
+    const folded = deferWorkHistoryRows(fullTurn, 1, undefined, "turn");
+    const anchor = folded.find((row) => row.item.deferredWork !== undefined);
+    expect(anchor).toBeDefined();
+    expect(String(anchor!.sourceItemId).length).toBeGreaterThan(28_000);
+    expect(anchor!.item.deferredWork!.cursor.length).toBeLessThanOrEqual(512);
+    const compactAnchorId = compactHistoryEntryId(String(anchor!.sourceItemId));
+    expect(compactAnchorId.length).toBeLessThanOrEqual(128);
+    const expanded = selectDeferredWorkPage({
+      items: fullTurn,
+      cursor: anchor!.item.deferredWork!.cursor,
+      throughEntryId: compactAnchorId,
+      anchor,
+      snapshotSequence: 12,
+    });
+    // Thread IDs within the <= 1,024-char compatibility range remain raw in cursors.
+    const midThreadId = `thread:${"M".repeat(500)}`;
+    const midThreadCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 12,
+      sourceThreadId: ThreadId.make(midThreadId),
+      sourceItemId: TurnItemId.make("item-short"),
+      position: 0,
+      ordinal: 1,
+    });
+    expect(decodeThreadHistoryCursor(midThreadCursor).st).toBe(midThreadId);
+    expect(midThreadCursor.length).toBeLessThanOrEqual(4_096);
+
+    // Oversized sourceThreadId + sourceItemId cursors stay under 4,096 chars and match cleanly.
+    const hugeThreadId = `thread:${"T".repeat(8_000)}`;
+    const hugeRow = {
+      ...makeOversizedRow(99, 7),
+      sourceThreadId: ThreadId.make(hugeThreadId),
+    };
+    const hugeCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 12,
+      sourceThreadId: hugeRow.sourceThreadId,
+      sourceItemId: hugeRow.sourceItemId,
+      position: hugeRow.position,
+      ordinal: 7,
+    });
+    expect(hugeCursor.length).toBeLessThanOrEqual(512);
+    expect(findCursorEndIndex([hugeRow], decodeThreadHistoryCursor(hugeCursor))).toBe(0);
+
+    // Same-ordinal rollback tie-breaking preserves siblings before the hidden cursor item.
+    const sameOrdEarlier = makeOversizedRow(1, 7);
+    const sameOrdCursor = makeOversizedRow(2, 7);
+    const sameOrdLater = makeOversizedRow(3, 7);
+    const sameOrdToken = encodeThreadHistoryCursor({
+      snapshotSequence: 12,
+      sourceThreadId: sameOrdCursor.sourceThreadId,
+      sourceItemId: sameOrdCursor.sourceItemId,
+      position: sameOrdCursor.position,
+      ordinal: 7,
+    });
+    expect(
+      findCursorEndIndex([sameOrdEarlier, sameOrdLater], decodeThreadHistoryCursor(sameOrdToken)),
+    ).toBe(1);
+
+    expect(expanded.items.map((row) => row.sourceItemId)).toEqual(
+      workItems.map((row) => row.sourceItemId),
+    );
   });
 });

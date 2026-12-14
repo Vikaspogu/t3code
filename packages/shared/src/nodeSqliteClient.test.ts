@@ -730,3 +730,20 @@ it.effect("keeps writes moving while an outside reader pins the WAL, then trims 
     }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true })));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("applies memory temp store and 64 MiB page cache to reader and writer workers", () =>
+  Effect.gen(function* () {
+    const { filename } = yield* makeTempDatabase;
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(yield* sql`PRAGMA temp_store`.values, [[2]]);
+      assert.deepEqual(yield* sql`PRAGMA cache_size`.values, [[-64000]]);
+      assert.deepEqual(yield* sql`PRAGMA temp_store`.values.pipe(SqliteClient.readOnly), [[2]]);
+      assert.deepEqual(yield* sql`PRAGMA cache_size`.values.pipe(SqliteClient.readOnly), [
+        [-64000],
+      ]);
+    }).pipe(
+      Effect.provide(SqliteClient.layer({ filename, readerWorker: true, writerWorker: true })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

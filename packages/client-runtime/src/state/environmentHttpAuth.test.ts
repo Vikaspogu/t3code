@@ -55,6 +55,7 @@ import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
 import * as BoundedThreadSnapshotHttp from "./boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { compactHistoryEntryId } from "@t3tools/shared/compactHistoryEntryId";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
@@ -813,5 +814,59 @@ describe("authenticated environment HTTP requests", () => {
         yield* TestClock.adjust("5 seconds");
         yield* Deferred.await(lookupInterrupted);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "compacts oversized throughEntryId query parameters while preserving legacy <=4096-char compatibility",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness(() => Response.json(THREAD_HISTORY));
+        const oversizedEntryId = `turn-item:provider:pi:native-item:call_1__thought__${"A".repeat(28_000)}`;
+        const result = yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: "deferred-work-cursor",
+          throughEntryId: oversizedEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+
+        expect(result).toEqual(THREAD_HISTORY);
+        expect(harness.calls).toHaveLength(1);
+        const url = new URL(harness.calls[0]!.url);
+        expect(url.searchParams.get("throughEntryId")).toBe(
+          compactHistoryEntryId(oversizedEntryId),
+        );
+        expect(url.href.length).toBeLessThan(1_024);
+
+        // IDs in (1024, 4096] stay raw against legacy cursors without `ca`/`ao`, and compact when `ca: true`.
+        const mediumEntryId = `turn-item:provider:pi:native-item:call_2__thought__${"B".repeat(2_000)}`;
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: "legacy-work-cursor",
+          throughEntryId: mediumEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[1]!.url).searchParams.get("throughEntryId")).toBe(
+          mediumEntryId,
+        );
+
+        const compactAwareCursor = btoa(
+          JSON.stringify({ v: 1, seq: 1, st: "t", si: "i", p: 1, ca: true }),
+        )
+          .replace(/\+/g, "-")
+          .replace(/\//g, "_")
+          .replace(/=+$/g, "");
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: compactAwareCursor,
+          throughEntryId: mediumEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[2]!.url).searchParams.get("throughEntryId")).toBe(
+          compactHistoryEntryId(mediumEntryId),
+        );
+      }),
   );
 });
