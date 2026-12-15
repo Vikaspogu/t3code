@@ -1750,13 +1750,25 @@ describe("threadHistoryPaging", () => {
     });
     expect(decodeThreadHistoryCursor(legacyCursor)).toEqual({
       v: 1,
+      ch: 1,
       seq: 5,
       st: THREAD,
       si: "item-1",
       p: 0,
       o: 1,
     });
-
+    const rawPreCapabilityCursor = Buffer.from(
+      JSON.stringify({ v: 1, seq: 5, st: THREAD, si: "item-1", p: 0, o: 1 }),
+      "utf8",
+    ).toString("base64url");
+    expect(decodeThreadHistoryCursor(rawPreCapabilityCursor)).toEqual({
+      v: 1,
+      seq: 5,
+      st: THREAD,
+      si: "item-1",
+      p: 0,
+      o: 1,
+    });
     const turnCursor = encodeThreadHistoryCursor({
       snapshotSequence: 5,
       sourceThreadId: THREAD,
@@ -1863,13 +1875,13 @@ describe("threadHistoryPaging", () => {
     });
     expect(bounded.hasMoreHistory).toBe(true);
     expect(bounded.historyCursor).not.toBeNull();
-    expect(bounded.historyCursor!.length).toBeLessThanOrEqual(512);
+    expect(bounded.historyCursor!.length).toBeLessThanOrEqual(1_024);
     expect(() => decodeThreadHistoryCursor(bounded.historyCursor!)).not.toThrow();
 
     const collected = bounded.projection.visibleTurnItems.map((row) => row.sourceItemId);
     let cursor = bounded.historyCursor;
     while (cursor !== null) {
-      expect(cursor.length).toBeLessThanOrEqual(512);
+      expect(cursor.length).toBeLessThanOrEqual(1_024);
       const page = selectHistoryPageFromCursor({
         items: rows,
         cursor,
@@ -1905,9 +1917,9 @@ describe("threadHistoryPaging", () => {
     const anchor = folded.find((row) => row.item.deferredWork !== undefined);
     expect(anchor).toBeDefined();
     expect(String(anchor!.sourceItemId).length).toBeGreaterThan(28_000);
-    expect(anchor!.item.deferredWork!.cursor.length).toBeLessThanOrEqual(512);
+    expect(anchor!.item.deferredWork!.cursor.length).toBeLessThanOrEqual(1_024);
     const compactAnchorId = compactHistoryEntryId(String(anchor!.sourceItemId));
-    expect(compactAnchorId.length).toBeLessThanOrEqual(128);
+    expect(compactAnchorId.length).toBeLessThanOrEqual(320);
     const expanded = selectDeferredWorkPage({
       items: fullTurn,
       cursor: anchor!.item.deferredWork!.cursor,
@@ -1940,7 +1952,7 @@ describe("threadHistoryPaging", () => {
       position: hugeRow.position,
       ordinal: 7,
     });
-    expect(hugeCursor.length).toBeLessThanOrEqual(512);
+    expect(hugeCursor.length).toBeLessThanOrEqual(1_024);
     expect(findCursorEndIndex([hugeRow], decodeThreadHistoryCursor(hugeCursor))).toBe(0);
 
     // Same-ordinal rollback tie-breaking preserves siblings before the hidden cursor item.
@@ -1989,5 +2001,142 @@ describe("threadHistoryPaging", () => {
     expect(expanded.items.map((row) => row.sourceItemId)).toEqual(
       workItems.map((row) => row.sourceItemId),
     );
+  });
+
+  it("isolates literal compact-token IDs from oversized items whose hash matches that literal string", () => {
+    const run1 = RunId.make("run-inherited-oversized");
+    const run2 = RunId.make("run-literal-compact-token");
+    const oversizedInheritedId = "x".repeat(3_000);
+    const literalCompactTokenId = compactHistoryEntryId(oversizedInheritedId);
+
+    const makeRunWorkRow = (
+      id: string,
+      runId: RunId,
+      position: number,
+      visibility: "inherited" | "local",
+      ordinal?: number,
+    ) => {
+      const base = makeRow(position);
+      const turnItemId = TurnItemId.make(id);
+      return {
+        ...base,
+        position,
+        visibility,
+        sourceItemId: turnItemId,
+        item: {
+          ...base.item,
+          id: turnItemId,
+          ...(ordinal === undefined ? {} : { ordinal }),
+          runId,
+          runStatus: "completed" as const,
+        },
+      };
+    };
+
+    const timeline = [
+      {
+        ...makeTurnStart(0, "user"),
+        visibility: "inherited" as const,
+        item: { ...makeTurnStart(0, "user").item, runId: run1, runStatus: "completed" as const },
+      },
+      makeRunWorkRow(oversizedInheritedId, run1, 1, "inherited"),
+      makeRunWorkRow("run1-work-2", run1, 2, "inherited"),
+      {
+        ...makeTurnStart(3, "user"),
+        item: {
+          ...makeTurnStart(3, "user").item,
+          ordinal: 1,
+          runId: run2,
+          runStatus: "completed" as const,
+        },
+      },
+      makeRunWorkRow(literalCompactTokenId, run2, 4, "local", 2),
+      makeRunWorkRow("run2-work-2", run2, 5, "local", 3),
+    ];
+
+    const folded = deferWorkHistoryRows(timeline, 1, undefined, "work");
+    const anchors = folded.filter((row) => row.item.deferredWork !== undefined);
+    expect(anchors).toHaveLength(2);
+
+    // Expand run2 via escaped wire query (`~thraw:...`).
+    const expandedEscaped = selectDeferredWorkPage({
+      items: timeline,
+      cursor: anchors[1]!.item.deferredWork!.cursor,
+      throughEntryId: compactHistoryEntryId(literalCompactTokenId),
+      snapshotSequence: 1,
+    });
+    expect(expandedEscaped.items.map((row) => String(row.sourceItemId))).toEqual([
+      literalCompactTokenId,
+      "run2-work-2",
+    ]);
+
+    // Expand run2 via direct unescaped literal ID (`~th1:...`) — still resolves to run2, never run1.
+    const expandedRawLiteral = selectDeferredWorkPage({
+      items: timeline,
+      cursor: anchors[1]!.item.deferredWork!.cursor,
+      throughEntryId: literalCompactTokenId,
+      snapshotSequence: 1,
+    });
+    expect(expandedRawLiteral.items.map((row) => String(row.sourceItemId))).toEqual([
+      literalCompactTokenId,
+      "run2-work-2",
+    ]);
+
+    // Expand run1 via compact token for the 3,000-char inherited ID.
+    const expandedRun1 = selectDeferredWorkPage({
+      items: timeline,
+      cursor: anchors[0]!.item.deferredWork!.cursor,
+      throughEntryId: literalCompactTokenId,
+      snapshotSequence: 1,
+    });
+    expect(expandedRun1.items.map((row) => String(row.sourceItemId))).toEqual([
+      oversizedInheritedId,
+      "run1-work-2",
+    ]);
+  });
+
+  it("preserves UTF-8 BOM boundaries in compact tokens and keeps legacy ~thraw: cursors literal", () => {
+    const bomOversizedId = `\uFEFFturn-item:provider:pi:${"b".repeat(1_200)}:\uFEFF${"z".repeat(31)}`;
+    const bomToken = compactHistoryEntryId(bomOversizedId);
+    expect(bomToken.startsWith("~th1:")).toBe(true);
+    expect(
+      decodeThreadHistoryCursor(
+        encodeThreadHistoryCursor({
+          snapshotSequence: 1,
+          sourceThreadId: THREAD,
+          sourceItemId: bomOversizedId,
+          position: 0,
+          ordinal: 1,
+        }),
+      ).ch,
+    ).toBe(1);
+
+    const legacyUnprefixedId = "legacy-id";
+    const legacyPrefixedId = "~thraw:legacy-id";
+    const legacyRows = [
+      { ...makeRow(0), sourceItemId: TurnItemId.make(legacyUnprefixedId) },
+      { ...makeRow(1), sourceItemId: TurnItemId.make(legacyPrefixedId) },
+      { ...makeRow(2), sourceItemId: TurnItemId.make(bomOversizedId) },
+    ];
+    const legacyRawCursor = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        seq: 1,
+        st: THREAD,
+        si: legacyPrefixedId,
+        p: 1,
+      }),
+      "utf8",
+    ).toString("base64url");
+    expect(findCursorEndIndex(legacyRows, decodeThreadHistoryCursor(legacyRawCursor))).toBe(1);
+
+    const bomCursor = encodeThreadHistoryCursor({
+      snapshotSequence: 1,
+      sourceThreadId: THREAD,
+      sourceItemId: bomOversizedId,
+      position: 2,
+      ordinal: 3,
+    });
+    expect(findCursorEndIndex(legacyRows, decodeThreadHistoryCursor(bomCursor))).toBe(2);
   });
 });

@@ -21,7 +21,11 @@ import {
   compactHistoryUrlEntryId,
   hashHistoryEntryId,
   isCompactHistoryEntryId,
+  LITERAL_HISTORY_ENTRY_ID_ESCAPE_PREFIX,
   matchesHistoryEntryId,
+  needsSpecialHistoryEntryEncoding,
+  parseCompactHistoryEntryId,
+  unwrapLiteralHistoryEntryId,
 } from "@t3tools/shared/compactHistoryEntryId";
 
 /**
@@ -102,7 +106,7 @@ const ThreadHistoryCursorPayloadSchema = Schema.Struct({
   si: Schema.NonEmptyString,
   p: NonNegativeInt,
   o: Schema.optionalKey(NonNegativeInt),
-  tp: Schema.optionalKey(Schema.String),
+  ch: Schema.optionalKey(Schema.Literal(1)),
   inclusive: Schema.optionalKey(Schema.Boolean),
   dt: Schema.optionalKey(Schema.Boolean),
   ds: Schema.optionalKey(Schema.Boolean),
@@ -217,8 +221,6 @@ function encodeCursorPayload(payload: ThreadHistoryCursorPayload): string {
   return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
 }
 
-const COMPACT_CURSOR_TIE_BREAK_PREFIX_CHARS = 128;
-
 export function encodeThreadHistoryCursor(input: {
   readonly snapshotSequence: number;
   readonly sourceThreadId: ThreadId | string;
@@ -234,17 +236,14 @@ export function encodeThreadHistoryCursor(input: {
   const rawItemId = String(input.sourceItemId);
   const st = compactHistoryEntryId(rawThreadId);
   const si = compactHistoryEntryId(rawItemId);
-  const tp = isCompactHistoryEntryId(si)
-    ? rawItemId.slice(0, COMPACT_CURSOR_TIE_BREAK_PREFIX_CHARS)
-    : undefined;
   const basePayload: ThreadHistoryCursorPayload = {
     v: 1,
+    ch: 1,
     seq: input.snapshotSequence,
     st,
     si,
     p: input.position,
     ...(input.ordinal === undefined ? {} : { o: input.ordinal }),
-    ...(tp === undefined ? {} : { tp }),
     ...(input.anchorOrdinal === undefined ? {} : { ao: input.anchorOrdinal }),
     ...(input.inclusive ? { inclusive: true } : {}),
     ...(input.deferredTurn ? { dt: true } : {}),
@@ -260,7 +259,6 @@ export function encodeThreadHistoryCursor(input: {
     ...basePayload,
     st: isCompactHistoryEntryId(st) ? st : hashHistoryEntryId(rawThreadId),
     si: isCompactHistoryEntryId(si) ? si : hashHistoryEntryId(rawItemId),
-    tp: Array.from(rawItemId).slice(0, 32).join(""),
   });
 }
 
@@ -780,9 +778,10 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
             ...(last.visibility === "local" && last.item.ordinal !== undefined
               ? { ordinal: last.item.ordinal }
               : {}),
-            ...(isCompactHistoryEntryId(compactHistoryUrlEntryId(String(first.sourceItemId))) &&
-            first.visibility === "local" &&
-            first.item.ordinal !== undefined
+            ...(first.visibility === "local" &&
+            first.item.ordinal !== undefined &&
+            (needsSpecialHistoryEntryEncoding(String(first.sourceItemId)) ||
+              isCompactHistoryEntryId(compactHistoryUrlEntryId(String(first.sourceItemId))))
               ? { anchorOrdinal: first.item.ordinal }
               : {}),
             inclusive: true,
@@ -812,9 +811,7 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
   const anchorIndex =
     input.throughEntryId === undefined
       ? -1
-      : input.items.findIndex((row) =>
-          matchesHistoryEntryId(String(row.sourceItemId), input.throughEntryId!),
-        );
+      : findDeferredWorkAnchorIndex(input.items, end, input.throughEntryId);
   const anchor = anchorIndex >= 0 ? input.items[anchorIndex]! : input.anchor;
   const start = anchorIndex >= 0 ? anchorIndex : 0;
   if (anchor === undefined || (anchorIndex >= 0 && anchorIndex >= end)) {
@@ -1019,6 +1016,49 @@ export function selectRecentTimelineWindow(input: {
   });
 }
 
+function findDeferredWorkAnchorIndex<Row extends HistoryRow>(
+  items: ReadonlyArray<Row>,
+  end: number,
+  throughEntryId: string,
+): number {
+  const upperBound = Math.min(end, items.length);
+  const cursorRow = upperBound > 0 ? items[upperBound - 1] : undefined;
+  const inCursorRun = (row: Row) =>
+    cursorRow !== undefined &&
+    row.sourceThreadId === cursorRow.sourceThreadId &&
+    row.item.runId === cursorRow.item.runId;
+  const allowRawCompactLiteral = !throughEntryId.startsWith(LITERAL_HISTORY_ENTRY_ID_ESCAPE_PREFIX);
+  if (cursorRow !== undefined) {
+    for (let index = 0; index < upperBound; index += 1) {
+      const row = items[index]!;
+      if (inCursorRun(row) && matchesHistoryEntryId(String(row.sourceItemId), throughEntryId)) {
+        return index;
+      }
+    }
+    if (allowRawCompactLiteral) {
+      for (let index = 0; index < upperBound; index += 1) {
+        const row = items[index]!;
+        if (inCursorRun(row) && String(row.sourceItemId) === throughEntryId) {
+          return index;
+        }
+      }
+    }
+  }
+  for (let index = 0; index < upperBound; index += 1) {
+    if (matchesHistoryEntryId(String(items[index]!.sourceItemId), throughEntryId)) {
+      return index;
+    }
+  }
+  if (allowRawCompactLiteral) {
+    for (let index = 0; index < upperBound; index += 1) {
+      if (String(items[index]!.sourceItemId) === throughEntryId) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
 function isAtOrAfterCursorTieBreak(
   candidateItemId: string,
   cursor: ThreadHistoryCursorPayload,
@@ -1027,17 +1067,18 @@ function isAtOrAfterCursorTieBreak(
   if (resolvedCursorItemId !== undefined) {
     return candidateItemId >= resolvedCursorItemId;
   }
-  if (!isCompactHistoryEntryId(cursor.si)) {
-    return candidateItemId >= cursor.si;
+  const literal = unwrapLiteralHistoryEntryId(cursor.si, { compact: cursor.ch === 1 });
+  if (literal !== null) {
+    return candidateItemId >= literal;
   }
-  if (cursor.tp === undefined) {
+  const parsed = parseCompactHistoryEntryId(cursor.si);
+  if (parsed === null) {
     return false;
   }
-  const prefix = candidateItemId.slice(0, cursor.tp.length);
-  if (prefix !== cursor.tp) {
-    return prefix > cursor.tp;
-  }
-  return false;
+  const candidatePrefix = Array.from(candidateItemId)
+    .slice(0, Array.from(parsed.prefix).length)
+    .join("");
+  return candidatePrefix > parsed.prefix;
 }
 
 export function findCursorEndIndex(
@@ -1045,10 +1086,11 @@ export function findCursorEndIndex(
   cursor: ThreadHistoryCursorPayload,
   resolvedCursorItemId?: string,
 ): number {
+  const compactCursor = { compact: cursor.ch === 1 } as const;
   const byIdentity = items.findIndex(
     (row) =>
-      matchesHistoryEntryId(String(row.sourceThreadId), cursor.st) &&
-      matchesHistoryEntryId(String(row.sourceItemId), cursor.si),
+      matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
+      matchesHistoryEntryId(String(row.sourceItemId), cursor.si, compactCursor),
   );
   if (byIdentity !== -1) {
     return byIdentity + (cursor.inclusive ? 1 : 0);
@@ -1059,7 +1101,7 @@ export function findCursorEndIndex(
     const boundary = items.findIndex(
       (row) =>
         row.visibility === "local" &&
-        matchesHistoryEntryId(String(row.sourceThreadId), cursor.st) &&
+        matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
         row.item.ordinal !== undefined &&
         (row.item.ordinal > ordinal ||
           (row.item.ordinal === ordinal &&
@@ -1070,7 +1112,7 @@ export function findCursorEndIndex(
   // Inclusive deferred cursors carry source ordinals. Older history cursors carry positions.
   const byPosition = items.findIndex((row) =>
     cursor.inclusive
-      ? matchesHistoryEntryId(String(row.sourceThreadId), cursor.st) &&
+      ? matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
         (row.item.ordinal ?? row.position) > cursor.p
       : row.position >= cursor.p,
   );

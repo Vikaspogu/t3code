@@ -1629,24 +1629,42 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
   );
 
   it.effect(
-    "matches compact sha256 throughEntryId targets against raw oversized item IDs without over-expanding",
+    "compacts oversized throughEntryId on HTTP requests while matching raw item IDs in client state",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
+          const encodeCursor = (si: string, p: number) =>
+            btoa(
+              JSON.stringify({
+                v: 1,
+                ch: 1,
+                seq: 10,
+                st: String(v2ThreadId),
+                si,
+                p,
+                inclusive: true,
+                dt: true,
+              }),
+            )
+              .replace(/\+/g, "-")
+              .replace(/\//g, "_")
+              .replace(/=+$/g, "");
+          const cursorR1 = encodeCursor("item-c1-end", 160);
+          const cursorR2 = encodeCursor("item-c2-end", 360);
           const run1 = RunId.make("run-compact-1");
           const run2 = RunId.make("run-compact-2");
           const oversizedAnchorId = `turn-item:provider:pi:native-item:call_1__thought__${"A".repeat(2_000)}`;
           const oversizedMidId = `turn-item:provider:pi:native-item:call_2__thought__${"M".repeat(2_000)}`;
           const oversizedFinalId = `turn-item:provider:pi:native-item:call_3__thought__${"F".repeat(2_000)}`;
           const anchor1 = makeCommandItem(oversizedAnchorId, run1, 1, {
-            cursor: "cursor-compact-r1",
+            cursor: cursorR1,
             itemCount: 160,
             lastOrdinal: 160,
             deferredTurn: true,
           });
           const final1 = makeAssistantItem(oversizedFinalId, "msg-c1-final", run1, 161, "Done 1.");
           const anchor2 = makeCommandItem("item-c2-anchor", run2, 200, {
-            cursor: "cursor-compact-r2",
+            cursor: cursorR2,
             itemCount: 160,
             lastOrdinal: 360,
             deferredTurn: true,
@@ -1668,7 +1686,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
           const fetchFn = ((input: RequestInfo | URL) => {
             const url = new URL(String(input));
             requestedUrls.push(url);
-            if (url.searchParams.get("cursor") === "cursor-compact-r1") {
+            if (url.searchParams.get("cursor") === cursorR1) {
               return Promise.resolve(
                 Response.json(
                   encodeHistoryPageJson({
@@ -1682,7 +1700,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
                 ),
               );
             }
-            if (url.searchParams.get("cursor") === "cursor-compact-r2") {
+            if (url.searchParams.get("cursor") === cursorR2) {
               return Promise.resolve(
                 Response.json(
                   encodeHistoryPageJson({
@@ -1756,22 +1774,22 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
               Stream.filter(SubscriptionRef.changes(stateRef), (next) => Option.isSome(next.data)),
             );
 
-            // Already-loaded oversized item matches its compact sha256 target with zero HTTP requests.
+            // Already-loaded oversized item matches its raw domain ID with zero HTTP requests.
             const already = yield* controller.loadEarlier(
               TARGET.environmentId,
               v2ThreadId,
-              compactHistoryEntryId(oversizedFinalId),
+              oversizedFinalId,
               undefined,
               { detach: true },
             );
             expect(already).toEqual({ _tag: "noop" });
             expect(requestedUrls).toHaveLength(0);
 
-            // Untargeted jump expands run2 then run1 and recognizes run1's oversized mid item via compact ID.
+            // Untargeted jump expands run2 then run1 while compacting run1's oversized anchor on the wire.
             const found = yield* controller.loadEarlier(
               TARGET.environmentId,
               v2ThreadId,
-              compactHistoryEntryId(oversizedMidId),
+              oversizedMidId,
               undefined,
               { detach: true },
             );
@@ -1780,6 +1798,7 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
             expect(requestedUrls[1]?.searchParams.get("throughEntryId")).toBe(
               compactHistoryEntryId(oversizedAnchorId),
             );
+            expect(requestedUrls[1]!.href.length).toBeLessThan(1_024);
           }).pipe(Effect.provide(layer));
         }),
       ),
