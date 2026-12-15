@@ -85,7 +85,7 @@ export const OpenItemExternalSource = Schema.Struct({
   scheduledTaskId: ScheduledTaskId,
   /** Jira issue key, Outlook conversation ID, or GitHub/GitLab <repo>#<number>. */
   conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),
-  /** Jira comment ID, Outlook immutable internet message ID, or "issue" for GitHub/GitLab. */
+  /** Jira comment ID (or "issue" when comment-less), Outlook immutable internet message ID, or "issue" for GitHub/GitLab. */
   messageId: sourceText(320),
   url: sourceText(2048),
   excerpt: sourceText(280),

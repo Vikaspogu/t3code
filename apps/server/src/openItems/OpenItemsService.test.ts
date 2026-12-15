@@ -41,6 +41,7 @@ import * as OpenItems from "./OpenItemsService.ts";
 const claimRun = (
   scheduledTaskId: ScheduledTaskId,
   sources: ReadonlyArray<OpenItemsSourceKind> = ["slack", "jira", "outlook"],
+  runId = `run:seed:${scheduledTaskId}`,
 ) =>
   Effect.gen(function* () {
     const service = yield* OpenItems.OpenItemsService;
@@ -61,7 +62,6 @@ const claimRun = (
     const [task] = yield* sql<{ readonly created_at: string }>`
       SELECT created_at FROM scheduled_tasks WHERE task_id = ${scheduledTaskId}
     `;
-    const runId = `run:seed:${scheduledTaskId}`;
     yield* service.prepareRun({
       taskId: scheduledTaskId,
       createdAt: task!.created_at,
@@ -630,7 +630,145 @@ it.layer(layer)("OpenItemsService", (it) => {
           .toSorted(),
         ["OPS-123", "OPS-123", "OPS-125"],
       );
-      for (const candidate of snapshot?.items ?? []) yield* service.delete({ id: candidate.id });
+
+      // Comment-less Jira issues use messageId "issue" and standard report dedupe + re-check closure.
+      const commentless = yield* service.report(
+        {
+          scheduledTaskId: jiraTask,
+          proposals: [
+            {
+              title: "OMPE-125765 boot failure",
+              direction: "waiting_on_other" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125765",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125765/",
+              excerpt: "Assigned with zero comments.",
+            },
+            {
+              title: "Duplicate bare issue in same batch",
+              direction: "waiting_on_other" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125765",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125765",
+              excerpt: "Should dedupe by (task, key, 'issue').",
+            },
+            {
+              title: "Comment link masquerading as issue",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125766",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125766?focusedCommentId=99",
+              excerpt: "Query params are rejected when messageId is issue.",
+            },
+            {
+              title: "Raw dot-segment path",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125767",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/evil/../browse/OMPE-125767",
+              excerpt: "Dot segments before browse are rejected.",
+            },
+            {
+              title: "Comment without focusedCommentId",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125768",
+              messageId: "27306714",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125768",
+              excerpt: "Comment IDs still require focusedCommentId.",
+            },
+            {
+              title: "Self-hosted Jira Server comment permalink with encoded query param",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OPS-126",
+              messageId: "27306715",
+              url: "https://jira/jira%2Eprod/browse/OPS-126?focusedCommentId=27306715&page=com.atlassian.jira.plugin.system.issuetabpanels:comment-tabpanel#comment-27306715",
+              excerpt:
+                "Self-hosted hosts, encoded install prefixes, and Jira Server page params stay supported.",
+            },
+            {
+              title: "Mismatched issue key casing",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "ompe-125771",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125771",
+              excerpt: "Case mismatch with URL path is rejected.",
+            },
+            {
+              title: "Self-hosted bare issue under encoded context path",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OPS-127",
+              messageId: "issue",
+              url: "https://jira/jira%2Eprod/browse/OPS-127",
+              excerpt: "Encoded non-dot context paths stay valid for bare issues.",
+            },
+            {
+              title: "Separate Jira install on same host does not collide",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OPS-127",
+              messageId: "issue",
+              url: "https://jira/jira-b/browse/OPS-127",
+              excerpt: "Distinct context path keeps its own bare-issue dedupe key.",
+            },
+            {
+              title: "Bare trailing query delimiter",
+              direction: "needs_me" as const,
+              source: "jira" as const,
+              conversationKey: "OMPE-125772",
+              messageId: "issue",
+              url: "https://nvidia.atlassian.net/browse/OMPE-125772?",
+              excerpt: "Bare trailing ? or # delimiters are rejected.",
+            },
+          ],
+          sources: [{ source: "jira", status: "ok" }],
+        },
+        jiraRun.authorize,
+      );
+      assert.strictEqual(commentless.accepted, 4);
+      assert.strictEqual(commentless.duplicates, 1);
+      assert.strictEqual(commentless.rejected.length, 5);
+
+      const [afterCommentless] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const ompeItem = afterCommentless?.items.find(
+        (candidate) => candidate.source?.conversationKey === "OMPE-125765",
+      );
+      assert.strictEqual(ompeItem?.source?.kind, "jira");
+      assert.strictEqual(ompeItem?.source?.messageId, "issue");
+      assert.strictEqual(ompeItem?.direction, "waiting_on_other");
+
+      // Subsequent run closes the bare-issue card via normal re-check when Jira shows it resolved.
+      yield* TestClock.adjust(Duration.minutes(20));
+      const jiraRun2 = yield* claimRun(jiraTask, ["jira"], "run:jira:2");
+      const afterResolved = yield* service.report(
+        {
+          scheduledTaskId: jiraTask,
+          proposals: [],
+          sources: [{ source: "jira", status: "ok" }],
+          checks: [
+            {
+              itemId: ompeItem!.id,
+              result: "resolved",
+              evidence: 'Jira status is "Done" (resolved by Vikas Pogu).',
+            },
+          ],
+        },
+        jiraRun2.authorize,
+      );
+      assert.strictEqual(afterResolved.closed, 1);
+      assert.strictEqual(afterResolved.accepted, 0);
+      assert.strictEqual(afterResolved.duplicates, 0);
+
+      const [finalSnapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      for (const candidate of finalSnapshot?.items ?? [])
+        yield* service.delete({ id: candidate.id });
     }),
   );
 

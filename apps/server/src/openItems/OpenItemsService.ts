@@ -273,17 +273,48 @@ const isSlackMessageUrl = (value: string, conversationKey: string, messageId: st
 };
 
 /** Dedupe pins a Jira issue to its origin, matching rows stored before per-proposal sources. */
-// ponytail: origin only, so two Jira installs under one origin share keys; they also need equal comment IDs to collide.
+// ponytail: comment rows keep origin-only dedupe for stored rows; bare "issue" rows include any context path.
 const jiraIssueOrigin = (proposal: OpenItemReportProposal) => {
   const url = new URL(proposal.url);
   const match = /^(?:\/[^/]+)*\/browse\/([^/]+)\/?$/.exec(url.pathname);
-  return url.protocol === "https:" &&
-    url.username === "" &&
-    url.password === "" &&
-    match?.[1] === encodeURIComponent(proposal.conversationKey) &&
-    url.searchParams.get("focusedCommentId") === proposal.messageId
-    ? url.origin
-    : null;
+  if (
+    url.protocol !== "https:" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    match?.[1] !== encodeURIComponent(proposal.conversationKey)
+  ) {
+    return null;
+  }
+  if (proposal.messageId !== "issue") {
+    return url.searchParams.get("focusedCommentId") === proposal.messageId ? url.origin : null;
+  }
+  if (proposal.url.includes("\\") || proposal.url.includes("?") || proposal.url.includes("#")) {
+    return null;
+  }
+  const rawPath = /^https:\/\/[^/?#]+(\/[^?#]*)/i.exec(proposal.url)?.[1];
+  if (rawPath === undefined || /\p{Cc}/u.test(rawPath)) return null;
+  const trimmedRawPath =
+    rawPath.length > 1 && rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+  const rawSegments = trimmedRawPath.slice(1).split("/");
+  if (
+    rawSegments.length < 2 ||
+    rawSegments.at(-2) !== "browse" ||
+    rawSegments.at(-1) !== encodeURIComponent(proposal.conversationKey)
+  ) {
+    return null;
+  }
+  const contextSegments: Array<string> = [];
+  for (const segment of rawSegments.slice(0, -2)) {
+    if (segment.length === 0 || /%(?:2f|5c)/iu.test(segment)) return null;
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (decoded === "." || decoded === "..") return null;
+      contextSegments.push(encodeURIComponent(decoded));
+    } catch {
+      return null;
+    }
+  }
+  return contextSegments.length === 0 ? url.origin : `${url.origin}/${contextSegments.join("/")}`;
 };
 
 const SAFE_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
@@ -1179,7 +1210,11 @@ const make = Effect.gen(function* () {
               continue;
             }
             const { source: kind, ...identity } = proposal;
-            const source = { kind, scheduledTaskId: input.scheduledTaskId, ...identity };
+            const source = {
+              kind,
+              scheduledTaskId: input.scheduledTaskId,
+              ...identity,
+            };
             yield* sql`
               INSERT INTO open_items (
                 id, title, direction, status, due_at, snoozed_until, thread_id, source_json,

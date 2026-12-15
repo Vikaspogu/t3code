@@ -66,12 +66,17 @@ describe("scheduledTaskPrompt", () => {
       "for jira",
       "for outlook",
       "focusedCommentId",
+      '"issue" as messageId with the issue URL (https://<host>/browse/<issue key>)',
+      "check Jira first and skip automated Jira notification emails from that checked Jira site only when Jira succeeded",
       "for github",
       "for gitlab",
       "/-/issues/",
     ]) {
       expect(prompt).toContain(id);
     }
+    expect(
+      scheduledTaskPrompt({ ...task, openItemsSources: ["outlook", "github", "gitlab"] }),
+    ).not.toContain("skip automated Jira notification emails");
     expect(scheduledTaskPrompt({ ...task, openItemsEnabled: false })).toBe(task.prompt);
     expect(scheduledTaskPrompt({ id: task.id, prompt: task.prompt })).toBe(task.prompt);
   });
