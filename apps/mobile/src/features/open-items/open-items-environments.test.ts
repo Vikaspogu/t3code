@@ -1,3 +1,4 @@
+import { openItemsEnvironmentIds } from "@t3tools/client-runtime/state/open-items";
 import {
   EnvironmentId,
   OpenItemId,
@@ -7,14 +8,14 @@ import {
   type ScheduledTask,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
-import { expect, it } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
 
 import {
   mergeOpenItemsResults,
   openItemSections,
   openItemSourceUrl,
-  openItemsEnvironmentIds,
   openItemsSourceTasks,
   openItemsThisWeek,
 } from "./open-items-environments";
@@ -33,7 +34,7 @@ const openItem = (id: string, patch: Partial<OpenItem> = {}): OpenItem => ({
   ...patch,
 });
 
-it("uses every connected environment that enables open items and has a config", () => {
+it("limits connected, enabled environments to the pin unless the device is unpinned", () => {
   const laptop = EnvironmentId.make("laptop");
   const server = EnvironmentId.make("server");
   const disabled = EnvironmentId.make("disabled");
@@ -47,10 +48,81 @@ it("uses every connected environment that enables open items and has a config", 
     [disconnected, enabledConfig],
   ]);
 
-  expect(openItemsEnvironmentIds([laptop, disabled, noConfig, server], configs)).toEqual([
-    laptop,
-    server,
-  ]);
+  const connected = [laptop, disabled, noConfig, server];
+  expect(openItemsEnvironmentIds(connected, configs, null)).toEqual([laptop, server]);
+  expect(openItemsEnvironmentIds(connected, configs, server)).toEqual([server]);
+  for (const pin of [disabled, disconnected, noConfig, undefined]) {
+    expect(openItemsEnvironmentIds(connected, configs, pin)).toEqual([]);
+  }
+});
+
+const personal = EnvironmentId.make("personal");
+const work = EnvironmentId.make("work");
+const preference = Atom.make<"loading" | "unavailable" | "setup" | { selection: EnvironmentId }>(
+  "loading",
+);
+const connected = Atom.make([personal]);
+const catalog = Atom.make({ isReady: true, entries: new Map([[personal, {}]]) });
+const opened = vi.fn(({ environmentId }: { environmentId: EnvironmentId }) =>
+  Atom.make(AsyncResult.success({ items: [openItem(environmentId)] })),
+);
+const pin = vi.fn(
+  (
+    _registry: unknown,
+    {
+      transform,
+    }: {
+      transform: (current: { openItemsEnvironmentId: null }) => {
+        openItemsEnvironmentId?: EnvironmentId;
+      };
+    },
+  ) => Effect.succeed(transform({ openItemsEnvironmentId: null })),
+);
+
+vi.mock("../../connection/catalog", () => ({ environmentCatalog: { catalogValueAtom: catalog } }));
+vi.mock("../../state/presentation", () => ({ connectedEnvironmentIdsAtom: connected }));
+vi.mock("../../state/preferences", () => ({
+  openItemsPreferenceAtom: preference,
+  saveMobilePreferences: { run: pin },
+  storedMobilePreferencesAtom: Atom.make({}),
+}));
+vi.mock("../../state/server", () => ({
+  environmentServerConfigsAtom: Atom.make(
+    new Map([personal, work].map((id) => [id, { settings: { openItemsEnabled: true } }] as const)),
+  ),
+  serverEnvironment: { openItemsLive: opened },
+}));
+
+it("waits for the initial pin and never opens a second server unless explicitly selected", async () => {
+  const { openItemsAtom, openItemsEnvironmentIdsAtom } = await import("./open-items-state");
+  const registry = AtomRegistry.make();
+  const unmount = registry.mount(openItemsAtom);
+  try {
+    for (const value of ["loading", "unavailable", "setup"] as const) {
+      registry.set(preference, value);
+      expect(registry.get(openItemsAtom).items).toEqual([]);
+    }
+    expect(pin).toHaveBeenCalledOnce();
+    expect(pin.mock.calls[0]?.[1].transform({ openItemsEnvironmentId: null })).toEqual({
+      openItemsEnvironmentId: personal,
+    });
+    expect(opened).not.toHaveBeenCalled();
+    registry.set(preference, { selection: personal });
+    const first = registry.get(openItemsEnvironmentIdsAtom);
+    registry.set(connected, [personal, work]);
+    expect(registry.get(openItemsEnvironmentIdsAtom)).toBe(first);
+    expect(registry.get(openItemsAtom).items.map((item) => item.title)).toEqual([personal]);
+    registry.set(connected, [work]);
+    expect(registry.get(openItemsAtom).items).toEqual([]);
+    expect(opened.mock.calls.map(([args]) => args.environmentId)).toEqual([personal]);
+    registry.set(connected, [personal, work]);
+    expect(registry.get(openItemsEnvironmentIdsAtom)).not.toBe(first);
+    registry.set(preference, { selection: work });
+    expect(registry.get(openItemsAtom).items.map((item) => item.title)).toEqual([work]);
+  } finally {
+    unmount();
+    registry.dispose();
+  }
 });
 
 it("merges every environment's items and transitions, and keeps pending and failure", () => {

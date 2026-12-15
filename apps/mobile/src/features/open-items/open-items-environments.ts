@@ -7,22 +7,10 @@ import type {
   EnvironmentId,
   OpenItem,
   OpenItemTransition,
-  OpenItemsSourceKind,
   ScheduledTask,
-  ServerSettings,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-
-export function openItemsEnvironmentIds(
-  connectedIds: ReadonlyArray<EnvironmentId>,
-  configs: ReadonlyMap<
-    EnvironmentId,
-    { readonly settings: Pick<ServerSettings, "openItemsEnabled"> }
-  >,
-) {
-  return connectedIds.filter((id) => configs.get(id)?.settings.openItemsEnabled === true);
-}
 
 /** Merges each environment's live snapshot into one list that remembers where each item lives. */
 export function mergeOpenItemsResults<E>(
@@ -80,13 +68,6 @@ export function openItemsSourceTasks(
   );
 }
 
-export type OpenItemSourceFilter = OpenItemsSourceKind | "t3";
-
-export function openItemSourceKind(item: OpenItem): OpenItemSourceFilter {
-  return item.source?.kind ?? "t3";
-}
-
-/** Only HTTPS links leave the app; the server validates each source's host. */
 export function openItemSourceUrl(item: OpenItem): string | null {
   const url = item.source?.url;
   if (url === undefined) return null;

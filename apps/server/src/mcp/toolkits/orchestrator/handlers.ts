@@ -118,6 +118,9 @@ const handlers = {
         freshSession,
         bindToCurrentThread,
         openItemsEnabled,
+        openItemsSources,
+        openItemsCustomSources,
+        openItemsCustomRevision,
       }) =>
         Effect.gen(function* () {
           if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
@@ -132,6 +135,9 @@ const handlers = {
             freshSession,
             bindToCurrentThread,
             openItemsEnabled,
+            openItemsSources,
+            openItemsCustomSources,
+            openItemsCustomRevision,
           });
         }),
     ),

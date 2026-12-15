@@ -56,6 +56,7 @@ export type OpenItemSnoozeMenuTarget =
 export function OpenItemsWorkbench({
   tab,
   sourceFilter,
+  sourceFilterLabel,
   needsYouByPriority,
   needsYouBandTotals,
   pagination,
@@ -96,6 +97,7 @@ export function OpenItemsWorkbench({
 }: {
   readonly tab: OpenItemsTab;
   readonly sourceFilter: OpenItemsSourceFilter;
+  readonly sourceFilterLabel: string;
   readonly needsYouByPriority: PriorityGroupedNeedsYou;
   readonly needsYouBandTotals: Readonly<Record<OpenItemPriority, number>>;
   readonly pagination: OpenItemsPageSlice<unknown>;
@@ -204,13 +206,6 @@ export function OpenItemsWorkbench({
             doneProjection.activity.length > 0 ||
             doneProjection.filteredOutUnattributedActivityCount > 0;
 
-  const sourceFilterLabel =
-    sourceFilter === "all"
-      ? ""
-      : sourceFilter === "t3"
-        ? gt`T3 agent`
-        : OPEN_ITEM_SOURCE_NAMES[sourceFilter];
-
   const emptyMessage =
     sourceFilter !== "all"
       ? gt`No items from ${{ source: sourceFilterLabel }} here.`
@@ -237,7 +232,11 @@ export function OpenItemsWorkbench({
     const rowWorkStatus = inProgress ? workStatusOf(item) : null;
     const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
     const sourceKind = item.source?.kind ?? null;
-    const sourceLabel = sourceKind === null ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[sourceKind];
+    const sourceLabel = !item.source
+      ? gt`T3 agent`
+      : item.source.kind === "custom"
+        ? item.source.label
+        : OPEN_ITEM_SOURCE_NAMES[item.source.kind];
 
     const runQuickRemoval = (mutation: () => Promise<boolean>) => {
       const token = isSelected ? onBeforeRemoveSelected(key) : null;

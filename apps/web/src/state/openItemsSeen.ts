@@ -38,12 +38,12 @@ function ensureStorageListener() {
   });
 }
 
-function parseWatermarkMap(raw: string | null): OpenItemsLastSeenMap {
+function parseWatermarkMap(raw: string | null): OpenItemsLastSeenMap | null {
   if (raw === null) return EMPTY_MAP;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return EMPTY_MAP;
+      return null;
     }
     const entries: Record<string, number> = {};
     let count = 0;
@@ -55,7 +55,20 @@ function parseWatermarkMap(raw: string | null): OpenItemsLastSeenMap {
     }
     return count > 0 ? Object.freeze(entries) : EMPTY_MAP;
   } catch {
-    return EMPTY_MAP;
+    return null;
+  }
+}
+
+// A cached or empty fallback is fine for a badge, but cannot identify a new device.
+export function readInitialOpenItemsSetup() {
+  if (typeof window === "undefined") return "pending";
+  try {
+    const raw = window.localStorage.getItem(OPEN_ITEMS_LAST_SEEN_STORAGE_KEY);
+    if (raw === null) return "pending";
+    const history = parseWatermarkMap(raw);
+    return history && Object.keys(history).length > 0 ? "ready" : "unavailable";
+  } catch {
+    return "unavailable";
   }
 }
 
@@ -70,7 +83,7 @@ export function readOpenItemsLastSeenMap(): OpenItemsLastSeenMap {
       return cachedSnapshot;
     }
     cachedRaw = raw;
-    cachedSnapshot = parseWatermarkMap(raw);
+    cachedSnapshot = parseWatermarkMap(raw) ?? EMPTY_MAP;
     memoryWatermarks = cachedSnapshot;
     return cachedSnapshot;
   } catch {

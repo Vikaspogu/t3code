@@ -42,6 +42,7 @@ const state = vi.hoisted(() => ({
   error: null as string | null,
   canRun: true,
   canRetry: true,
+  readOnlyEnvironmentId: null as EnvironmentId | null,
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   threads: [] as Array<Record<string, unknown>>,
@@ -79,6 +80,9 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      upsertScheduledTask: {
+        permissionAtom: (id: EnvironmentId) => Atom.make(() => id !== state.readOnlyEnvironmentId),
+      },
       runScheduledTaskNow: {
         __cmd: state.runCmd,
         permissionAtom: () => Atom.make(() => state.canRun),
@@ -102,11 +106,14 @@ vi.mock(import("../../state/use-atom-command"), () => ({
     command.__cmd === state.retryCmd ? state.retryCommand : state.runCommand) as never,
 }));
 
-vi.mock(import("../../state/openItems"), () => ({
+vi.mock(import("../../state/openItems"), async (original) => ({
+  ...(await original()),
   useOpenItems: () => ({
     environmentId: state.environmentId,
     environmentIds: state.environmentIds ?? (state.environmentId ? [state.environmentId] : []),
-    enabled: true,
+    enabled: state.environmentId !== null,
+    unavailable: state.environmentId === null,
+    canLinkPrimaryThread: state.environmentId === EnvironmentId.make("primary"),
     loadedEnvironmentIds: state.environmentId ? [state.environmentId] : [],
     items: state.items,
     itemEnvironmentById: new Map(
@@ -188,6 +195,7 @@ function setup() {
   state.error = null;
   state.canRun = true;
   state.canRetry = true;
+  state.readOnlyEnvironmentId = null;
   state.navigate.mockClear();
   state.runCommand.mockClear();
   state.retryCommand.mockClear();
@@ -298,6 +306,7 @@ describe("OpenItemsBoardButton", () => {
         updatedAt: stamp,
       },
     ];
+    state.threads.push({ ...state.threads[0], environmentId: EnvironmentId.make("other") });
     try {
       await using screen = await render(
         <RegistryProvider>
@@ -317,6 +326,50 @@ describe("OpenItemsBoardButton", () => {
 });
 
 describe("OpenItemsSourceHealth", () => {
+  it("requires an explicit named server for setup and excludes read-only targets", async () => {
+    setup();
+    const work = EnvironmentId.make("work");
+    const home = EnvironmentId.make("home");
+    const viewer = EnvironmentId.make("viewer");
+    const onNavigate = vi.fn();
+    state.environmentIdentities = [
+      { environmentId: work, label: "Office VM" },
+      { environmentId: home, label: "Home Mac" },
+      { environmentId: viewer, label: "Shared server" },
+    ];
+    state.readOnlyEnvironmentId = viewer;
+    state.tasksByEnv = [[makeTask({ openItemsEnabled: false })], [], []];
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <OpenItemsSourceHealth
+            environmentId={work}
+            environmentIds={[work, home, viewer]}
+            sourceHealth={[]}
+            layout="popover"
+            onNavigate={onNavigate}
+          />
+        </RegistryProvider>,
+      );
+
+      await userEvent.click(screen.getByRole("button", { name: "Set up sources" }));
+      expect(state.navigate).not.toHaveBeenCalled();
+      expect(onNavigate).not.toHaveBeenCalled();
+      await expect.element(screen.getByRole("menuitem", { name: "Office VM" })).toBeVisible();
+      expect(screen.getByRole("menuitem", { name: "Shared server" }).elements()).toHaveLength(0);
+      await userEvent.click(screen.getByRole("menuitem", { name: "Home Mac" }));
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/settings/scheduled-tasks",
+        search: { environmentId: home, setupOpenItems: true },
+      });
+    } finally {
+      state.environmentIdentities = [];
+      state.tasksByEnv = null;
+      state.readOnlyEnvironmentId = null;
+    }
+  });
+
   it("renders per-source health and retries a failing source", async () => {
     setup();
     await using screen = await render(
@@ -383,7 +436,9 @@ describe("OpenItemsSourceHealth", () => {
     await expect.element(sources.getByRole("button", { name: "Retry Outlook" })).toBeDisabled();
   });
 
-  it("shows remote environment sources and routes Refresh and Retry to the remote server", async () => {
+  it("routes Refresh, Retry and Manage sources to the remote server with edit access", async () => {
+    setup();
+    const onNavigate = vi.fn();
     const primaryEnv = EnvironmentId.make("primary-mac");
     const remoteEnv = EnvironmentId.make("remote-vm");
     const remoteTask = makeTask({
@@ -405,17 +460,13 @@ describe("OpenItemsSourceHealth", () => {
       { environmentId: primaryEnv, label: "This Mac" },
       { environmentId: remoteEnv, label: "omniblue-ubuntu24" },
     ];
-    state.tasksByEnv = [[], [remoteTask]];
+    state.readOnlyEnvironmentId = primaryEnv;
+    state.tasksByEnv = [[makeTask({ id: remoteTask.id, enabled: false })], [remoteTask]];
     state.sourceHealth = [remoteHealth];
     state.sourceHealthByEnvironment = new Map([
       [primaryEnv, []],
       [remoteEnv, [remoteHealth]],
     ]);
-    state.error = null;
-    state.canRun = true;
-    state.canRetry = true;
-    state.runCommand.mockClear();
-    state.retryCommand.mockClear();
 
     try {
       await using screen = await render(
@@ -426,6 +477,7 @@ describe("OpenItemsSourceHealth", () => {
             sourceHealth={state.sourceHealth}
             sourceHealthByEnvironment={state.sourceHealthByEnvironment}
             layout="popover"
+            onNavigate={onNavigate}
           />
         </RegistryProvider>,
       );
@@ -446,7 +498,15 @@ describe("OpenItemsSourceHealth", () => {
         environmentId: remoteEnv,
         input: { scheduledTaskId: remoteTask.id, source: "slack" },
       });
+
+      await userEvent.click(sources.getByRole("button", { name: "Manage sources" }));
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/settings/scheduled-tasks",
+        search: { environmentId: remoteEnv, taskId: remoteTask.id },
+      });
     } finally {
+      state.readOnlyEnvironmentId = null;
       state.environmentIds = null;
       state.environmentIdentities = [];
       state.tasksByEnv = null;
@@ -486,6 +546,8 @@ describe("OpenItemsSourceHealth", () => {
     const sources = screen.getByRole("region", { name: "Sources" });
     await expect.element(sources.getByText("Slack live events")).toBeVisible();
     await expect.element(sources.getByText(/1 queued/)).toBeVisible();
-    await expect.element(sources.getByRole("button", { name: "Manage" })).toBeVisible();
+    await expect
+      .element(sources.getByRole("button", { name: "Manage", exact: true }))
+      .toBeVisible();
   });
 });

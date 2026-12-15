@@ -327,6 +327,13 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     nextRunAt: task.nextRunAt,
     lastRunStatus: task.lastRunStatus,
     openItemsEnabled: task.openItemsEnabled === true,
+    ...(task.openItemsSources === undefined ? {} : { openItemsSources: task.openItemsSources }),
+    ...(task.openItemsCustomSources === undefined
+      ? {}
+      : { openItemsCustomSources: task.openItemsCustomSources }),
+    ...(task.openItemsCustomRevision === undefined
+      ? {}
+      : { openItemsCustomRevision: task.openItemsCustomRevision }),
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
@@ -2640,6 +2647,9 @@ const make = Effect.gen(function* () {
         enabled: input.enabled ?? true,
         schedule: input.schedule,
         openItemsEnabled: input.openItemsEnabled ?? false,
+        openItemsSources: input.openItemsSources,
+        openItemsCustomSources: input.openItemsCustomSources,
+        openItemsCustomRevision: input.openItemsCustomRevision,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode: input.freshSession
@@ -2761,6 +2771,9 @@ const make = Effect.gen(function* () {
           ...(input.openItemsEnabled === undefined
             ? {}
             : { openItemsEnabled: input.openItemsEnabled }),
+          openItemsSources: input.openItemsSources,
+          openItemsCustomSources: input.openItemsCustomSources,
+          openItemsCustomRevision: input.openItemsCustomRevision,
           projectId: existing.projectId,
           threadId,
           threadMode:

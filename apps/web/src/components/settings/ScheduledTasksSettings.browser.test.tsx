@@ -68,6 +68,7 @@ const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   settings: null as unknown as UnifiedSettings,
   upsert: vi.fn(),
+  preview: vi.fn(),
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -91,6 +92,17 @@ function setup() {
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+  state.preview.mockReset().mockReturnValue(
+    Effect.succeed({
+      status: "ok",
+      sample: {
+        title: "Renew library card",
+        recordId: "42",
+        excerpt: "Due today",
+        direction: "needs_me",
+      },
+    }),
+  );
   permissions.clear();
   taskLists.clear();
   permissions.set(environmentId, Atom.make(true));
@@ -114,7 +126,12 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.connected ? "connected" : "disconnected" },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? {
+          environment: {
+            platform: "linux",
+            capabilities: { oneTimeSchedules: true, customOpenItemsSources: true },
+          },
+        }
       : null,
   };
 }
@@ -140,6 +157,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
     useSettingsScope: scope as never,
   };
 });
+const slackRead = { slackSocket: { state: "auth_failed" } };
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
 
@@ -152,8 +170,20 @@ vi.mock(import("../../state/server"), async (original) => {
         run: state.remove,
       },
       providersValueAtom: (() => state.providers) as never,
+      openItemsLive: (({
+        environmentId: id,
+        input,
+      }: {
+        environmentId: string;
+        input: { slackStatusOnly?: boolean };
+      }) => (id === environmentId && input.slackStatusOnly ? slackRead : null)) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
         taskList(environmentId)) as never,
+      previewOpenItems: {
+        ...actual.serverEnvironment.previewOpenItems,
+        run: state.preview,
+        permissionAtom: (id: string | null) => permissions.get(id ?? "")!,
+      },
       upsertScheduledTask: {
         ...actual.serverEnvironment.upsertScheduledTask,
         run: state.upsert,
@@ -174,7 +204,7 @@ vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((request: unknown) => ({
     data:
-      request === null || request === threadFamilyRead
+      request === null || request === threadFamilyRead || request === slackRead
         ? request
         : { tasks: state.tasksLoaded ? state.tasks : [] },
     error: null,
@@ -196,7 +226,7 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   useEnvironmentSettings: (() => state.settings) as never,
 }));
 
-function setupEffortTask() {
+function setupEffortTask(supportedRuntimeModes?: ServerProvider["supportedRuntimeModes"]) {
   setup();
   const selection = {
     ...task.modelSelection,
@@ -208,6 +238,7 @@ function setupEffortTask() {
     {
       instanceId: selection.instanceId,
       driver: ProviderDriverKind.make("codex"),
+      ...(supportedRuntimeModes ? { supportedRuntimeModes } : {}),
       enabled: true,
       installed: true,
       version: null,
@@ -386,56 +417,154 @@ describe("ScheduledTasksSettings", () => {
     );
   });
 
-  it("shows the Slack live events toggle for Open items tasks and saves opt-out", async () => {
+  it("opens an empty setup directly on the linked machine and only offers recurring triggers", async () => {
     setupEffortTask();
-    await using screen = await render(<ScheduledTasksSettings />);
-    await screen.getByRole("button", { name: "New task" }).click();
-    expect(page.getByRole("switch", { name: "Use Slack live events" }).query()).toBeNull();
+    await using _screen = await render(
+      <ScheduledTasksSettings environmentId={environmentId} setupOpenItems />,
+    );
+    await expect.element(page.getByRole("button", { name: "Add source" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Save schedule" })).toBeDisabled();
+    expect(page.getByRole("button", { name: "Once" }).query()).toBeNull();
+    expect(page.getByRole("button", { name: "Webhook" }).query()).toBeNull();
+    expect(state.upsert).not.toHaveBeenCalled();
+  });
 
-    await page.getByRole("switch", { name: "Send to Open items" }).click();
+  it("checks a custom draft only with consent and saves without any built-in sources", async () => {
+    setupEffortTask();
+    await using _screen = await render(
+      <ScheduledTasksSettings environmentId={environmentId} setupOpenItems />,
+    );
+    const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const fill = (name: string, value: string) =>
+      userEvent.fill(page.getByRole("textbox", { name, exact: true }), value);
+    await click("Add source");
+    await click("Custom tool");
+    await fill("Source name", "Library");
+    await fill("CLI or MCP tool", "my-tasks");
+    await fill("What to look for", "Tasks due today");
+    expect(page.getByRole("button", { name: "Check source" }).query()).toBeNull();
+    await expect.element(page.getByText(/CLI tools run on schedule/)).toBeVisible();
+    await fill("CLI or MCP tool", "mcp__tasks__list");
+    await click("Check source");
+    expect(state.preview).not.toHaveBeenCalled();
+    await click("Run check");
+    await expect.element(page.getByText("Renew library card")).toBeVisible();
+    expect(state.preview.mock.calls[0]![1].input).not.toHaveProperty("projectId");
+    expect(state.upsert).not.toHaveBeenCalled();
+    await fill("CLI or MCP tool", "my-tasks");
+    await fill("Source name", "To-dos");
+    expect(page.getByText("Renew library card").query()).toBeNull();
+    await click("Add source");
+    await click("Save schedule");
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          openItemsSources: [],
+          openItemsCustomRevision: 0,
+          openItemsCustomSources: [
+            { label: "To-dos", tool: "my-tasks", instructions: "Tasks due today" },
+          ],
+        }),
+      }),
+    );
+  });
+  it("preserves a legacy schedule and its prompt while opting out of Slack live events", async () => {
+    const selection = setupEffortTask();
+    const prompt = "  Keep these custom instructions.\n";
+    state.tasks = [{ ...task, prompt, openItemsEnabled: true, modelSelection: selection }];
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await page.getByRole("button", { name: "Edit Slack" }).click();
+    await expect.element(page.getByText("Auth failed")).toBeVisible();
     const slackToggle = page.getByRole("switch", { name: "Use Slack live events" });
-    await expect.element(slackToggle).toBeVisible();
     await expect.element(slackToggle).toHaveAttribute("aria-checked", "true");
-
     await slackToggle.click();
-    await expect.element(slackToggle).toHaveAttribute("aria-checked", "false");
-
-    await page.getByRole("button", { name: "Create task" }).click();
+    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page.getByRole("button", { name: "Save schedule" }).click();
     await vi.waitFor(() =>
       expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
         environmentId,
         input: expect.objectContaining({
+          id: task.id,
+          requireExisting: true,
           openItemsEnabled: true,
+          openItemsSources: ["slack", "jira", "outlook"],
           openItemsSlackSocketEnabled: false,
+          threadId: task.threadId,
+          modelSelection: selection,
+          runtimeMode: task.runtimeMode,
+          prompt,
         }),
       }),
     );
   });
 
-  it("lets Open items tasks opt into GitHub and GitLab sources", async () => {
+  it("opts into just GitHub and GitLab with supervised access and submits by keyboard", async () => {
     setupEffortTask();
     await using screen = await render(<ScheduledTasksSettings />);
     await screen.getByRole("button", { name: "New task" }).click();
-    await page.getByRole("switch", { name: "Send to Open items" }).click();
-
-    const sourcesGroup = page.getByRole("group", { name: "Sources" });
-    const githubButton = sourcesGroup.getByRole("button", { name: "GitHub" });
-    const gitlabButton = sourcesGroup.getByRole("button", { name: "GitLab" });
-    await expect.element(githubButton).toHaveAttribute("aria-pressed", "false");
-    await expect.element(gitlabButton).toHaveAttribute("aria-pressed", "false");
-
-    await githubButton.click();
-    await gitlabButton.click();
-    await expect.element(githubButton).toHaveAttribute("aria-pressed", "true");
-    await expect.element(gitlabButton).toHaveAttribute("aria-pressed", "true");
-
-    await page.getByRole("button", { name: "Create task" }).click();
+    await page.getByRole("button", { name: "Send to Open items" }).click();
+    for (const name of ["GitHub", "GitLab"]) {
+      await page.getByRole("button", { name: "Add source" }).click();
+      await page.getByRole("button", { name: `Add ${name}` }).click();
+    }
+    await userEvent.fill(page.getByRole("spinbutton", { name: "Run every" }), "45");
+    await userEvent.keyboard("{Enter}");
     await vi.waitFor(() =>
       expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
         environmentId,
         input: expect.objectContaining({
           openItemsEnabled: true,
-          openItemsSources: ["slack", "jira", "outlook", "github", "gitlab"],
+          runtimeMode: "approval-required",
+          openItemsSources: ["github", "gitlab"],
+          schedule: { type: "interval", everyMs: 2700000 },
+        }),
+      }),
+    );
+  });
+
+  it("requires an explicit choice when the provider only supports full access", async () => {
+    setupEffortTask(["full-access"]);
+    await using _screen = await render(
+      <ScheduledTasksSettings environmentId={environmentId} setupOpenItems />,
+    );
+    await page.getByRole("button", { name: "Add source" }).click();
+    await page.getByRole("button", { name: "Add GitHub" }).click();
+    const save = page.getByRole("button", { name: "Save schedule" });
+    await expect.element(save).toBeDisabled();
+    await page.getByRole("combobox", { name: "Agent access" }).click();
+    await page.getByRole("option", { name: "Full access" }).click();
+    await save.click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({ runtimeMode: "full-access" }),
+      }),
+    );
+  });
+
+  it("restores the original task after backing out of a conversion", async () => {
+    const selection = setupEffortTask();
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await fillTitleAndPrompt();
+    await page.getByRole("button", { name: "Send to Open items" }).click();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "What needs your attention?" }),
+      "New rules",
+    );
+    await page.getByRole("button", { name: "Back to task" }).click();
+    await page.getByRole("button", { name: "Save task" }).click();
+    await vi.waitFor(() =>
+      expect(state.upsert).toHaveBeenLastCalledWith(expect.anything(), {
+        environmentId,
+        input: expect.objectContaining({
+          id: task.id,
+          openItemsEnabled: false,
+          title: "Effort task",
+          prompt: "Review issues",
+          runtimeMode: task.runtimeMode,
+          schedule: task.schedule,
+          modelSelection: selection,
         }),
       }),
     );

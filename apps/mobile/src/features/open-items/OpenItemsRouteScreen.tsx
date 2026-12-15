@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   agentsWaiting,
@@ -7,6 +7,7 @@ import {
   openItemLinkHost,
   openItemWorkStatus,
   type OpenItemWorkStatus,
+  openItemSourceKey,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   isAtomCommandInterrupted,
@@ -15,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  customOpenItemKey,
   OPEN_ITEM_SOURCE_LABELS,
   OpenItemsSourceKind,
   ThreadId,
@@ -24,7 +26,7 @@ import {
   type OpenItemTransition,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -52,29 +54,38 @@ import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
 import {
   openItemSections,
-  openItemSourceKind,
   openItemSourceUrl,
   openItemsThisWeek,
-  type OpenItemSourceFilter,
   type OpenItemsSourceTask,
 } from "./open-items-environments";
 import {
   openItemsAtom,
-  openItemsEnabledAtom,
+  openItemsScopeAtom,
   openItemsEnvironmentIdsAtom,
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { useOpenItemsClock } from "./useOpenItemsClock";
 
 // Product names stay untranslated.
-const SOURCE_LABEL: Record<OpenItemSourceFilter, string> = {
+const SOURCE_LABEL = {
   ...OPEN_ITEM_SOURCE_LABELS,
   t3: "T3",
 };
 const SOURCE_FILTERS = ["all", ...OpenItemsSourceKind.literals, "t3"] as const;
-type SourceFilter = (typeof SOURCE_FILTERS)[number];
+type SourceFilter = ReturnType<typeof openItemSourceKey> | "all";
 
 type Variant = "page" | "sheet";
+
+function useOpenItemsActions() {
+  const registry = use(RegistryContext);
+  const ids = useAtomValue(openItemsEnvironmentIdsAtom);
+  const isCurrent = () => registry.get(openItemsEnvironmentIdsAtom) === ids;
+  const open = useOpenLinkedThread();
+  const openThread: typeof open = (target) => {
+    if (isCurrent()) open(target);
+  };
+  return { isCurrent, openThread };
+}
 
 function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
   if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -82,13 +93,13 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
   }
 }
 
-function SourceBadge({ source }: { readonly source: OpenItemSourceFilter }) {
+function SourceBadge({ source }: { readonly source: string }) {
   return (
     <Text
       textRole="caption"
       className="rounded-full bg-subtle px-2 py-0.5 font-t3-medium text-foreground-secondary"
     >
-      {SOURCE_LABEL[source]}
+      {source}
     </Text>
   );
 }
@@ -130,6 +141,7 @@ function OpenItemRow({
   busy,
   onUpdate,
   onDismiss,
+  isCurrent,
   onOpenThread,
   onOpenWorkThread,
 }: {
@@ -149,6 +161,7 @@ function OpenItemRow({
     inProgress?: boolean;
   }) => void;
   readonly onDismiss: () => void;
+  readonly isCurrent: () => boolean;
   readonly onOpenThread: (() => void) | null;
   readonly onOpenWorkThread: (() => void) | null;
 }) {
@@ -156,7 +169,8 @@ function OpenItemRow({
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
   const canDismiss = useAtomValue(serverEnvironment.deleteOpenItem.permissionAtom(environmentId));
   const done = item.status === "done";
-  const source = openItemSourceKind(item);
+  const source =
+    item.source?.kind === "custom" ? item.source.label : SOURCE_LABEL[item.source?.kind ?? "t3"];
   const sourceUrl = openItemSourceUrl(item);
   const linkHost = openItemLinkHost(item);
   const snooze = () => {
@@ -293,12 +307,13 @@ function OpenItemRow({
           <Button
             size="compact"
             tone="text"
-            label={gt`Open in ${{ source: SOURCE_LABEL[source] }}`}
-            onPress={() =>
-              void Linking.openURL(sourceUrl).catch(() =>
-                Dialog.alert(gt`Could not open link`, sourceUrl),
-              )
-            }
+            label={gt`Open in ${{ source }}`}
+            onPress={() => {
+              if (!isCurrent()) return;
+              void Linking.openURL(sourceUrl).catch(() => {
+                if (isCurrent()) Dialog.alert(gt`Could not open link`, sourceUrl);
+              });
+            }}
           />
         ) : null}
       </View>
@@ -379,7 +394,7 @@ function SourcesSection() {
   const gt = useGT();
   const navigation = useNavigation();
   const sources = useAtomValue(openItemsSourceTasksAtom);
-  const openThread = useOpenLinkedThread();
+  const { isCurrent, openThread } = useOpenItemsActions();
   const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
     label: "scheduled task run",
     reportFailure: false,
@@ -387,6 +402,7 @@ function SourcesSection() {
   const [refreshing, setRefreshing] = useState(false);
   const enabledSources = sources.filter((source) => source.task.enabled);
   const refresh = async () => {
+    if (!isCurrent()) return;
     setRefreshing(true);
     const results = await Promise.all(
       enabledSources.map((source) =>
@@ -394,6 +410,7 @@ function SourcesSection() {
       ),
     );
     setRefreshing(false);
+    if (!isCurrent()) return;
     for (const result of results) reportFailure(gt`Could not refresh open items`, result);
   };
 
@@ -507,12 +524,42 @@ function HistoryReopenButton({
 
 function OpenItemsBody({ variant }: { readonly variant: Variant }) {
   const gt = useGT();
+  const navigation = useNavigation();
+  const registry = use(RegistryContext);
+  const scope = useAtomValue(openItemsScopeAtom);
+  const ids = useAtomValue(openItemsEnvironmentIdsAtom);
+  if (scope.status === "loading") {
+    return <Text className="px-4 text-foreground-muted">{gt`Loading open items…`}</Text>;
+  }
+  if (ids.length === 0) {
+    return (
+      <EmptyState
+        variant="plain"
+        title={gt`Open items unavailable`}
+        detail={
+          scope.status === "unavailable"
+            ? gt`Could not load the Open items preference.`
+            : gt`Reconnect or choose an environment with Open items enabled.`
+        }
+        actionLabel={scope.status === "unavailable" ? gt`Retry` : gt`Environments`}
+        onAction={() =>
+          scope.status === "unavailable"
+            ? registry.refresh(scope.retry)
+            : openSettings(navigation, "SettingsEnvironments")
+        }
+      />
+    );
+  }
+  return <OpenItemsList key={JSON.stringify(ids)} variant={variant} />;
+}
+
+function OpenItemsList({ variant }: { readonly variant: Variant }) {
+  const gt = useGT();
   const resolve = useMessages();
   const navigation = useNavigation();
-  const openThread = useOpenLinkedThread();
+  const { isCurrent, openThread } = useOpenItemsActions();
   const locale = useFormattingLocale();
   const formatTime = useMessageTimeFormatter();
-  const enabled = useAtomValue(openItemsEnabledAtom);
   const { items, transitions, environmentIdByItem, isPending, failure } =
     useAtomValue(openItemsAtom);
   const environmentIds = useAtomValue(openItemsEnvironmentIdsAtom);
@@ -524,10 +571,20 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
     environmentIds.includes(thread.environmentId),
   );
   const now = useOpenItemsClock(items, (clock) => nextThreadWake(threads, clock));
-  const [filter, setFilter] = useState<SourceFilter>("all");
+  const [selected, setFilter] = useState<SourceFilter>("all");
+  const customLabels = new Map<SourceFilter, string>();
+  for (const item of items) {
+    if (item.source?.kind === "custom")
+      customLabels.set(openItemSourceKey(item), item.source.label);
+  }
+  for (const entry of sourceTasks) {
+    for (const source of entry.task.openItemsCustomSources ?? [])
+      customLabels.set(customOpenItemKey(source.id), source.label);
+  }
+  const filter = selected.startsWith("custom:") && !customLabels.has(selected) ? "all" : selected;
   const visibleItems =
     variant === "page" && filter !== "all"
-      ? items.filter((item) => openItemSourceKind(item) === filter)
+      ? items.filter((item) => openItemSourceKey(item) === filter)
       : items;
   const threadsByKey = new Map(
     allThreads.map((thread) => [scopedThreadKey(thread.environmentId, thread.id), thread] as const),
@@ -576,28 +633,19 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
     action: () => Promise<AtomCommandResult<unknown, unknown>>,
     onSuccess?: (value: unknown) => void,
   ) => {
-    if (pendingKeys.current.has(key)) return;
+    if (!isCurrent() || pendingKeys.current.has(key)) return;
     pendingKeys.current.add(key);
     setBusyKeys(new Set(pendingKeys.current));
     const result = await action();
     pendingKeys.current.delete(key);
     setBusyKeys(new Set(pendingKeys.current));
+    if (!isCurrent()) return;
     if (result._tag === "Success") {
       onSuccess?.(result.value);
     } else {
       reportFailure(gt`Could not update open item`, result);
     }
   };
-
-  if (!enabled) {
-    return (
-      <EmptyState
-        variant="plain"
-        title={gt`Open items unavailable`}
-        detail={gt`Connect to an environment with Open items enabled.`}
-      />
-    );
-  }
 
   return (
     <>
@@ -608,11 +656,11 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
               if (value === "all" || value === filter) return true;
               if (value === "t3") {
                 return (
-                  allWaiting.length > 0 || items.some((item) => openItemSourceKind(item) === "t3")
+                  allWaiting.length > 0 || items.some((item) => openItemSourceKey(item) === "t3")
                 );
               }
               return (
-                items.some((item) => openItemSourceKind(item) === value) ||
+                items.some((item) => openItemSourceKey(item) === value) ||
                 sourceTasks.some((entry) =>
                   scheduledTaskOpenItemsSources(entry.task).includes(value),
                 )
@@ -627,6 +675,15 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
               />
             ))}
           </View>
+          {Array.from(customLabels, ([key, label]) => (
+            <Chip
+              key={key}
+              size="small"
+              label={label}
+              selected={filter === key}
+              onPress={() => setFilter(key)}
+            />
+          ))}
         </ScrollView>
       ) : null}
       {waiting.length > 0 ? (
@@ -675,6 +732,7 @@ function OpenItemsBody({ variant }: { readonly variant: Variant }) {
                   <OpenItemRow
                     item={item}
                     environmentId={environmentId}
+                    isCurrent={isCurrent}
                     inProgress={section.key === "in-progress"}
                     workStatus={openItemWorkStatus(workThread)}
                     needsReview={groups.needsReview.has(item)}

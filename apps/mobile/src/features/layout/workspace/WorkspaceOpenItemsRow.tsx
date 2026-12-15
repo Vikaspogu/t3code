@@ -30,7 +30,7 @@ export function WorkspaceOpenItemsRow() {
     <View className="overflow-hidden rounded-xl">
       <ListRow
         label={gt`Open items`}
-        detail={count.toLocaleString(locale)}
+        detail={environmentIds.length > 0 ? count.toLocaleString(locale) : gt`Unavailable`}
         onPress={() => navigation.dispatch(StackActions.push("OpenItemsSheet"))}
       />
     </View>

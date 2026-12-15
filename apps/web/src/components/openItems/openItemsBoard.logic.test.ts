@@ -155,6 +155,23 @@ describe("source filters", () => {
     expect(filterOpenItemsBySource(items, "all")).toHaveLength(3);
   });
 
+  it("keeps custom sources separate even when they return the same local record ID", () => {
+    const custom = (id: string) =>
+      item(id, {
+        source: {
+          kind: "custom",
+          scheduledTaskId: ScheduledTaskId.make("task"),
+          sourceId: id,
+          label: "Inbox",
+          recordId: "42",
+          excerpt: "Review",
+        },
+      });
+    const first = custom("one");
+    const second = custom("two");
+    expect(openItemOrigins([first, second])).toEqual(["custom:one", "custom:two"]);
+    expect(filterOpenItemsBySource([first, second], "custom:two")).toEqual([second]);
+  });
   it("offers only the sources that have items", () => {
     expect(openItemOrigins(items)).toEqual(["t3", "slack"]);
   });
@@ -185,7 +202,9 @@ describe("openItemsWeekHistory", () => {
 });
 
 describe("describeOpenItemSourceHealth", () => {
-  const health = (patch: Partial<OpenItemSourceHealth> = {}): OpenItemSourceHealth => ({
+  const health = (
+    patch: Partial<Exclude<OpenItemSourceHealth, { source: "custom" }>> = {},
+  ): OpenItemSourceHealth => ({
     scheduledTaskId: ScheduledTaskId.make("task-1"),
     source: "outlook",
     lastSuccessAt: null,

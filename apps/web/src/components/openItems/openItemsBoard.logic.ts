@@ -1,10 +1,13 @@
 import {
+  openItemSourceKey as openItemOrigin,
   compareInProgress,
   compareOpen,
   openItemDueState,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
+  openItemSourceRefKey,
+  type OpenItemSourceRef,
   OPEN_ITEM_SOURCE_LABELS,
   OpenItemsSourceKind,
   type OpenItem,
@@ -14,7 +17,7 @@ import {
   type RepositoryIdentity,
 } from "@t3tools/contracts";
 
-export type OpenItemOrigin = OpenItemsSourceKind | "t3";
+export type OpenItemOrigin = ReturnType<typeof openItemOrigin>;
 export type OpenItemsSourceFilter = OpenItemOrigin | "all";
 
 export const OPEN_ITEM_SOURCE_NAMES = OPEN_ITEM_SOURCE_LABELS;
@@ -23,6 +26,27 @@ const OPEN_ITEM_ORIGIN_ORDER: ReadonlyArray<OpenItemOrigin> = [
   "t3",
   ...OpenItemsSourceKind.literals,
 ];
+
+function orderedOrigins(present: Set<OpenItemOrigin>) {
+  return [
+    ...OPEN_ITEM_ORIGIN_ORDER.filter((origin) => present.has(origin)),
+    ...[...present].filter((origin) => origin.startsWith("custom:")),
+  ];
+}
+
+export function sourceLabels(
+  items: ReadonlyArray<OpenItem>,
+  health: ReadonlyArray<OpenItemSourceHealth>,
+) {
+  const labels: Record<string, string> = { ...OPEN_ITEM_SOURCE_LABELS };
+  for (const item of items) {
+    if (item.source?.kind === "custom") labels[openItemOrigin(item)] = item.source.label;
+  }
+  for (const entry of health) {
+    if (entry.source === "custom") labels[openItemSourceRefKey(entry)] = entry.label;
+  }
+  return labels;
+}
 
 const normalizeRepoKey = (value: string) =>
   value
@@ -154,8 +178,6 @@ const at = (iso: string) => Date.parse(iso);
 const isSnoozed = (item: OpenItem, now: Date) =>
   item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 
-const openItemOrigin = (item: OpenItem): OpenItemOrigin => item.source?.kind ?? "t3";
-
 export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
   if (lastSeenAtMs === null) return false;
   if (item.status !== "open" || item.direction !== "needs_me" || item.inProgressAt != null) {
@@ -235,19 +257,19 @@ export function filterOpenItemsBySource(
 /** Origins present in the list, in a stable order, so filters never show empty choices. */
 export function openItemOrigins(items: ReadonlyArray<OpenItem>): ReadonlyArray<OpenItemOrigin> {
   const present = new Set(items.map(openItemOrigin));
-  return OPEN_ITEM_ORIGIN_ORDER.filter((origin) => present.has(origin));
+  return orderedOrigins(present);
 }
 
 /** Origins present in items or configured in source health, in a stable order. */
 export function openItemsFilterOrigins(
   items: ReadonlyArray<OpenItem>,
-  sourceHealth: ReadonlyArray<Pick<OpenItemSourceHealth, "source">>,
+  sourceHealth: ReadonlyArray<OpenItemSourceRef>,
 ): ReadonlyArray<OpenItemOrigin> {
   const present = new Set<OpenItemOrigin>(items.map(openItemOrigin));
   for (const entry of sourceHealth) {
-    present.add(entry.source);
+    present.add(openItemSourceRefKey(entry));
   }
-  return OPEN_ITEM_ORIGIN_ORDER.filter((origin) => present.has(origin));
+  return orderedOrigins(present);
 }
 
 /** Transitions from the last 7 local days, today included, newest first. */
@@ -611,7 +633,7 @@ export function pickNextSelectionKey(
 }
 
 export interface FailingSourceSummary {
-  readonly source: OpenItemsSourceKind;
+  readonly source: ReturnType<typeof openItemSourceRefKey>;
   readonly failureKind: OpenItemSourceFailureKind;
   readonly consecutiveFailures: number;
   readonly lastSuccessAt: string | null;
@@ -623,14 +645,15 @@ export function summarizeFailingSources(
   sourceHealth: ReadonlyArray<OpenItemSourceHealth>,
   now: Date,
 ): ReadonlyArray<FailingSourceSummary> {
-  const bySource = new Map<OpenItemsSourceKind, FailingSourceSummary>();
+  const bySource = new Map<ReturnType<typeof openItemSourceRefKey>, FailingSourceSummary>();
   for (const entry of sourceHealth) {
     const summary = describeOpenItemSourceHealth(entry, now);
     if (summary.state !== "error") continue;
-    const existing = bySource.get(entry.source);
+    const source = openItemSourceRefKey(entry);
+    const existing = bySource.get(source);
     if (existing === undefined || summary.consecutiveFailures > existing.consecutiveFailures) {
-      bySource.set(entry.source, {
-        source: entry.source,
+      bySource.set(source, {
+        source,
         failureKind: summary.failureKind,
         consecutiveFailures: summary.consecutiveFailures,
         lastSuccessAt: summary.lastSuccessAt,
@@ -638,7 +661,10 @@ export function summarizeFailingSources(
       });
     }
   }
-  return OpenItemsSourceKind.literals
+  return [
+    ...OpenItemsSourceKind.literals,
+    ...[...bySource.keys()].filter((key) => key.startsWith("custom:")),
+  ]
     .map((source) => bySource.get(source))
     .filter((entry): entry is FailingSourceSummary => entry !== undefined);
 }

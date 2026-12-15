@@ -19,6 +19,7 @@ import { type FormEvent, useState } from "react";
 import { cn } from "~/lib/utils";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironmentIdentities } from "../../state/environments";
+import { useOpenItemsTargetGuard } from "../../state/openItems";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
@@ -66,6 +67,7 @@ export function OpenItemsSlackSocketSection({
   const navigate = useNavigate();
   const environments = useEnvironmentIdentities();
   const targetKey = environmentIdsKey(targetEnvironmentIds);
+  const isCurrent = useOpenItemsTargetGuard(targetKey);
   const configurePermissions = useAtomValue(configureSlackPermissionsAtom(targetKey));
   const disconnectPermissions = useAtomValue(disconnectSlackPermissionsAtom(targetKey));
   const configureCommand = useAtomCommand(serverEnvironment.configureOpenItemsSlack, {
@@ -124,7 +126,7 @@ export function OpenItemsSlackSocketSection({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (dialogEnvId === null || submitting) return;
+    if (dialogEnvId === null || submitting || !isCurrent()) return;
     const trimmedAppToken = appToken.trim();
     const trimmedUserToken = userToken.trim();
     if (!trimmedAppToken.startsWith("xapp-")) {
@@ -141,6 +143,7 @@ export function OpenItemsSlackSocketSection({
       environmentId: dialogEnvId,
       input: { appToken: trimmedAppToken, userToken: trimmedUserToken },
     });
+    if (!isCurrent()) return;
     setSubmitting(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
@@ -161,6 +164,7 @@ export function OpenItemsSlackSocketSection({
   };
 
   const handleDisconnect = async (envId: EnvironmentId) => {
+    if (!isCurrent()) return;
     setDisconnectingEnvIds((current) => {
       const next = new Set(current);
       next.add(envId);
@@ -170,6 +174,7 @@ export function OpenItemsSlackSocketSection({
       environmentId: envId,
       input: {},
     });
+    if (!isCurrent()) return;
     setDisconnectingEnvIds((current) => {
       const next = new Set(current);
       next.delete(envId);

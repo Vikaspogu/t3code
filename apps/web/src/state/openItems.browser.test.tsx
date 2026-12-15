@@ -16,6 +16,9 @@ const remoteEnv = EnvironmentId.make("remote-vm");
 
 const state = vi.hoisted(() => ({
   primaryEnabled: true,
+  selection: null as EnvironmentId | null,
+  hydration: "ready" as "pending" | "retrying" | "failed" | "ready",
+  subscriptions: new Set<EnvironmentId>(),
   connectedIds: [] as Array<EnvironmentId>,
   serverConfigs: new Map<
     EnvironmentId,
@@ -25,6 +28,8 @@ const state = vi.hoisted(() => ({
   updateCalls: [] as Array<{ environmentId: EnvironmentId; input: unknown }>,
   deleteCalls: [] as Array<{ environmentId: EnvironmentId; input: unknown }>,
   addCalls: [] as Array<{ environmentId: EnvironmentId; input: unknown }>,
+  holdAdd: null as Promise<void> | null,
+  addResult: null as Promise<boolean> | null,
   addCmd: Symbol("add"),
   updateCmd: Symbol("update"),
   deleteCmd: Symbol("delete"),
@@ -32,6 +37,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock(import("../hooks/useSettings"), () => ({
   usePrimarySettings: (() => state.primaryEnabled) as never,
+  useClientSettings: (() => state.selection) as never,
+  useClientSettingsHydrationStatus: () => state.hydration,
 }));
 
 vi.mock(import("./entities"), async (original) => ({
@@ -52,7 +59,10 @@ vi.mock(import("./server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       openItemsLive: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
-        Atom.make(() => state.resultsByEnv.get(environmentId) ?? AsyncResult.initial(true)),
+        Atom.make(() => {
+          state.subscriptions.add(environmentId);
+          return state.resultsByEnv.get(environmentId) ?? AsyncResult.initial(true);
+        }),
       addOpenItem: {
         __cmd: state.addCmd,
         permissionAtom: () => Atom.make(() => true),
@@ -72,14 +82,17 @@ vi.mock(import("./server"), async (original) => {
 vi.mock(import("./use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) =>
     async (payload: { environmentId: EnvironmentId; input: unknown }) => {
-      if (command.__cmd === state.addCmd) state.addCalls.push(payload);
+      if (command.__cmd === state.addCmd) {
+        state.addCalls.push(payload);
+        await state.holdAdd;
+      }
       if (command.__cmd === state.updateCmd) state.updateCalls.push(payload);
       if (command.__cmd === state.deleteCmd) state.deleteCalls.push(payload);
       return { _tag: "Success" as const, value: undefined };
     }) as never,
 }));
 
-import { useOpenItemActions, useOpenItems } from "./openItems";
+import { useCanAddOpenItem, useOpenItemActions, useOpenItems } from "./openItems";
 
 const makeItem = (id: string, title: string): OpenItem => ({
   id: OpenItemId.make(id),
@@ -97,6 +110,7 @@ const makeItem = (id: string, title: string): OpenItem => ({
 
 function Probe() {
   const openItems = useOpenItems();
+  const canAdd = useCanAddOpenItem();
   const actions = useOpenItemActions(
     openItems.environmentId,
     openItems.itemEnvironmentById,
@@ -114,6 +128,17 @@ function Probe() {
           itemOwners: Object.fromEntries(openItems.itemEnvironmentById),
         })}
       </output>
+      <output data-testid="availability">
+        {openItems.unavailable ? "Unavailable" : canAdd ? "Can add" : "Cannot add"}
+      </output>
+      <button
+        type="button"
+        onClick={() => {
+          state.addResult = actions.add({ title: "Manual", direction: "needs_me" });
+        }}
+      >
+        Add
+      </button>
       <button
         type="button"
         onClick={() => void actions.update({ id: OpenItemId.make("remote-1"), status: "done" })}
@@ -128,7 +153,110 @@ function Probe() {
 }
 
 describe("useOpenItems", () => {
+  function resetState() {
+    state.selection = null;
+    state.hydration = "ready";
+    state.subscriptions.clear();
+    state.updateCalls = [];
+    state.deleteCalls = [];
+    state.addCalls = [];
+    state.holdAdd = null;
+    state.addResult = null;
+  }
+
+  it("waits for hydration, then reads and writes only on the pin and drops stale item targets on change", async () => {
+    resetState();
+    state.connectedIds = [primaryEnv, remoteEnv];
+    state.serverConfigs = new Map([
+      [primaryEnv, { settings: { openItemsEnabled: true } }],
+      [remoteEnv, { settings: { openItemsEnabled: true } }],
+    ]);
+    state.resultsByEnv = new Map([
+      [primaryEnv, AsyncResult.success({ items: [makeItem("local-1", "Local")] })],
+      [remoteEnv, AsyncResult.success({ items: [makeItem("remote-1", "Remote")] })],
+    ]);
+    const probe = () => (
+      <RegistryProvider>
+        <Probe />
+      </RegistryProvider>
+    );
+    state.hydration = "pending";
+    await using screen = await render(probe());
+    const availability = screen.getByTestId("availability");
+    await expect.element(availability).toHaveTextContent("Cannot add");
+    state.hydration = "failed";
+    await screen.rerender(probe());
+    await expect.element(availability).toHaveTextContent("Unavailable");
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(state.addCalls).toEqual([]);
+    state.hydration = "retrying";
+    await screen.rerender(probe());
+    expect(state.subscriptions.size).toBe(0);
+
+    state.selection = remoteEnv;
+    state.hydration = "ready";
+    await screen.rerender(probe());
+    await expect.element(availability).toHaveTextContent("Can add");
+    await expect
+      .element(screen.getByTestId("probe"))
+      .toHaveTextContent(
+        '{"isPending":false,"itemCount":1,"sourceHealthCount":0,"hasError":false,"environmentIds":["remote-vm"],"itemOwners":{"remote-1":"remote-vm"}}',
+      );
+    expect([...state.subscriptions]).toEqual([remoteEnv]);
+    const request = Promise.withResolvers<void>();
+    state.holdAdd = request.promise;
+    await userEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(state.addCalls).toEqual([
+      { environmentId: remoteEnv, input: { title: "Manual", direction: "needs_me" } },
+    ]);
+
+    state.connectedIds = [primaryEnv];
+    await screen.rerender(probe());
+    await expect.element(availability).toHaveTextContent("Unavailable");
+    request.resolve();
+    expect(await state.addResult).toBe(false);
+    state.connectedIds = [primaryEnv, remoteEnv];
+    await screen.rerender(probe());
+    await expect.element(availability).toHaveTextContent("Can add");
+    expect([...state.subscriptions]).toEqual([remoteEnv]);
+    state.selection = primaryEnv;
+    await screen.rerender(probe());
+    await expect
+      .element(screen.getByTestId("probe"))
+      .toHaveTextContent(
+        '{"isPending":false,"itemCount":1,"sourceHealthCount":0,"hasError":false,"environmentIds":["primary"],"itemOwners":{"local-1":"primary"}}',
+      );
+    await userEvent.click(screen.getByRole("button", { name: "Complete remote" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove remote" }));
+    expect(state.updateCalls).toEqual([]);
+    expect(state.deleteCalls).toEqual([]);
+  });
+
+  it.each(["disconnected", "disabled", "removed"])(
+    "never falls back when the pin is %s",
+    async (reason) => {
+      resetState();
+      state.selection = remoteEnv;
+      state.connectedIds = reason === "disabled" ? [primaryEnv, remoteEnv] : [primaryEnv];
+      state.serverConfigs = new Map([
+        [primaryEnv, { settings: { openItemsEnabled: true } }],
+        [remoteEnv, { settings: { openItemsEnabled: reason !== "disabled" } }],
+      ]);
+      if (reason === "removed") state.serverConfigs.delete(remoteEnv);
+      await using screen = await render(
+        <RegistryProvider>
+          <Probe />
+        </RegistryProvider>,
+      );
+      expect(state.subscriptions.size).toBe(0);
+      await expect.element(screen.getByTestId("availability")).toHaveTextContent("Unavailable");
+      await userEvent.click(screen.getByRole("button", { name: "Add" }));
+      expect(state.addCalls).toEqual([]);
+    },
+  );
+
   it("reports isPending false once a live streaming snapshot arrives", async () => {
+    resetState();
     state.primaryEnabled = true;
     state.connectedIds = [primaryEnv];
     state.serverConfigs = new Map([[primaryEnv, { settings: { openItemsEnabled: true } }]]);
@@ -167,6 +295,7 @@ describe("useOpenItems", () => {
   });
 
   it("stays pending while disconnected before any snapshot arrives", async () => {
+    resetState();
     state.primaryEnabled = true;
     state.connectedIds = [];
     state.serverConfigs = new Map();
@@ -184,14 +313,13 @@ describe("useOpenItems", () => {
   });
 
   it("merges items and sourceHealth across connected environments and routes writes to each item owner", async () => {
+    resetState();
     state.primaryEnabled = true;
     state.connectedIds = [primaryEnv, remoteEnv];
     state.serverConfigs = new Map([
       [primaryEnv, { settings: { openItemsEnabled: true } }],
       [remoteEnv, { settings: { openItemsEnabled: true } }],
     ]);
-    state.updateCalls = [];
-    state.deleteCalls = [];
     state.resultsByEnv = new Map([
       [
         primaryEnv,

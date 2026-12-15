@@ -91,6 +91,10 @@ import {
   unbindDraftFromThread,
   type ScheduledTaskDraft as Draft,
 } from "./scheduledTaskDraft";
+import {
+  runtimeModeChoicesForSupportedModes,
+  withManagedRuntimeModeLimits,
+} from "../threads/thread-settings-options";
 import { settingsTargetsForProject } from "./settings-environment-filter.logic";
 import {
   useScheduledTaskDestinationLabel,
@@ -683,7 +687,10 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
             }}
             onChangeEnvironment={(target) => {
               setEditor((current) =>
-                !current || target.environmentId === current.environmentId
+                !current ||
+                current.draft.task ||
+                current.draft.openItemsEnabled ||
+                target.environmentId === current.environmentId
                   ? current
                   : {
                       environmentId: target.environmentId,
@@ -692,11 +699,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         ...draftForEnvironment(target.environmentId),
                         title: current.draft.title,
                         prompt: current.draft.prompt,
-                        openItemsEnabled: current.draft.openItemsEnabled,
                         openItemsSources: current.draft.openItemsSources,
-                        ...(current.draft.openItemsEnabled
-                          ? { threadMode: "fresh_session" as const, workspace: "root" as const }
-                          : {}),
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
                       },
@@ -782,7 +785,34 @@ function TaskForm({
   // Bound runs use the thread's current model, so the locked row shows that one.
   const shownSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
-  const modelOptions = buildModelOptions(config, null, undefined, draft.projectId);
+  const modelOptions = buildModelOptions(
+    config,
+    null,
+    undefined,
+    draft.openItemsEnabled ? null : draft.projectId,
+  );
+  const ordinaryDraft = useRef<Draft | null>(null);
+  function openItemsAccess(current: Draft) {
+    const provider = config?.providers.find(
+      (entry) => entry.instanceId === current.modelSelection?.instanceId,
+    );
+    const choices =
+      current.openItemsEnabled && provider?.enabled
+        ? withManagedRuntimeModeLimits(
+            runtimeModeChoicesForSupportedModes(provider.supportedRuntimeModes),
+            [config?.managedPolicy],
+            m,
+          ).filter((choice) => !choice.disabledReason)
+        : [];
+    const selectedAccess = choices.find((choice) => choice.mode === current.runtimeMode);
+    const keepingPausedMode =
+      !current.enabled &&
+      provider?.enabled &&
+      current.task?.openItemsEnabled &&
+      current.task.runtimeMode === current.runtimeMode;
+    return { choices, selectedAccess, blocked: !selectedAccess && !keepingPausedMode };
+  }
+  const { choices, selectedAccess, blocked: accessBlocked } = openItemsAccess(draft);
   // Existing webhook tasks keep the option so they can still switch to a timer.
   const webhookDenial = managedCapabilityDenial(config?.managedPolicy, "webhookTasks", m);
   const canOperate = useAtomValue(
@@ -902,13 +932,20 @@ function TaskForm({
       );
       return;
     }
+    if (draft.openItemsEnabled && openItemsAccess(draft).blocked) {
+      Dialog.alert(gt`Agent access`, gt`Choose a permitted access level or another model.`);
+      return;
+    }
     const input: ScheduledTaskUpsertInput = {
       ...(draft.task ? { id: draft.task.id, requireExisting: true } : {}),
       title: draft.title.trim(),
-      prompt: draft.prompt.trim(),
+      prompt: draft.openItemsEnabled ? draft.prompt : draft.prompt.trim(),
       // ponytail: the server swaps in its no-project workspace for Open items tasks, so any id works here.
       projectId: draft.projectId ?? ("no-project" as ProjectId),
-      modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
+      modelSelection:
+        draft.openItemsEnabled && draft.task?.modelSelection === draft.modelSelection
+          ? draft.modelSelection
+          : withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
       openItemsEnabled: draft.openItemsEnabled,
@@ -930,9 +967,9 @@ function TaskForm({
                 baseRef: worktreeBaseRef,
                 startFromOrigin: draft.startFromOrigin,
               },
-      // Tasks have no mode picker; a mode above the administrator's ceiling is refused.
-      runtimeMode:
-        clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
+      runtimeMode: draft.openItemsEnabled
+        ? draft.runtimeMode
+        : (clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode),
       interactionMode: draft.task?.interactionMode ?? "default",
       creationSource: draft.task?.creationSource ?? "mobile",
     };
@@ -948,13 +985,18 @@ function TaskForm({
     onSaved();
   };
 
-  const toggleOpenItems = (on: boolean) =>
+  const toggleOpenItems = (on: boolean) => {
+    if (on) ordinaryDraft.current = draft;
+    const original = ordinaryDraft.current;
     setDraft((current) => {
+      if (!on && original) return original;
       const defaultTitle = gt`Open items`;
       return on
         ? {
             ...current,
             openItemsEnabled: true,
+            openItemsSources: [],
+            runtimeMode: "approval-required",
             threadMode: "fresh_session",
             threadId: null,
             workspace: "root",
@@ -972,6 +1014,7 @@ function TaskForm({
             threadId: null,
           };
     });
+  };
 
   return (
     <View className="gap-5">
@@ -1004,7 +1047,7 @@ function TaskForm({
               />
             }
             actions={
-              draft.task || saving || dictationPending
+              draft.task || draft.openItemsEnabled || saving || dictationPending
                 ? []
                 : availableTargets.map((target) => ({
                     id: target.environmentId,
@@ -1080,6 +1123,27 @@ function TaskForm({
                   );
                 })}
               </View>
+              <Text textRole="caption" className="text-foreground-secondary">
+                {gt`Agent access`}
+              </Text>
+              <View className="flex-row flex-wrap gap-2">
+                {choices.map(({ mode, label }) => (
+                  <Chip
+                    key={mode}
+                    size="small"
+                    label={m(label)}
+                    selected={mode === draft.runtimeMode}
+                    onPress={() => setDraft((current) => ({ ...current, runtimeMode: mode }))}
+                  />
+                ))}
+              </View>
+              <Text textRole="caption" className="text-foreground-secondary">
+                {!selectedAccess
+                  ? gt`Choose a permitted access level or another model.`
+                  : selectedAccess.mode === "approval-required"
+                    ? gt`Scheduled runs may wait for your approval.`
+                    : m(selectedAccess.description)}
+              </Text>
             </View>
           ) : null}
         </SettingsSection>
@@ -1263,7 +1327,7 @@ function TaskForm({
               options={[
                 { value: "fixed_time", label: gt`At a time` },
                 // Older servers reject one-time schedules on save.
-                ...(offersOnce || draft.schedule.mode === "once"
+                ...(!draft.openItemsEnabled && (offersOnce || draft.schedule.mode === "once")
                   ? [
                       {
                         value: "once" as const,
@@ -1272,7 +1336,8 @@ function TaskForm({
                     ]
                   : []),
                 { value: "interval", label: gt`Interval` },
-                ...(webhookDenial === undefined || draft.schedule.mode === "webhook"
+                ...(!draft.openItemsEnabled &&
+                (webhookDenial === undefined || draft.schedule.mode === "webhook")
                   ? [{ value: "webhook" as const, label: gt`On webhook` }]
                   : []),
               ]}
@@ -1583,6 +1648,7 @@ function TaskForm({
           taskMissing ||
           environmentUnavailable ||
           automaticBaseRefLoading ||
+          (draft.openItemsEnabled && (accessBlocked || draft.openItemsSources.length === 0)) ||
           // The server refuses an enabled webhook task under this policy.
           (draft.enabled && draft.schedule.mode === "webhook" && webhookDenial !== undefined)
         }
@@ -1779,6 +1845,7 @@ function EnvironmentTasks({
           >
             <Pressable
               accessibilityRole="button"
+              disabled={task.openItemsCustomRevision !== undefined}
               accessibilityLabel={gt`Edit ${{ title: task.title }}`}
               onPress={() => {
                 onEdit(task);
@@ -1795,6 +1862,11 @@ function EnvironmentTasks({
                     ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · ${{ nextRun: formatNextScheduledTaskRun(task.nextRunAt, now, m) }}`
                     : describeSchedule(task, tasks.data?.timeZone, m, locale)}
               </Text>
+              {task.openItemsCustomRevision !== undefined ? (
+                <Text className="text-sm text-foreground-muted">
+                  <T>Edit custom sources on web or desktop.</T>
+                </Text>
+              ) : null}
               {task.blockedByPolicy ? (
                 <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                   {task.blockedByPolicy}
@@ -1810,7 +1882,9 @@ function EnvironmentTasks({
             </Pressable>
             <Menu
               actions={[
-                { id: "edit", title: gt`Edit` },
+                ...(task.openItemsCustomRevision !== undefined
+                  ? []
+                  : [{ id: "edit", title: gt`Edit` }]),
                 ...(task.threadId !== null && scheduledTaskThreadMode(task) !== "new_thread"
                   ? [{ id: "thread", title: gt`Open thread` }]
                   : []),

@@ -14,7 +14,7 @@ import {
   type OpenItemDirection,
   type ThreadId,
 } from "@t3tools/contracts";
-import { useRouter } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { Schema } from "effect";
 import {
   ArrowRightIcon,
@@ -74,7 +74,7 @@ import {
   OPEN_ITEMS_PAGE_SIZE,
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
-  OPEN_ITEM_SOURCE_NAMES,
+  sourceLabels,
   type OpenItemPriority,
   type OpenItemPriorityOverrides,
   openItemSelectionKey,
@@ -130,22 +130,40 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-export function OpenItemsPage({
-  draftThreadId,
-  focusItem,
-  initialTab,
-  onClearUrlTab,
-}: {
+interface OpenItemsPageProps {
   readonly draftThreadId: ThreadId | null;
   readonly focusItem?: string | undefined;
   readonly initialTab?: OpenItemsTab | undefined;
   readonly onClearUrlTab?: (() => void) | undefined;
-}) {
+}
+
+export function OpenItemsPage(props: OpenItemsPageProps) {
+  const openItems = useOpenItems();
+  // A draft, editor or Slack dialog must never follow the user to another server.
+  return (
+    <OpenItemsBoard
+      key={JSON.stringify([openItems.environmentId, openItems.environmentIds])}
+      {...props}
+      openItems={openItems}
+      draftThreadId={openItems.canLinkPrimaryThread ? props.draftThreadId : null}
+    />
+  );
+}
+
+function OpenItemsBoard({
+  draftThreadId,
+  focusItem,
+  initialTab,
+  onClearUrlTab,
+  openItems,
+}: OpenItemsPageProps & { readonly openItems: ReturnType<typeof useOpenItems> }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const {
     environmentId,
-    environmentIds,
+    environmentIds: scopeEnvironmentIds,
     enabled,
+    unavailable,
     items,
     itemEnvironmentById,
     transitions,
@@ -155,8 +173,7 @@ export function OpenItemsPage({
     slackSocketByEnvironment,
     error,
     isPending,
-  } = useOpenItems();
-  const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
+  } = openItems;
   const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
@@ -297,6 +314,7 @@ export function OpenItemsPage({
   };
 
   const origins = openItemsFilterOrigins(items, sourceHealth);
+  const labels = sourceLabels(items, sourceHealth);
   const effectiveFilter =
     sourceFilter === "all" || origins.includes(sourceFilter) ? sourceFilter : "all";
   const filteredItems = filterOpenItemsBySource(items, effectiveFilter);
@@ -984,7 +1002,7 @@ export function OpenItemsPage({
       return gt`${{ count: failingSources.length }} sources failing`;
     }
     const failing = failingSources[0]!;
-    const sourceName = OPEN_ITEM_SOURCE_NAMES[failing.source];
+    const sourceName = labels[failing.source];
     if (failing.retryInMs !== null) {
       const duration = formatRetryDuration(failing.retryInMs, gt);
       return gt`${{ source: sourceName }} may be missing items · retry in ${{ duration }}`;
@@ -1020,7 +1038,24 @@ export function OpenItemsPage({
             width="expanded"
             className="@container/open-items min-h-full gap-4"
           >
-            {!enabled ? (
+            {unavailable ? (
+              <Empty>
+                <EmptyHeader>
+                  <EmptyTitle>{gt`Open items is unavailable`}</EmptyTitle>
+                  <EmptyDescription>
+                    {gt`Check your connection or review your Open items settings.`}
+                  </EmptyDescription>
+                </EmptyHeader>
+                <Button
+                  variant="outline"
+                  onClick={() => void navigate({ to: "/settings/general", hash: "open-items" })}
+                >
+                  {gt`Open settings`}
+                </Button>
+              </Empty>
+            ) : !enabled && isPending ? (
+              <Empty>{gt`Loading open items…`}</Empty>
+            ) : !enabled ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>{gt`Open items is off`}</EmptyTitle>
@@ -1215,7 +1250,7 @@ export function OpenItemsPage({
                             source={origin === "t3" ? null : origin}
                             className="size-3 shrink-0"
                           />
-                          {origin === "t3" ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[origin]}
+                          {origin === "t3" ? gt`T3 agent` : labels[origin]}
                         </Toggle>
                       ))}
                     </ToggleGroup>
@@ -1295,6 +1330,9 @@ export function OpenItemsPage({
                     <OpenItemsWorkbench
                       tab={activeTab}
                       sourceFilter={effectiveFilter}
+                      sourceFilterLabel={
+                        effectiveFilter === "t3" ? gt`T3 agent` : (labels[effectiveFilter] ?? "")
+                      }
                       needsYouByPriority={pagedNeedsYouByPriority}
                       needsYouBandTotals={needsYouBandTotals}
                       inProgressItems={inProgressPage.items}

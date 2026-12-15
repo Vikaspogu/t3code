@@ -69,6 +69,140 @@ export type OpenItemStatus = typeof OpenItemStatus.Type;
 const sourceText = (maxLength: number) =>
   TrimmedNonEmptyString.check(Schema.isMaxLength(maxLength));
 
+export const OPEN_ITEMS_CUSTOM_SOURCE_LIMIT = 10;
+const CustomId = Schema.String.check(Schema.isUUID());
+const customText = (max: number) =>
+  Schema.String.check(
+    Schema.isMaxLength(max),
+    Schema.isPattern(/^[^\p{Cc}]+$/u),
+    Schema.isTrimmed(),
+  );
+
+function customUrl(value: string) {
+  const url = URL.parse(value);
+  return url &&
+    /^https:\/\/[^/\\@?#\s]+(?:[/?#]|$)/u.test(value) &&
+    !url.username &&
+    !url.password &&
+    !/[\s\\]/u.test(value)
+    ? url
+    : null;
+}
+
+const CustomAccount = customText(200);
+const CustomOrigin = customText(2048).check(
+  Schema.makeFilter(
+    (value) => {
+      const url = customUrl(value);
+      return url !== null && (value === url.origin || value === url.origin + "/");
+    },
+    { expected: "an HTTPS origin without a path or credentials" },
+  ),
+);
+
+const customSourceFields = {
+  label: customText(80),
+  tool: customText(128).check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)),
+  account: Schema.optionalKey(CustomAccount),
+  origin: Schema.optionalKey(CustomOrigin),
+  instructions: customText(2000),
+};
+export const OpenItemsCustomSourceDraft = Schema.Struct({
+  ...customSourceFields,
+  id: Schema.optionalKey(CustomId),
+});
+export type OpenItemsCustomSourceDraft = typeof OpenItemsCustomSourceDraft.Type;
+export const OpenItemsCustomSource = Schema.Struct({ ...customSourceFields, id: CustomId });
+export type OpenItemsCustomSource = typeof OpenItemsCustomSource.Type;
+export const OpenItemsCustomSources = Schema.Array(OpenItemsCustomSource).check(
+  Schema.isMaxLength(OPEN_ITEMS_CUSTOM_SOURCE_LIMIT),
+);
+export const OpenItemsCustomDrafts = Schema.Array(OpenItemsCustomSourceDraft).check(
+  Schema.isMaxLength(OPEN_ITEMS_CUSTOM_SOURCE_LIMIT),
+);
+export const OpenItemsCustomRevision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+export const customOpenItemKey = (id: string) => `custom:${id}` as const;
+
+export type OpenItemSourceRef =
+  | { readonly source: OpenItemsSourceKind }
+  | { readonly source: "custom"; readonly sourceId: string };
+
+export function openItemSourceRefKey(ref: OpenItemSourceRef) {
+  return ref.source === "custom" ? customOpenItemKey(ref.sourceId) : ref.source;
+}
+
+const customItemFields = {
+  recordId: customText(256),
+  excerpt: customText(280),
+  url: Schema.optionalKey(
+    customText(2048).check(
+      Schema.makeFilter((value) => customUrl(value) !== null, {
+        expected: "an HTTPS link without credentials",
+      }),
+    ),
+  ),
+};
+export const OpenItemsCustomRecord = Schema.Struct({
+  ...customItemFields,
+  title: customText(OPEN_ITEM_TITLE_MAX_LENGTH),
+  direction: OpenItemDirection,
+  account: Schema.optionalKey(CustomAccount),
+});
+export type OpenItemsCustomRecord = typeof OpenItemsCustomRecord.Type;
+
+const isCustomRecord = Schema.is(OpenItemsCustomRecord);
+
+export function isOpenItemsCustomRecordValid(
+  source: OpenItemsCustomSourceDraft,
+  record: OpenItemsCustomRecord,
+): boolean {
+  return (
+    isCustomRecord(record) &&
+    source.account === record.account &&
+    (record.url === undefined ||
+      (source.origin !== undefined &&
+        customUrl(record.url)?.origin === source.origin.replace(/\/$/, "")))
+  );
+}
+
+export function openItemsPreviewTool(toolName: string) {
+  const [prefix, server, tool, ...extra] = toolName.split("__");
+  if (prefix !== "mcp" || !server || !tool || extra.length || /^t3(?:[-_]|$)/iu.test(server)) {
+    return null;
+  }
+  return { server, tool };
+}
+export const OpenItemsPreviewInput = Schema.Struct({
+  source: OpenItemsCustomSourceDraft,
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  confirmed: Schema.Literal(true),
+});
+export type OpenItemsPreviewInput = typeof OpenItemsPreviewInput.Type;
+export const OpenItemsPreviewResult = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("ok"), sample: Schema.NullOr(OpenItemsCustomRecord) }),
+  Schema.Struct({
+    status: Schema.Literals([
+      "unsupported",
+      "failed",
+      "auth_failed",
+      "tool_missing",
+      "timeout",
+      "invalid",
+      "blocked",
+    ]),
+  }),
+]);
+export type OpenItemsPreviewResult = typeof OpenItemsPreviewResult.Type;
+
+const OpenItemCustomSource = Schema.Struct({
+  kind: Schema.Literal("custom"),
+  scheduledTaskId: ScheduledTaskId,
+  sourceId: CustomId,
+  label: customText(80),
+  ...customItemFields,
+});
 export const OpenItemSlackSource = Schema.Struct({
   kind: Schema.Literal("slack"),
   scheduledTaskId: ScheduledTaskId,
@@ -92,7 +226,11 @@ export const OpenItemExternalSource = Schema.Struct({
 });
 export type OpenItemExternalSource = typeof OpenItemExternalSource.Type;
 
-export const OpenItemSource = Schema.Union([OpenItemSlackSource, OpenItemExternalSource]);
+export const OpenItemSource = Schema.Union([
+  OpenItemSlackSource,
+  OpenItemExternalSource,
+  OpenItemCustomSource,
+]);
 
 export const OpenItem = Schema.Struct({
   id: OpenItemId,
@@ -112,7 +250,9 @@ export const OpenItem = Schema.Struct({
 });
 export type OpenItem = typeof OpenItem.Type;
 
-export const OpenItemListInput = Schema.Struct({});
+export const OpenItemListInput = Schema.Struct({
+  slackStatusOnly: Schema.optionalKey(Schema.Boolean),
+});
 export type OpenItemListInput = typeof OpenItemListInput.Type;
 
 export const OpenItemTransition = Schema.Struct({
@@ -135,14 +275,18 @@ export const OpenItemSourceRunStatus = Schema.Literals([
 ]);
 export type OpenItemSourceRunStatus = typeof OpenItemSourceRunStatus.Type;
 
-export const OpenItemSourceHealth = Schema.Struct({
+const sourceHealthFields = {
   scheduledTaskId: ScheduledTaskId,
-  source: OpenItemsSourceKind,
   lastSuccessAt: Schema.NullOr(IsoDateTime),
   consecutiveFailures: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   nextAllowedAt: Schema.NullOr(IsoDateTime),
   lastError: Schema.NullOr(Schema.String),
-});
+};
+const customInstance = { source: Schema.Literal("custom"), sourceId: CustomId };
+export const OpenItemSourceHealth = Schema.Union([
+  Schema.Struct({ ...sourceHealthFields, source: OpenItemsSourceKind }),
+  Schema.Struct({ ...sourceHealthFields, ...customInstance, label: customText(80) }),
+]);
 export type OpenItemSourceHealth = typeof OpenItemSourceHealth.Type;
 
 export const OpenItemsSlackSocketState = Schema.Literals([
@@ -241,7 +385,7 @@ export const OpenItemWorkState = Schema.Union([
 ]);
 export type OpenItemWorkState = typeof OpenItemWorkState.Type;
 
-export const OpenItemReportProposal = Schema.Struct({
+const OpenItemBuiltinProposal = Schema.Struct({
   title: OpenItemTitle,
   direction: OpenItemDirection,
   source: OpenItemsSourceKind,
@@ -250,15 +394,22 @@ export const OpenItemReportProposal = Schema.Struct({
   url: sourceText(2048),
   excerpt: sourceText(280),
 });
+export const OpenItemReportProposal = Schema.Union([
+  OpenItemBuiltinProposal,
+  Schema.Struct({ ...customInstance, ...OpenItemsCustomRecord.fields }),
+]);
 export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
 
-export const OpenItemReportSourceStatus = Schema.Struct({
-  source: OpenItemsSourceKind,
+const reportStatusFields = {
   status: OpenItemSourceRunStatus,
   /** The server caps the backoff at 24 hours. */
   retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   error: Schema.optionalKey(sourceText(500)),
-});
+};
+export const OpenItemReportSourceStatus = Schema.Union([
+  Schema.Struct({ ...reportStatusFields, source: OpenItemsSourceKind }),
+  Schema.Struct({ ...reportStatusFields, ...customInstance }),
+]);
 export type OpenItemReportSourceStatus = typeof OpenItemReportSourceStatus.Type;
 
 export const OpenItemReportCheck = Schema.Struct({
@@ -281,7 +432,7 @@ export const OpenItemReportInput = Schema.Struct({
   /** One status per source this run read; sending it finishes the run's check. */
   sources: Schema.optionalKey(
     Schema.Array(OpenItemReportSourceStatus).check(
-      Schema.isMaxLength(OpenItemsSourceKind.literals.length),
+      Schema.isMaxLength(OpenItemsSourceKind.literals.length + OPEN_ITEMS_CUSTOM_SOURCE_LIMIT),
     ),
   ),
   checks: Schema.optionalKey(
@@ -300,10 +451,10 @@ export const OpenItemReportResult = Schema.Struct({
 });
 export type OpenItemReportResult = typeof OpenItemReportResult.Type;
 
-export const OpenItemRetrySourceInput = Schema.Struct({
-  scheduledTaskId: ScheduledTaskId,
-  source: OpenItemsSourceKind,
-});
+export const OpenItemRetrySourceInput = Schema.Union([
+  Schema.Struct({ scheduledTaskId: ScheduledTaskId, source: OpenItemsSourceKind }),
+  Schema.Struct({ scheduledTaskId: ScheduledTaskId, ...customInstance }),
+]);
 export type OpenItemRetrySourceInput = typeof OpenItemRetrySourceInput.Type;
 
 const SlackAppToken = TrimmedNonEmptyString.check(

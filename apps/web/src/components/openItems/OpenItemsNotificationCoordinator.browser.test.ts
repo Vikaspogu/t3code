@@ -1,20 +1,27 @@
 import type { AnyRouter } from "@tanstack/react-router";
 import { EnvironmentId, type OpenItem, OpenItemId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../../test/render";
 import { markOpenItemsSeen } from "../../state/openItemsSeen";
+import type { playNotificationSound } from "../../threadNotifications";
 
 const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: true,
+  hydrated: true,
+  setup: "ready" as "pending" | "ready" | "unavailable",
+  save: undefined as Promise<unknown> | undefined,
+  selection: null as EnvironmentId | null,
   toastAdd: vi.fn((_args: unknown) => "toast-1"),
   toastClose: vi.fn(),
-  sound: vi.fn(),
+  sound: vi.fn<typeof playNotificationSound>(),
   navigate: vi.fn(),
   revealWindow: vi.fn(async () => {}),
   settingsListeners: new Set<() => void>(),
+  hydrationListeners: new Set<() => void>(),
   routerListeners: new Set<() => void>(),
   pathname: "/threads/1",
   hasFocus: true,
@@ -39,6 +46,9 @@ vi.mock(import("../../state/presentation"), async (original) => {
     ...actual,
     environmentSummaries: {
       ...actual.environmentSummaries,
+      get environmentIdsAtom() {
+        return pairedIdsAtom;
+      },
       get connectedEnvironmentIdsAtom() {
         return connectedIdsAtom as never;
       },
@@ -66,6 +76,25 @@ vi.mock(import("../../state/server"), async (original) => {
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
+  persistClientSettingsUpdate: (update) => {
+    const save = Promise.resolve().then(() => {
+      const next = update({
+        ...DEFAULT_CLIENT_SETTINGS,
+        openItemsSetup: state.setup,
+      });
+      state.selection = next.openItemsEnvironmentId;
+      state.setup = next.openItemsSetup;
+      for (const listener of state.settingsListeners) listener();
+      return next;
+    });
+    state.save = save;
+    return save;
+  },
+  isClientSettingsHydrated: () => state.hydrated,
+  subscribeClientSettingsHydration: (listener: () => void) => {
+    state.hydrationListeners.add(listener);
+    return () => state.hydrationListeners.delete(listener);
+  },
   subscribeClientSettings: ((listener: () => void) => {
     state.settingsListeners.add(listener);
     return () => state.settingsListeners.delete(listener);
@@ -73,6 +102,8 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
   getClientSettings: (() => ({
     notificationMode: state.mode,
     inAppNotificationsEnabled: state.inApp,
+    openItemsEnvironmentId: state.selection,
+    openItemsSetup: state.setup,
   })) as never,
 }));
 
@@ -84,6 +115,7 @@ vi.mock(import("../../threadNotifications"), async (original) => ({
 import { startOpenItemsNotifications } from "./OpenItemsNotificationCoordinator";
 
 const ENV_PRIMARY = EnvironmentId.make("primary");
+const pairedIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const connectedIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 const serverConfigsAtom = Atom.make<
   ReadonlyMap<EnvironmentId, { readonly settings: { readonly openItemsEnabled: boolean } }>
@@ -137,13 +169,17 @@ function makeRouter(): AnyRouter {
   } as unknown as AnyRouter;
 }
 
-function createHarness() {
+function createHarness(environments = [ENV_PRIMARY]) {
   window.localStorage.clear();
   const registry = AtomRegistry.make();
   TestNotification.sent = [];
   TestNotification.permission = "granted";
   state.mode = "notifications";
   state.inApp = true;
+  state.hydrated = true;
+  state.selection = null;
+  state.setup = "ready";
+  state.save = undefined;
   state.pathname = "/threads/1";
   state.hasFocus = true;
   state.visibilityState = "visible";
@@ -153,6 +189,7 @@ function createHarness() {
   state.navigate.mockClear();
   state.revealWindow.mockClear();
   state.settingsListeners.clear();
+  state.hydrationListeners.clear();
   state.routerListeners.clear();
 
   const origHasFocus = document.hasFocus.bind(document);
@@ -163,10 +200,11 @@ function createHarness() {
     get: () => state.visibilityState,
   });
 
-  registry.set(connectedIdsAtom, [ENV_PRIMARY]);
+  registry.set(pairedIdsAtom, environments);
+  registry.set(connectedIdsAtom, environments);
   registry.set(
     serverConfigsAtom,
-    new Map([[ENV_PRIMARY, { settings: { openItemsEnabled: true } }]]),
+    new Map(environments.map((id) => [id, { settings: { openItemsEnabled: true } }])),
   );
   registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.initial());
 
@@ -191,6 +229,138 @@ function createHarness() {
 }
 
 describe("startOpenItemsNotifications", () => {
+  it("does not auto-pin or subscribe when the device history is unreadable", () => {
+    using harness = createHarness();
+    state.setup = "unavailable";
+    harness.start(0);
+    expect(state.save).toBeUndefined();
+    expect(harness.registry.getNodes().get(openItemsAtom(ENV_PRIMARY))?.listeners.size ?? 0).toBe(
+      0,
+    );
+  });
+
+  it("pins the only paired server before watching and never broadens on later connection", async () => {
+    using harness = createHarness();
+    state.setup = "pending";
+    state.inApp = false;
+    state.mode = "off";
+    harness.start(0);
+    await state.save;
+    expect(state.selection).toBe(ENV_PRIMARY);
+    const remote = EnvironmentId.make("remote");
+    const both = [ENV_PRIMARY, remote];
+    harness.registry.set(pairedIdsAtom, both);
+    harness.registry.set(
+      serverConfigsAtom,
+      new Map(both.map((id) => [id, { settings: { openItemsEnabled: true } }])),
+    );
+    harness.registry.set(connectedIdsAtom, both);
+    state.inApp = true;
+    for (const listener of state.settingsListeners) listener();
+    expect(harness.registry.getNodes().get(openItemsAtom(ENV_PRIMARY))?.listeners.size).toBe(1);
+    expect(harness.registry.getNodes().get(openItemsAtom(remote))?.listeners.size ?? 0).toBe(0);
+  });
+
+  it("waits for a choice on a fresh device even if just one of two paired servers is online", () => {
+    using harness = createHarness([ENV_PRIMARY, EnvironmentId.make("remote")]);
+    harness.registry.set(connectedIdsAtom, [ENV_PRIMARY]);
+    state.setup = "pending";
+    harness.start(0);
+    expect(state.save).toBeUndefined();
+    expect(harness.registry.getNodes().get(openItemsAtom(ENV_PRIMARY))?.listeners.size ?? 0).toBe(
+      0,
+    );
+  });
+
+  it("waits for hydration and watches only the pinned environment until explicitly unpinned", () => {
+    const remote = EnvironmentId.make("remote");
+    const both = [ENV_PRIMARY, remote];
+    using harness = createHarness(both);
+    const { registry } = harness;
+    const enabled = registry.get(serverConfigsAtom);
+    const watched = () =>
+      both.filter((id) => registry.getNodes().get(openItemsAtom(id))?.listeners.size);
+    state.hydrated = false;
+    harness.start(0);
+    expect(watched()).toEqual([]);
+
+    state.selection = remote;
+    for (const listener of state.settingsListeners) listener();
+    expect(watched()).toEqual([]);
+    state.hydrated = true;
+    for (const listener of state.hydrationListeners) listener();
+    expect(watched()).toEqual([remote]);
+
+    registry.set(connectedIdsAtom, [ENV_PRIMARY]);
+    expect(watched()).toEqual([]);
+    registry.set(connectedIdsAtom, both);
+    expect(watched()).toEqual([remote]);
+    registry.set(
+      serverConfigsAtom,
+      new Map([...enabled, [remote, { settings: { openItemsEnabled: false } }]]),
+    );
+    expect(watched()).toEqual([]);
+
+    state.selection = null;
+    for (const listener of state.settingsListeners) listener();
+    expect(watched()).toEqual([ENV_PRIMARY]);
+    registry.set(serverConfigsAtom, enabled);
+    expect(watched()).toEqual(both);
+    state.hydrated = false;
+    for (const listener of state.hydrationListeners) listener();
+    expect(watched()).toEqual([]);
+  });
+
+  it("drops queued, visible and late notices when the device switches lists or disconnects", () => {
+    using _timers = fakeTimers();
+    using _notif = stubGlobal("Notification", TestNotification);
+    const remote = EnvironmentId.make("remote");
+    using harness = createHarness([ENV_PRIMARY, remote]);
+    const { registry } = harness;
+    const publish = (id: EnvironmentId, ...items: OpenItem[]) =>
+      registry.set(openItemsAtom(id), AsyncResult.success({ items }));
+    publish(ENV_PRIMARY);
+    publish(remote);
+    state.mode = "notifications-and-sound";
+    state.selection = ENV_PRIMARY;
+    harness.start(100);
+    const [lateResponse] = registry.ensureNode(openItemsAtom(ENV_PRIMARY)).listeners;
+    publish(ENV_PRIMARY, makeItem("visible", "2026-12-03T10:01:00.000Z"));
+    state.inApp = false;
+    for (const listener of state.settingsListeners) listener();
+    state.inApp = true;
+    for (const listener of state.settingsListeners) listener();
+    expect(registry.ensureNode(openItemsAtom(ENV_PRIMARY)).listeners.has(lateResponse!)).toBe(true);
+    vi.advanceTimersByTime(100);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+    const shouldPlay = state.sound.mock.calls[0]![1];
+    expect(shouldPlay()).toBe(true);
+
+    publish(ENV_PRIMARY, makeItem("queued", "2026-12-03T10:02:00.000Z"));
+    state.selection = remote;
+    for (const listener of state.settingsListeners) listener();
+    expect(state.toastClose).toHaveBeenCalledWith("toast-1");
+    expect(shouldPlay()).toBe(false);
+    lateResponse!();
+    publish(ENV_PRIMARY, makeItem("late", "2026-12-03T10:03:00.000Z"));
+    lateResponse!();
+    vi.advanceTimersByTime(100);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+    expect(state.sound).toHaveBeenCalledTimes(1);
+
+    state.hasFocus = false;
+    publish(remote, makeItem("personal", "2026-12-03T10:04:00.000Z"));
+    vi.advanceTimersByTime(100);
+    expect(TestNotification.sent[0]?.options?.body).toBe("personal");
+    publish(remote, makeItem("pending", "2026-12-03T10:05:00.000Z"));
+    registry.set(connectedIdsAtom, [ENV_PRIMARY]);
+    vi.advanceTimersByTime(100);
+    expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
+    expect(TestNotification.sent).toHaveLength(1);
+    TestNotification.sent[0]?.dispatchEvent(new Event("click"));
+    expect(state.navigate).not.toHaveBeenCalled();
+  });
+
   it("batches new needs-me arrivals into one in-app toast without notifying on baseline", () => {
     using _timers = fakeTimers();
     vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));

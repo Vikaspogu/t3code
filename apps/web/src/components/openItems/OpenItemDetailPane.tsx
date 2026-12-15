@@ -100,7 +100,12 @@ export function OpenItemDetailPane({
     );
   }
 
-  const sourceName = item.source ? OPEN_ITEM_SOURCE_NAMES[item.source.kind] : null;
+  const sourceName =
+    item.source?.kind === "custom"
+      ? item.source.label
+      : item.source
+        ? OPEN_ITEM_SOURCE_NAMES[item.source.kind]
+        : null;
   const externalUrl = item.source?.url ?? null;
   const linkHost = openItemLinkHost(item);
   const externalExcerpt = item.source?.excerpt ?? null;
@@ -160,7 +165,7 @@ export function OpenItemDetailPane({
       ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-        <OpenItemSourceBadge source={item.source?.kind ?? null} />
+        <OpenItemSourceBadge source={item.source?.kind ?? null} label={sourceName} />
         {linkHost !== null ? <span className="shrink-0">{linkHost}</span> : null}
         {isDone && item.closedAt !== null ? (
           <span className="shrink-0 tabular-nums">

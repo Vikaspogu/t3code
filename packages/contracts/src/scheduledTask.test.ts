@@ -109,6 +109,38 @@ describe("scheduledTaskOpenItemsSources", () => {
     ).toThrow();
   });
 
+  it("accepts tool names, not command lines, paths, switches or origins with credentials", () => {
+    const decode = Schema.decodeUnknownSync(ScheduledTaskUpsertInput.fields.openItemsCustomSources);
+    const source = { label: "To-dos", tool: "my-tasks", instructions: "List overdue tasks." };
+    expect(decode([source])).toEqual([source]);
+    for (const tool of ["./tasks", "tasks list", "--help", "tasks;id", "x".repeat(129)]) {
+      expect(() => decode([{ ...source, tool }])).toThrow();
+    }
+    for (const origin of [
+      "http://git.example",
+      "https://me@git.example",
+      "https://git.example/issues",
+    ]) {
+      expect(() => decode([{ ...source, origin }])).toThrow();
+    }
+    expect(() => decode(Array.from({ length: 11 }, () => source))).toThrow();
+  });
+  it("accepts a stable custom record without a URL and rejects invalid identities", () => {
+    const decode = Schema.decodeUnknownSync(OpenItemReportInput);
+    const proposal = {
+      source: "custom",
+      sourceId: "372b4f16-5b99-489c-a81c-ecb55593b695",
+      recordId: "42",
+      title: "Renew",
+      excerpt: "Overdue",
+      direction: "needs_me",
+    };
+    const report = { scheduledTaskId: "personal", proposals: [proposal] };
+    expect(decode(report)).toEqual(report);
+    for (const recordId of ["", "x".repeat(257), "a\nb"]) {
+      expect(() => decode({ ...report, proposals: [{ ...proposal, recordId }] })).toThrow();
+    }
+  });
   it("scales OpenItemReportInput check capacity with supported source count", () => {
     const decodeReport = Schema.decodeUnknownSync(OpenItemReportInput);
     const makeChecks = (count: number) =>

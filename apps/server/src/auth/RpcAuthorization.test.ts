@@ -16,6 +16,7 @@ import {
   SecretProviderId,
   ThreadId,
   TurnItemId,
+  clientRpcRequiredScopes,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
@@ -46,6 +47,11 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires operate permission on both sides before starting a draft Open items check", () => {
+    const method = WS_METHODS.openItemsPreview;
+    expect(clientRpcRequiredScopes(method, undefined)).toEqual([AuthOrchestrationOperateScope]);
+    expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+  });
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

@@ -104,6 +104,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openItemsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsStartWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsRetrySource]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openItemsPreview]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsSlackConfigure]: AuthSettingsWriteScope,
   [WS_METHODS.openItemsSlackDisconnect]: AuthSettingsWriteScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

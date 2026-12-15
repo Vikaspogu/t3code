@@ -87,7 +87,7 @@ const state = vi.hoisted(() => ({
   useRealRouter: false,
 }));
 
-vi.mock(import("../../state/openItems"), async () => {
+vi.mock(import("../../state/openItems"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   const environmentId = EnvironmentId.make("primary");
   const subscribe = (listener: () => void) => {
@@ -113,11 +113,16 @@ vi.mock(import("../../state/openItems"), async () => {
   };
   const stamp = () => state.now.toISOString();
   return {
+    ...(await original()),
     useOpenItems: () => ({
-      environmentId,
+      environmentId:
+        state.environmentIds === null ? environmentId : (state.environmentIds[0] ?? null),
+      canLinkPrimaryThread:
+        state.environmentIds === null || state.environmentIds[0] === environmentId,
+      unavailable: state.environmentIds?.length === 0,
       environmentIds: state.environmentIds ?? [environmentId],
-      enabled: true,
-      loadedEnvironmentIds: [environmentId],
+      enabled: state.environmentIds?.length !== 0,
+      loadedEnvironmentIds: state.environmentIds?.slice(0, 1) ?? [environmentId],
       items: useSyncExternalStore(subscribe, () => state.items),
       itemEnvironmentById: new Map(state.items.map((item) => [item.id, environmentId])),
       transitions: state.transitions,
@@ -272,6 +277,7 @@ vi.mock(import("../../state/server"), async (original) => {
         __cmd: state.startWorkCmd,
         permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
       },
+      upsertScheduledTask: { permissionAtom: () => Atom.make(() => true) },
       runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
       retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
       configureOpenItemsSlack: {
@@ -452,6 +458,27 @@ describe("OpenItemsPage", () => {
       ].join("\n"),
       undefined,
     );
+  });
+
+  it("drops the draft and primary thread link on a server change and hides actions when unavailable", async () => {
+    await using _env = await openTestEnv();
+    const board = () => <OpenItemsPage draftThreadId={ThreadId.make("thread-1")} />;
+    await using screen = await render(board());
+    await userEvent.fill(screen.getByLabelText("New open item"), "Private draft");
+
+    state.environmentIds = [EnvironmentId.make("remote")];
+    await screen.rerender(board());
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    await expect.element(screen.getByLabelText("New open item")).toHaveValue("");
+    await expect.element(screen.getByText("Linked to Relay timeout")).not.toBeInTheDocument();
+
+    state.environmentIds = [];
+    await screen.rerender(board());
+    await expect.element(screen.getByText("Open items is unavailable")).toBeVisible();
+    await expect.element(screen.getByLabelText("New open item")).not.toBeInTheDocument();
+    await expect.element(screen.getByRole("region", { name: "Sources" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(state.navigate).toHaveBeenCalledWith({ to: "/settings/general", hash: "open-items" });
   });
 
   it("opens prefilled on draftThreadId, allows collapsing, and clears the thread from the URL on submit", async () => {
@@ -720,6 +747,44 @@ describe("OpenItemsPage", () => {
     await expect.element(detail.getByRole("heading", { name: "First item" })).toBeVisible();
   });
 
+  it("filters linkless custom items by instance and names the failed source", async () => {
+    await using _env = await openTestEnv();
+    const scheduledTaskId = ScheduledTaskId.make("task-1");
+    state.items = ["To-dos", "Gitea"].map((label, index) =>
+      makeItem(label, {
+        title: "Review " + label,
+        source: {
+          kind: "custom",
+          sourceId: String(index),
+          label,
+          scheduledTaskId,
+          recordId: "42",
+          excerpt: "Due today",
+        },
+      }),
+    );
+    state.sourceHealth = [
+      {
+        source: "custom",
+        scheduledTaskId,
+        sourceId: "0",
+        label: "To-dos",
+        consecutiveFailures: 2,
+        lastSuccessAt: null,
+        nextAllowedAt: null,
+        lastError: "auth_failed",
+      },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await expect
+      .element(screen.getByRole("button", { name: /To-dos may be missing items/ }))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "To-dos", exact: true }));
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByRole("heading", { name: "Review To-dos" })).toBeVisible();
+    expect(detail.getByRole("button", { name: "Open in To-dos" }).query()).toBeNull();
+    expect(screen.getByText("Review Gitea").query()).toBeNull();
+  });
   it("shows a failing source alert pill that focuses Sources and collapses raw diagnostics", async () => {
     await using _env = await openTestEnv();
     const stamp = state.now.toISOString();
@@ -826,6 +891,15 @@ describe("OpenItemsPage", () => {
     await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
     await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
     await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
+
+    await userEvent.click(sources.getByRole("button", { name: "Manage sources" }));
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/settings/scheduled-tasks",
+      search: {
+        environmentId: EnvironmentId.make("primary"),
+        taskId: ScheduledTaskId.make("task-1"),
+      },
+    });
   });
 
   it("hides the empty sources hint until scheduled tasks finish loading", async () => {
@@ -834,20 +908,21 @@ describe("OpenItemsPage", () => {
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const sources = screen.getByRole("region", { name: "Sources" });
     await expect.element(sources).toBeVisible();
-    expect(
-      sources.getByText("No sources. Turn on Send to Open items in a scheduled task.").elements(),
-    ).toHaveLength(0);
+    expect(sources.getByText("No sources yet.").elements()).toHaveLength(0);
+    expect(sources.getByRole("button", { name: "Set up sources" }).elements()).toHaveLength(0);
   });
 
-  it("hides Refresh and offers Set up source when no Open items tasks exist", async () => {
+  it("opens source setup on the selected server when there are no Open items tasks", async () => {
     await using _env = await openTestEnv();
+    const personal = EnvironmentId.make("personal");
+    state.environmentIds = [personal];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const sources = screen.getByRole("region", { name: "Sources" });
     expect(sources.getByRole("button", { name: "Refresh" }).elements()).toHaveLength(0);
-    await userEvent.click(sources.getByRole("button", { name: "Set up source" }));
+    await userEvent.click(sources.getByRole("button", { name: "Set up sources" }));
     expect(state.navigate).toHaveBeenCalledWith({
       to: "/settings/scheduled-tasks",
-      search: { environmentId: EnvironmentId.make("primary") },
+      search: { environmentId: personal, setupOpenItems: true },
     });
   });
 

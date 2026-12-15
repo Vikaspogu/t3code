@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -53,6 +53,44 @@ function makePreferencesState(
 }
 
 describe("mobile preferences state", () => {
+  it.effect("does not expose a combined list on failed hydration or lose a pin on retry", () =>
+    Effect.gen(function* () {
+      const personal = EnvironmentId.make("personal");
+      let persisted: MobilePreferences.Preferences = {};
+      let failed = true;
+      const state = makePreferencesState({
+        load: Effect.suspend(() =>
+          failed
+            ? Effect.fail(new MobilePreferences.MobilePreferencesLoadError({ cause: "unreadable" }))
+            : Effect.succeed(persisted),
+        ),
+        savePatch: (patch) =>
+          Effect.sync(() =>
+            failed
+              ? { openItemsPreferenceUnavailable: true as const }
+              : (persisted = { ...persisted, ...patch }),
+          ),
+      });
+      const registry = AtomRegistry.make();
+      const unmount = registry.mount(state.openItemsPreferenceAtom);
+      const hydrate = AtomRegistry.getResult(registry, state.preferencesAtom, {
+        suspendOnWaiting: true,
+      });
+      yield* hydrate;
+      expect(registry.get(state.openItemsPreferenceAtom)).toBe("unavailable");
+      failed = false;
+      registry.refresh(state.storedPreferencesAtom);
+      yield* hydrate;
+      expect(registry.get(state.openItemsPreferenceAtom)).toEqual({ selection: null });
+      yield* state.savePreferences.run(registry, { openItemsEnvironmentId: personal });
+      expect(registry.get(state.openItemsPreferenceAtom)).toEqual({ selection: personal });
+      failed = true;
+      yield* state.savePreferences.run(registry, { baseFontSize: 19 });
+      expect(registry.get(state.openItemsPreferenceAtom)).toEqual({ selection: personal });
+      unmount();
+      registry.dispose();
+    }),
+  );
   it.effect(
     "keeps conversation organization off for old data and persists both toggle values",
     () =>

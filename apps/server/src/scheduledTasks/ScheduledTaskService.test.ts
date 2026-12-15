@@ -846,6 +846,156 @@ it.effect("an Open items run whose sources cannot be prepared fails without send
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const customSource = {
+  label: "Personal tasks",
+  tool: "task-cli",
+  account: "personal",
+  origin: "https://tasks.example.org",
+  instructions: "List pending tasks.",
+};
+
+it.effect("guards custom-only and mixed Open items saves under the task write lock", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:scratch");
+    const saving = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const pause = yield* Ref.make(false);
+    const launching = yield* Deferred.make<void>();
+    const finishLaunch = yield* Deferred.make<void>();
+    const sending = yield* Deferred.make<void>();
+    const queued = yield* Deferred.make<void>();
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () =>
+              Deferred.succeed(launching, undefined).pipe(
+                Effect.andThen(Deferred.await(finishLaunch)),
+                Effect.as({ threadId: ThreadId.make("thread:custom"), resumed: false } as never),
+              ),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: () =>
+              Deferred.succeed(sending, undefined).pipe(
+                Effect.andThen(Deferred.await(queued)),
+                Effect.as({} as never),
+              ),
+            getThreadShell: () => Effect.succeed(threadShell(projectId)),
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            ensureScratchProject: Ref.getAndSet(pause, false).pipe(
+              Effect.flatMap((hold) =>
+                hold
+                  ? Deferred.succeed(saving, undefined).pipe(Effect.andThen(Deferred.await(resume)))
+                  : Effect.void,
+              ),
+              Effect.as({ projectId }),
+            ),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const input = {
+        id: ScheduledTaskId.make("task:custom"),
+        title: "Open items",
+        prompt: "Check my follow-ups.",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000, quietHours: null },
+        projectId,
+        threadId: null,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        openItemsEnabled: true,
+        openItemsSources: ["jira"],
+      } as const;
+      yield* service.upsert(input);
+      yield* Ref.set(pause, true);
+      const legacySave = yield* service
+        .upsert({ ...input, title: "Old client" })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(saving);
+      const { task } = yield* service.upsert({
+        ...input,
+        openItemsSources: [],
+        openItemsCustomSources: [customSource],
+        openItemsCustomRevision: 0,
+      });
+      yield* Deferred.succeed(resume, undefined);
+      assert.include((yield* Fiber.join(legacySave)).message, "custom sources");
+      assert.deepEqual((yield* service.list()).tasks, [task]);
+      assert.deepEqual(task.openItemsSources, []);
+      assert.strictEqual(task.openItemsCustomRevision, 1);
+      const saved = task.openItemsCustomSources?.[0];
+      assert.isDefined(saved);
+      assert.deepEqual(saved, { ...customSource, id: saved.id });
+
+      const edit = { ...input, openItemsCustomRevision: 1, openItemsCustomSources: [saved] };
+      for (const invalid of [
+        { ...input, openItemsCustomRevision: 1 },
+        { ...input, openItemsCustomSources: [saved] },
+        { ...edit, openItemsSources: [], openItemsCustomSources: [] },
+        { ...edit, openItemsCustomSources: [saved, saved] },
+        { ...edit, openItemsCustomSources: [{ ...saved, account: "work" }] },
+        { ...edit, openItemsCustomSources: [{ ...saved, origin: "https://other.example.org" }] },
+        { ...edit, openItemsCustomSources: [{ ...saved, tool: "different" }] },
+        { ...edit, openItemsCustomSources: [{ ...customSource, tool: "task-cli; echo" }] },
+      ] as const) {
+        yield* service.upsert(invalid).pipe(Effect.flip);
+      }
+      assert.deepEqual((yield* service.list()).tasks, [task]);
+
+      const running = yield* service.runNow({ id: task.id }).pipe(Effect.forkChild);
+      yield* Deferred.await(launching);
+      const claims = sql`
+        SELECT source FROM open_item_source_health
+        WHERE task_id = ${task.id} AND finalized_run_id IS NOT dispatch_run_id
+      `;
+      assert.deepEqual(yield* claims, [{ source: `custom:${saved.id}` }]);
+      const renamed = { ...saved, label: "Renamed" };
+      const { task: mixed } = yield* service.upsert({ ...edit, openItemsCustomSources: [renamed] });
+      assert.deepEqual(mixed.openItemsCustomSources, [renamed]);
+      assert.deepEqual(mixed.openItemsSources, ["jira"]);
+      assert.strictEqual(mixed.openItemsCustomRevision, 2);
+      assert.deepEqual(yield* claims, []);
+      yield* Deferred.succeed(finishLaunch, undefined);
+      yield* TestClock.adjust(0);
+      assert.isFalse(yield* Deferred.isDone(sending));
+      yield* Fiber.join(running);
+      yield* service.upsert(edit).pipe(Effect.flip);
+
+      // Once the verified send has begun, an edit must not commit until it is queued.
+      const run = yield* service.runNow({ id: mixed.id }).pipe(Effect.forkChild);
+      yield* Deferred.await(sending);
+      const clear = yield* service
+        .upsert({ ...input, openItemsCustomSources: [], openItemsCustomRevision: 2 })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust(0);
+      assert.isUndefined(clear.pollUnsafe());
+      yield* Deferred.succeed(queued, undefined);
+      yield* Fiber.join(run);
+      yield* Fiber.join(clear);
+      const [cleared] = (yield* service.list()).tasks;
+      assert.isDefined(cleared);
+      assert.deepEqual(cleared.openItemsCustomSources, []);
+      assert.strictEqual(cleared.openItemsCustomRevision, 3);
+      yield* service.upsert(input).pipe(Effect.flip);
+      yield* service.upsert({ ...edit, openItemsCustomRevision: 3 }).pipe(Effect.flip);
+      assert.deepEqual((yield* service.list()).tasks, [cleared]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect.each(["edited", "edited in the same millisecond"] as const)(
   "an Open items run %s while it prepares rolls back and does not send",
   (change) =>
@@ -2158,9 +2308,10 @@ it.effect(
             Layer.mock(OpenItems.OpenItemsService)({
               notifyChanged: Effect.void,
               prepareRun: (input) =>
-                Ref.update(preparedSources, (all) => [...all, input.sources]).pipe(
-                  Effect.as({ contextBlock: "[open-items context]" }),
-                ),
+                Ref.update(preparedSources, (all) => [
+                  ...all,
+                  [...input.sources, ...(input.customSources ?? []).map((source) => source.label)],
+                ]).pipe(Effect.as({ contextBlock: "[open-items context]" })),
               releaseRun: () => Effect.void,
             }),
             Layer.mock(OpenItemsSlackSocket.OpenItemsSlackSocketService)({
@@ -2395,6 +2546,27 @@ it.effect(
         const missedTask = yield* Fiber.join(missed);
         assert.strictEqual(missedTask._tag, "Some");
         assert.deepEqual(yield* Ref.get(preparedSources), [["slack", "jira"]]);
+
+        // A Slack wake must not poll custom tools, or block their scheduled tick.
+        yield* service.upsert({
+          ...input,
+          openItemsSources: ["slack"],
+          openItemsCustomSources: [customSource],
+          openItemsCustomRevision: 0,
+        });
+        yield* Ref.set(threadRuns, []);
+        yield* Queue.offer(triageQueue, undefined);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(yield* Ref.get(preparedSources), [["slack", "jira"], ["slack"]]);
+        yield* Ref.set(threadRuns, [
+          { id: "run:slack-live-2", status: "queued", userMessageId: queuedMessageId },
+        ]);
+        yield* TestClock.adjust("90 seconds");
+        assert.deepEqual(yield* Ref.get(preparedSources), [
+          ["slack", "jira"],
+          ["slack"],
+          ["slack", customSource.label],
+        ]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
