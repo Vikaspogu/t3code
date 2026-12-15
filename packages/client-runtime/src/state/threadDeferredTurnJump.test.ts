@@ -12,6 +12,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { compactHistoryEntryId } from "@t3tools/shared/compactHistoryEntryId";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1622,6 +1623,182 @@ describe("EnvironmentThreadState.loadEarlier deferredTurn resolution", () => {
                 (row) => String(row.sourceItemId) === "item-dgr-live-14",
               ),
             ).toBe(true);
+          }).pipe(Effect.provide(layer));
+        }),
+      ),
+  );
+
+  it.effect(
+    "compacts oversized throughEntryId on HTTP requests while matching raw item IDs in client state",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const encodeCursor = (si: string, p: number) =>
+            btoa(
+              JSON.stringify({
+                v: 1,
+                ch: 1,
+                seq: 10,
+                st: String(v2ThreadId),
+                si,
+                p,
+                inclusive: true,
+                dt: true,
+              }),
+            )
+              .replace(/\+/g, "-")
+              .replace(/\//g, "_")
+              .replace(/=+$/g, "");
+          const cursorR1 = encodeCursor("item-c1-end", 160);
+          const cursorR2 = encodeCursor("item-c2-end", 360);
+          const run1 = RunId.make("run-compact-1");
+          const run2 = RunId.make("run-compact-2");
+          const oversizedAnchorId = `turn-item:provider:pi:native-item:call_1__thought__${"A".repeat(2_000)}`;
+          const oversizedMidId = `turn-item:provider:pi:native-item:call_2__thought__${"M".repeat(2_000)}`;
+          const oversizedFinalId = `turn-item:provider:pi:native-item:call_3__thought__${"F".repeat(2_000)}`;
+          const anchor1 = makeCommandItem(oversizedAnchorId, run1, 1, {
+            cursor: cursorR1,
+            itemCount: 160,
+            lastOrdinal: 160,
+            deferredTurn: true,
+          });
+          const final1 = makeAssistantItem(oversizedFinalId, "msg-c1-final", run1, 161, "Done 1.");
+          const anchor2 = makeCommandItem("item-c2-anchor", run2, 200, {
+            cursor: cursorR2,
+            itemCount: 160,
+            lastOrdinal: 360,
+            deferredTurn: true,
+          });
+          const final2 = makeAssistantItem("item-c2-final", "msg-c2-final", run2, 361, "Done 2.");
+          const mid1Item = makeCommandItem(oversizedMidId, run1, 80);
+
+          const initialProjection: OrchestrationV2ThreadProjection = {
+            ...v2Projection,
+            messages: [
+              makeMessage("msg-c1-final", run1, "Done 1."),
+              makeMessage("msg-c2-final", run2, "Done 2."),
+            ],
+            turnItems: [anchor1, final1, anchor2, final2],
+            visibleTurnItems: projectRows([anchor1, final1, anchor2, final2]),
+          };
+
+          const requestedUrls: URL[] = [];
+          const fetchFn = ((input: RequestInfo | URL) => {
+            const url = new URL(String(input));
+            requestedUrls.push(url);
+            if (url.searchParams.get("cursor") === cursorR1) {
+              return Promise.resolve(
+                Response.json(
+                  encodeHistoryPageJson({
+                    snapshotSequence: 10,
+                    items: projectRows([makeCommandItem(oversizedAnchorId, run1, 1), mid1Item]),
+                    messages: [],
+                    deferredTurn: true,
+                    nextCursor: null,
+                    hasMoreHistory: false,
+                  }),
+                ),
+              );
+            }
+            if (url.searchParams.get("cursor") === cursorR2) {
+              return Promise.resolve(
+                Response.json(
+                  encodeHistoryPageJson({
+                    snapshotSequence: 10,
+                    items: projectRows([makeCommandItem("item-c2-anchor", run2, 200)]),
+                    messages: [],
+                    deferredTurn: true,
+                    nextCursor: null,
+                    hasMoreHistory: false,
+                  }),
+                ),
+              );
+            }
+            return Promise.resolve(new Response("Not found", { status: 404 }));
+          }) satisfies typeof fetch;
+
+          const rpcSession = {
+            client: {
+              [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: () =>
+                Stream.concat(
+                  Stream.make({ kind: "synchronized" as const, sequence: 10 }),
+                  Stream.never,
+                ),
+            },
+            initialConfig: Effect.succeed({}),
+            ready: Effect.void,
+            probe: Effect.void,
+            inboundFrames: Effect.succeed(0),
+            awaitingReply: Effect.succeed(false),
+            closed: Effect.never,
+          } as unknown as RpcSession.RpcSession;
+
+          const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+            target: TARGET,
+            state: yield* SubscriptionRef.make(CONNECTED_STATE),
+            session: yield* SubscriptionRef.make(Option.some(rpcSession)),
+            prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+              Option.some(PREPARED),
+            ),
+            connect: Effect.void,
+            disconnect: Effect.void,
+            retryNow: Effect.void,
+          });
+
+          const snapshotLoader = ThreadSnapshotLoader.ThreadSnapshotLoader.of({
+            load: () =>
+              Effect.succeed({
+                _tag: "present",
+                snapshot: { snapshotSequence: 10, projection: initialProjection },
+                history: {
+                  historyCursor: null,
+                  hasMoreHistory: false,
+                  latestLocalTurnOrdinal: 361,
+                },
+              }),
+          });
+
+          const layer = Layer.mergeAll(
+            Layer.succeed(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+            Layer.succeed(Persistence.EnvironmentCacheStore, cacheStoreStub),
+            Layer.succeed(ThreadSnapshotLoader.ThreadSnapshotLoader, snapshotLoader),
+            ThreadHistoryController.layer,
+            RpcHttp.layerRemoteHttpClient(fetchFn),
+          );
+
+          return yield* Effect.gen(function* () {
+            const stateRef = yield* makeEnvironmentThreadState(v2ThreadId);
+            const controller = yield* ThreadHistoryController.ThreadHistoryController;
+
+            yield* Stream.runHead(
+              Stream.filter(SubscriptionRef.changes(stateRef), (next) => Option.isSome(next.data)),
+            );
+
+            // Already-loaded oversized item matches its raw domain ID with zero HTTP requests.
+            const already = yield* controller.loadEarlier(
+              TARGET.environmentId,
+              v2ThreadId,
+              oversizedFinalId,
+              undefined,
+              { detach: true },
+            );
+            expect(already).toEqual({ _tag: "noop" });
+            expect(requestedUrls).toHaveLength(0);
+
+            // Untargeted jump expands run2 then run1 while compacting run1's oversized anchor on the wire.
+            const found = yield* controller.loadEarlier(
+              TARGET.environmentId,
+              v2ThreadId,
+              oversizedMidId,
+              undefined,
+              { detach: true },
+            );
+            expect(found).toEqual({ _tag: "loaded" });
+            expect(requestedUrls).toHaveLength(2);
+            expect(requestedUrls[1]?.searchParams.get("throughEntryId")).toBe(
+              compactHistoryEntryId(oversizedAnchorId),
+            );
+            expect(requestedUrls[1]!.href.length).toBeLessThan(1_024);
           }).pipe(Effect.provide(layer));
         }),
       ),

@@ -16,6 +16,17 @@ import {
 } from "@t3tools/shared/turnFoldReplies";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import {
+  compactHistoryEntryId,
+  compactHistoryUrlEntryId,
+  hashHistoryEntryId,
+  isCompactHistoryEntryId,
+  LITERAL_HISTORY_ENTRY_ID_ESCAPE_PREFIX,
+  matchesHistoryEntryId,
+  needsSpecialHistoryEntryEncoding,
+  parseCompactHistoryEntryId,
+  unwrapLiteralHistoryEntryId,
+} from "@t3tools/shared/compactHistoryEntryId";
 
 /**
  * Every window stops at the byte budget. A window that holds a user turn also
@@ -95,9 +106,11 @@ const ThreadHistoryCursorPayloadSchema = Schema.Struct({
   si: Schema.NonEmptyString,
   p: NonNegativeInt,
   o: Schema.optionalKey(NonNegativeInt),
+  ch: Schema.optionalKey(Schema.Literal(1)),
   inclusive: Schema.optionalKey(Schema.Boolean),
   dt: Schema.optionalKey(Schema.Boolean),
   ds: Schema.optionalKey(Schema.Boolean),
+  ao: Schema.optionalKey(NonNegativeInt),
 });
 
 export type ThreadHistoryCursorPayload = typeof ThreadHistoryCursorPayloadSchema.Type;
@@ -214,22 +227,38 @@ export function encodeThreadHistoryCursor(input: {
   readonly sourceItemId: TurnItemId | string;
   readonly position: number;
   readonly ordinal?: number | undefined;
+  readonly anchorOrdinal?: number | undefined;
   readonly inclusive?: boolean;
   readonly deferredTurn?: boolean;
   readonly deferredSubagents?: boolean | undefined;
 }): string {
-  return encodeCursorPayload({
+  const rawThreadId = String(input.sourceThreadId);
+  const rawItemId = String(input.sourceItemId);
+  const st = compactHistoryEntryId(rawThreadId);
+  const si = compactHistoryEntryId(rawItemId);
+  const basePayload: ThreadHistoryCursorPayload = {
     v: 1,
+    ch: 1,
     seq: input.snapshotSequence,
-    st: String(input.sourceThreadId),
-    si: String(input.sourceItemId),
+    st,
+    si,
     p: input.position,
     ...(input.ordinal === undefined ? {} : { o: input.ordinal }),
+    ...(input.anchorOrdinal === undefined ? {} : { ao: input.anchorOrdinal }),
     ...(input.inclusive ? { inclusive: true } : {}),
     ...(input.deferredTurn ? { dt: true } : {}),
     ...(input.deferredTurn && input.deferredSubagents !== undefined
       ? { ds: input.deferredSubagents }
       : {}),
+  };
+  const encoded = encodeCursorPayload(basePayload);
+  if (encoded.length <= THREAD_HISTORY_CURSOR_MAX_LENGTH) {
+    return encoded;
+  }
+  return encodeCursorPayload({
+    ...basePayload,
+    st: isCompactHistoryEntryId(st) ? st : hashHistoryEntryId(rawThreadId),
+    si: isCompactHistoryEntryId(si) ? si : hashHistoryEntryId(rawItemId),
   });
 }
 
@@ -489,8 +518,13 @@ export function selectTurnFoldCandidateRuns<Row extends HistoryRow>(input: {
   readonly inlineLimit?: number | undefined;
   readonly retainEntryId?: string | undefined;
   readonly prefix?: ThreadHistoryPrefix | undefined;
+  readonly resolvedCursorItemId?: string | undefined;
 }): ReadonlyArray<TurnFoldCandidateRun> {
-  const cursorEnd = findCursorEndIndex(input.items, decodeThreadHistoryCursor(input.cursor));
+  const cursorEnd = findCursorEndIndex(
+    input.items,
+    decodeThreadHistoryCursor(input.cursor),
+    input.resolvedCursorItemId,
+  );
   if (cursorEnd <= 0) return [];
   const inlineLimit = input.inlineLimit ?? THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT;
   const blocked = blockedTurnFoldRunIds(input.items);
@@ -535,7 +569,9 @@ export function selectTurnFoldCandidateRuns<Row extends HistoryRow>(input: {
       const row = rows[i]!;
       if (
         input.retainEntryId === undefined ||
-        (row.sourceItemId !== input.retainEntryId && row.item.messageId !== input.retainEntryId)
+        (!matchesHistoryEntryId(String(row.sourceItemId), input.retainEntryId) &&
+          (row.item.messageId === undefined ||
+            !matchesHistoryEntryId(row.item.messageId, input.retainEntryId)))
       ) {
         potentiallyOmitted.add(row);
       }
@@ -713,7 +749,9 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
     for (const row of rows.slice(1)) {
       if (
         retainEntryId === undefined ||
-        (row.sourceItemId !== retainEntryId && row.item.messageId !== retainEntryId)
+        (!matchesHistoryEntryId(String(row.sourceItemId), retainEntryId) &&
+          (row.item.messageId === undefined ||
+            !matchesHistoryEntryId(row.item.messageId, retainEntryId)))
       ) {
         omitted.add(row);
       }
@@ -737,6 +775,15 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(
             sourceThreadId: last.sourceThreadId,
             sourceItemId: last.sourceItemId,
             position: last.item.ordinal ?? last.position,
+            ...(last.visibility === "local" && last.item.ordinal !== undefined
+              ? { ordinal: last.item.ordinal }
+              : {}),
+            ...(first.visibility === "local" &&
+            first.item.ordinal !== undefined &&
+            (needsSpecialHistoryEntryEncoding(String(first.sourceItemId)) ||
+              isCompactHistoryEntryId(compactHistoryUrlEntryId(String(first.sourceItemId))))
+              ? { anchorOrdinal: first.item.ordinal }
+              : {}),
             inclusive: true,
             ...(deferredTurn ? { deferredTurn: true, deferredSubagents } : {}),
           }),
@@ -757,10 +804,14 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
   readonly anchor?: Pick<HistoryRow, "sourceThreadId" | "item"> | undefined;
   readonly snapshotSequence: number;
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
+  readonly resolvedCursorItemId?: string | undefined;
 }): SelectTimelinePageResult<Row> {
   const cursor = decodeThreadHistoryCursor(input.cursor);
-  const end = findCursorEndIndex(input.items, cursor);
-  const anchorIndex = input.items.findIndex((row) => row.sourceItemId === input.throughEntryId);
+  const end = findCursorEndIndex(input.items, cursor, input.resolvedCursorItemId);
+  const anchorIndex =
+    input.throughEntryId === undefined
+      ? -1
+      : findDeferredWorkAnchorIndex(input.items, end, input.throughEntryId);
   const anchor = anchorIndex >= 0 ? input.items[anchorIndex]! : input.anchor;
   const start = anchorIndex >= 0 ? anchorIndex : 0;
   if (anchor === undefined || (anchorIndex >= 0 && anchorIndex >= end)) {
@@ -806,6 +857,7 @@ export function selectDeferredWorkPage<Row extends HistoryRow>(input: {
     snapshotSequence: input.snapshotSequence,
     rowEncodedBytes: input.rowEncodedBytes,
     policy: OLDER_THREAD_HISTORY_PAGE_POLICY,
+    ...(cursor.ao === undefined ? {} : { anchorOrdinal: cursor.ao }),
     ...(cursor.dt === true ? { deferredTurn: true, deferredSubagents } : {}),
   });
 }
@@ -844,6 +896,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly rowEncodedBytes?: ((row: Row) => number) | undefined;
   readonly prefix?: ThreadHistoryPrefix | undefined;
+  readonly anchorOrdinal?: number | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
 }): SelectTimelinePageResult<Row> {
@@ -923,6 +976,7 @@ function selectOlderTimelinePage<Row extends HistoryRow>(input: {
           sourceItemId: oldest.sourceItemId,
           position: oldest.position,
           ordinal: oldest.visibility === "local" ? oldest.item.ordinal : undefined,
+          ...(input.anchorOrdinal === undefined ? {} : { anchorOrdinal: input.anchorOrdinal }),
           ...(input.deferredTurn === true
             ? { deferredTurn: true, deferredSubagents: input.deferredSubagents }
             : {}),
@@ -944,6 +998,7 @@ export function selectRecentTimelineWindow(input: {
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly rowEncodedBytes?: ((row: OrchestrationV2ProjectedTurnItem) => number) | undefined;
   readonly prefix?: ThreadHistoryPrefix | undefined;
+  readonly anchorOrdinal?: number | undefined;
   readonly deferredTurn?: boolean | undefined;
   readonly deferredSubagents?: boolean | undefined;
 }): SelectTimelinePageResult {
@@ -954,18 +1009,88 @@ export function selectRecentTimelineWindow(input: {
     ...(input.policy === undefined ? {} : { policy: input.policy }),
     ...(input.rowEncodedBytes === undefined ? {} : { rowEncodedBytes: input.rowEncodedBytes }),
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+    ...(input.anchorOrdinal === undefined ? {} : { anchorOrdinal: input.anchorOrdinal }),
     ...(input.deferredTurn === true
       ? { deferredTurn: true, deferredSubagents: input.deferredSubagents }
       : {}),
   });
 }
 
+function findDeferredWorkAnchorIndex<Row extends HistoryRow>(
+  items: ReadonlyArray<Row>,
+  end: number,
+  throughEntryId: string,
+): number {
+  const upperBound = Math.min(end, items.length);
+  const cursorRow = upperBound > 0 ? items[upperBound - 1] : undefined;
+  const inCursorRun = (row: Row) =>
+    cursorRow !== undefined &&
+    row.sourceThreadId === cursorRow.sourceThreadId &&
+    row.item.runId === cursorRow.item.runId;
+  const allowRawCompactLiteral = !throughEntryId.startsWith(LITERAL_HISTORY_ENTRY_ID_ESCAPE_PREFIX);
+  if (cursorRow !== undefined) {
+    for (let index = 0; index < upperBound; index += 1) {
+      const row = items[index]!;
+      if (inCursorRun(row) && matchesHistoryEntryId(String(row.sourceItemId), throughEntryId)) {
+        return index;
+      }
+    }
+    if (allowRawCompactLiteral) {
+      for (let index = 0; index < upperBound; index += 1) {
+        const row = items[index]!;
+        if (inCursorRun(row) && String(row.sourceItemId) === throughEntryId) {
+          return index;
+        }
+      }
+    }
+  }
+  for (let index = 0; index < upperBound; index += 1) {
+    if (matchesHistoryEntryId(String(items[index]!.sourceItemId), throughEntryId)) {
+      return index;
+    }
+  }
+  if (allowRawCompactLiteral) {
+    for (let index = 0; index < upperBound; index += 1) {
+      if (String(items[index]!.sourceItemId) === throughEntryId) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
+function isAtOrAfterCursorTieBreak(
+  candidateItemId: string,
+  cursor: ThreadHistoryCursorPayload,
+  resolvedCursorItemId?: string,
+): boolean {
+  if (resolvedCursorItemId !== undefined) {
+    return candidateItemId >= resolvedCursorItemId;
+  }
+  const literal = unwrapLiteralHistoryEntryId(cursor.si, { compact: cursor.ch === 1 });
+  if (literal !== null) {
+    return candidateItemId >= literal;
+  }
+  const parsed = parseCompactHistoryEntryId(cursor.si);
+  if (parsed === null) {
+    return false;
+  }
+  const candidatePrefix = Array.from(candidateItemId)
+    .slice(0, Array.from(parsed.prefix).length)
+    .join("");
+  return candidatePrefix > parsed.prefix;
+}
+
 export function findCursorEndIndex(
   items: ReadonlyArray<HistoryRow>,
   cursor: ThreadHistoryCursorPayload,
+  resolvedCursorItemId?: string,
 ): number {
+  const compactCursor = { compact: cursor.ch === 1 } as const;
   const byIdentity = items.findIndex(
-    (row) => String(row.sourceThreadId) === cursor.st && String(row.sourceItemId) === cursor.si,
+    (row) =>
+      matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
+      matchesHistoryEntryId(String(row.sourceItemId), cursor.si, compactCursor),
   );
   if (byIdentity !== -1) {
     return byIdentity + (cursor.inclusive ? 1 : 0);
@@ -976,17 +1101,19 @@ export function findCursorEndIndex(
     const boundary = items.findIndex(
       (row) =>
         row.visibility === "local" &&
-        String(row.sourceThreadId) === cursor.st &&
+        matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
         row.item.ordinal !== undefined &&
         (row.item.ordinal > ordinal ||
-          (row.item.ordinal === ordinal && String(row.sourceItemId) >= cursor.si)),
+          (row.item.ordinal === ordinal &&
+            isAtOrAfterCursorTieBreak(String(row.sourceItemId), cursor, resolvedCursorItemId))),
     );
     return boundary === -1 ? items.length : boundary;
   }
   // Inclusive deferred cursors carry source ordinals. Older history cursors carry positions.
   const byPosition = items.findIndex((row) =>
     cursor.inclusive
-      ? String(row.sourceThreadId) === cursor.st && (row.item.ordinal ?? row.position) > cursor.p
+      ? matchesHistoryEntryId(String(row.sourceThreadId), cursor.st, compactCursor) &&
+        (row.item.ordinal ?? row.position) > cursor.p
       : row.position >= cursor.p,
   );
   return byPosition === -1 ? items.length : byPosition;
@@ -1002,13 +1129,19 @@ export function olderHistoryPagePolicy<Row extends HistoryRow>(input: {
   readonly cursor: string;
   readonly policy?: ThreadHistoryPagePolicy | undefined;
   readonly throughEntryId?: string | undefined;
+  readonly resolvedCursorItemId?: string | undefined;
 }): ThreadHistoryPagePolicy {
   const policy = input.policy ?? OLDER_THREAD_HISTORY_PAGE_POLICY;
   if (input.throughEntryId === undefined) return policy;
-  const anchorIndex = findCursorEndIndex(input.items, decodeThreadHistoryCursor(input.cursor));
-  const targetIndex = input.items.findIndex(
-    (row) => (row.item.messageId ?? row.item.id) === input.throughEntryId,
+  const anchorIndex = findCursorEndIndex(
+    input.items,
+    decodeThreadHistoryCursor(input.cursor),
+    input.resolvedCursorItemId,
   );
+  const targetIndex = input.items.findIndex((row) => {
+    const candidate = row.item.messageId ?? row.item.id;
+    return candidate !== undefined && matchesHistoryEntryId(candidate, input.throughEntryId!);
+  });
   if (targetIndex < 0 || targetIndex >= anchorIndex) return policy;
   // The page stops at the user turn that holds the target.
   const turns = input.items
@@ -1051,11 +1184,14 @@ export function selectHistoryPageFromCursor<Row extends HistoryRow>(input: {
   readonly exclusiveEndIndex?: number | undefined;
   /** Set when `items` holds only the newest part of the history. */
   readonly prefix?: ThreadHistoryPrefix | undefined;
+  readonly resolvedCursorItemId?: string | undefined;
 }): SelectTimelinePageResult<Row> {
   const decoded = decodeThreadHistoryCursor(input.cursor);
   return selectOlderTimelinePage({
     items: input.items,
-    exclusiveEndIndex: input.exclusiveEndIndex ?? findCursorEndIndex(input.items, decoded),
+    exclusiveEndIndex:
+      input.exclusiveEndIndex ??
+      findCursorEndIndex(input.items, decoded, input.resolvedCursorItemId),
     snapshotSequence: input.snapshotSequence,
     ...(input.rowEncodedBytes === undefined ? {} : { rowEncodedBytes: input.rowEncodedBytes }),
     policy: olderHistoryPagePolicy(input),

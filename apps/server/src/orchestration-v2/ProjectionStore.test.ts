@@ -15385,6 +15385,480 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.isTrue(selExpandedIds.has(String(selIntermediate.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSubstantive.itemId)));
         assert.isFalse(selExpandedIds.has(String(selSignoff.itemId)));
+
+        // 7. Oversized provider turn item IDs (>28 KB Gemini __thought__ signatures) stay within the
+        // 4,096-char cursor limit and page via SQLite windows without whole-thread scans.
+        const oversizedThread = ThreadId.make("thread:defer-inv:oversized-ids");
+        yield* createThread(oversizedThread, "Oversized thought item IDs");
+        ord = 1;
+        const addOversizedWork = (
+          threadId: ThreadId,
+          runId: RunId,
+          nodeId: NodeId,
+          ordinal: number,
+        ) => {
+          const itemId = TurnItemId.make(
+            `turn-item:provider:pi:native-item:call_${ordinal}__thought__${ordinal === 8 ? "中".repeat(440) : ordinal === 12 ? `a\0${"🧪".repeat(600)}` : "A".repeat(6_000)}`,
+          );
+          return store
+            .apply({
+              id: nextEventId(),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              nodeId,
+              driver,
+              providerInstanceId,
+              occurredAt: now,
+              payload: {
+                id: itemId,
+                type: "command_execution",
+                threadId,
+                runId,
+                nodeId,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status: "completed",
+                title: `cmd ${ordinal}`,
+                input: "echo",
+                output: "ok",
+                exitCode: 0,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            })
+            .pipe(Effect.as(itemId));
+        };
+
+        const allOversizedWorkIds: Array<string> = [];
+        for (let r = 1; r <= 4; r += 1) {
+          const rId = RunId.make(`run:defer-inv:oversized:${r}`);
+          const nId = NodeId.make(`node:defer-inv:oversized:${r}`);
+          const pId = MessageId.make(`msg:defer-inv:oversized:${r}:u`);
+          yield* createCompletedRun(oversizedThread, rId, nId, pId, r);
+          yield* addUserPrompt(oversizedThread, rId, nId, pId, ord++, `Oversized run ${r}`);
+          if (r < 4) {
+            for (let i = 0; i < (r === 2 ? 1000 : 155); i += 1) {
+              const id = yield* addOversizedWork(oversizedThread, rId, nId, ord++);
+              allOversizedWorkIds.push(String(id));
+            }
+          }
+          yield* addAssistant(oversizedThread, rId, nId, ord++, `Finished run ${r}.`);
+        }
+
+        const oversizedWin = yield* store.getThreadSnapshotWindow(oversizedThread, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: 2,
+          deferWork: "turn",
+        });
+        const boundedOversized = buildBoundedThreadProjection({
+          projection: oversizedWin.projection,
+          snapshotSequence: oversizedWin.snapshotSequence,
+          policy: { ...THREAD_HISTORY_PAGE_POLICY, maxUserTurns: 2 },
+        });
+        assert.isTrue(boundedOversized.hasMoreHistory);
+        assert.isNotNull(boundedOversized.historyCursor);
+        assert.isAtMost(boundedOversized.historyCursor!.length, 1_024);
+
+        const oversizedFold = boundedOversized.projection.visibleTurnItems.find(
+          (row) => row.item.deferredWork !== undefined,
+        );
+        assert.isDefined(oversizedFold?.item.deferredWork);
+        assert.isAtMost(oversizedFold!.item.deferredWork!.cursor.length, 1_024);
+
+        const oversizedTrace = traceSqlStatements();
+        const { compactHistoryEntryId, compactHistoryUrlEntryId } = yield* Effect.promise(
+          () => import("@t3tools/shared/compactHistoryEntryId"),
+        );
+        assert.isAbove(String(oversizedFold!.sourceItemId).length, 6_000);
+        const compactAnchorId = compactHistoryEntryId(String(oversizedFold!.sourceItemId));
+        assert.isAtMost(compactAnchorId.length, 320);
+        let workCursor: string | null = oversizedFold!.item.deferredWork!.cursor;
+        let workPages = 0;
+        const expandedWorkIds = new Set<string>();
+        while (workCursor !== null) {
+          assert.isAtMost(workCursor.length, 1_024);
+          const workPage: OrchestrationV2ThreadHistoryPage = yield* store
+            .getThreadHistoryPage(oversizedThread, workCursor, compactAnchorId, false, "work")
+            .pipe(Effect.withTracer(oversizedTrace.tracer));
+          for (const row of workPage.items) {
+            expandedWorkIds.add(String(row.sourceItemId));
+          }
+          workPages += 1;
+          workCursor = workPage.hasMoreHistory ? workPage.nextCursor : null;
+        }
+        assert.strictEqual(workPages, 2);
+        assert.strictEqual(expandedWorkIds.size, 155);
+        assert.isTrue(expandedWorkIds.has(String(oversizedFold!.sourceItemId)));
+
+        let oversizedCursor: string | null = boundedOversized.historyCursor;
+        let oversizedPages = 0;
+        while (oversizedCursor !== null) {
+          assert.isAtMost(oversizedCursor.length, 1_024);
+          const page: OrchestrationV2ThreadHistoryPage = yield* store
+            .getThreadHistoryPage(
+              oversizedThread,
+              oversizedCursor,
+              undefined,
+              false,
+              "deferred-turns",
+            )
+            .pipe(Effect.withTracer(oversizedTrace.tracer));
+          const pageFolds = page.items.filter((row) => row.item.deferredWork !== undefined);
+          assert.lengthOf(pageFolds, 2);
+          for (const fold of pageFolds) {
+            assert.isAtMost(fold.item.deferredWork!.cursor.length, 1_024);
+          }
+          oversizedPages += 1;
+          oversizedCursor = page.hasMoreHistory ? page.nextCursor : null;
+        }
+        assert.strictEqual(oversizedPages, 1);
+        // Jump-to-message (`throughEntryId` without `work` view) resolves compact hashes on oversized items
+        // and retains the folded target item inline across both deferred-turns and detached-turns modes.
+        const jumpTargetId = allOversizedWorkIds[10]!;
+        const compactJumpTarget = compactHistoryEntryId(jumpTargetId);
+        const compactJumpPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactJumpTarget,
+            false,
+            "deferred-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          compactJumpPage.items.some((row) => String(row.sourceItemId) === jumpTargetId),
+        );
+
+        const compactDetachedJumpPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactJumpTarget,
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          compactDetachedJumpPage.items.some((row) => String(row.sourceItemId) === jumpTargetId),
+        );
+        assert.isTrue(compactDetachedJumpPage.detached);
+
+        const urlCompactOnlyTargetId = allOversizedWorkIds.find((id) => id.length < 512)!;
+        assert.isAbove(urlCompactOnlyTargetId.length, 256);
+        assert.strictEqual(compactHistoryEntryId(urlCompactOnlyTargetId), urlCompactOnlyTargetId);
+        const urlCompactTarget = compactHistoryUrlEntryId(urlCompactOnlyTargetId);
+        const urlCompactDetachedPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            urlCompactTarget,
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          urlCompactDetachedPage.items.some(
+            (row) => String(row.sourceItemId) === urlCompactOnlyTargetId,
+          ),
+        );
+        assert.isTrue(urlCompactDetachedPage.detached);
+
+        const multiBatchDetachedTargetId = allOversizedWorkIds[100]!;
+        const multiBatchDetachedPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactHistoryUrlEntryId(multiBatchDetachedTargetId),
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          multiBatchDetachedPage.items.some(
+            (row) => String(row.sourceItemId) === multiBatchDetachedTargetId,
+          ),
+        );
+        assert.isTrue(multiBatchDetachedPage.detached);
+
+        const olderDeferredPage: OrchestrationV2ThreadHistoryPage =
+          yield* store.getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            undefined,
+            false,
+            "deferred-turns",
+          );
+        const run2AnchorId = allOversizedWorkIds[155]!;
+        const run2AnchorRow = olderDeferredPage.items.find(
+          (row) => String(row.sourceItemId) === run2AnchorId,
+        );
+        assert.isDefined(run2AnchorRow?.item.deferredWork);
+        const rawWorkCursorPayload = JSON.parse(
+          Buffer.from(run2AnchorRow.item.deferredWork.cursor, "base64url").toString("utf8"),
+        ) as Record<string, unknown>;
+        delete rawWorkCursorPayload.ao;
+        const legacyWorkCursorWithoutAo = Buffer.from(
+          JSON.stringify(rawWorkCursorPayload),
+          "utf8",
+        ).toString("base64url");
+        const multiBatchWindowWorkPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            legacyWorkCursorWithoutAo,
+            compactHistoryUrlEntryId(run2AnchorId),
+            false,
+            "work",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isNotEmpty(multiBatchWindowWorkPage.items);
+
+        const deepBatchTargetId = allOversizedWorkIds[500]!;
+        const deepBatchPage: OrchestrationV2ThreadHistoryPage = yield* store
+          .getThreadHistoryPage(
+            oversizedThread,
+            boundedOversized.historyCursor!,
+            compactHistoryUrlEntryId(deepBatchTargetId),
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(oversizedTrace.tracer));
+        assert.isTrue(
+          deepBatchPage.items.some((row) => String(row.sourceItemId) === deepBatchTargetId),
+        );
+
+        // Literal compact-token IDs in another run never collide with oversized hashed items.
+        const literalCollisionRun = RunId.make("run:oversized:literal-collision");
+        const literalCollisionNode = NodeId.make("node:oversized:literal-collision");
+        const literalPromptId = MessageId.make("msg:oversized:literal-collision:u");
+        const literalCompactTokenId = compactHistoryEntryId(allOversizedWorkIds[0]!);
+        yield* createCompletedRun(
+          oversizedThread,
+          literalCollisionRun,
+          literalCollisionNode,
+          literalPromptId,
+          5,
+        );
+        yield* addUserPrompt(
+          oversizedThread,
+          literalCollisionRun,
+          literalCollisionNode,
+          literalPromptId,
+          ord++,
+          "Literal token turn",
+        );
+        const literalRunWorkIds = [
+          literalCompactTokenId,
+          ...Array.from({ length: 154 }, (_, i) => `literal-run-work-${i + 2}`),
+        ];
+        for (const itemSuffix of literalRunWorkIds) {
+          yield* store.apply({
+            id: nextEventId(),
+            type: "turn-item.updated",
+            threadId: oversizedThread,
+            runId: literalCollisionRun,
+            nodeId: literalCollisionNode,
+            driver,
+            providerInstanceId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(itemSuffix),
+              type: "command_execution",
+              threadId: oversizedThread,
+              runId: literalCollisionRun,
+              nodeId: literalCollisionNode,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: ord++,
+              status: "completed",
+              title: "echo literal",
+              input: "echo literal",
+              output: "ok",
+              exitCode: 0,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          });
+        }
+        yield* addAssistant(
+          oversizedThread,
+          literalCollisionRun,
+          literalCollisionNode,
+          ord++,
+          "Finished literal run.",
+        );
+        const literalFollowRun = RunId.make("run:oversized:literal-follow");
+        const literalFollowNode = NodeId.make("node:oversized:literal-follow");
+        const literalFollowPrompt = MessageId.make("msg:oversized:literal-follow:u");
+        yield* createCompletedRun(
+          oversizedThread,
+          literalFollowRun,
+          literalFollowNode,
+          literalFollowPrompt,
+          6,
+        );
+        yield* addUserPrompt(
+          oversizedThread,
+          literalFollowRun,
+          literalFollowNode,
+          literalFollowPrompt,
+          ord++,
+          "Follow-up turn",
+        );
+        yield* addAssistant(
+          oversizedThread,
+          literalFollowRun,
+          literalFollowNode,
+          ord++,
+          "Follow-up done.",
+        );
+        const afterLiteralWin = yield* store.getThreadSnapshotWindow(oversizedThread, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: 2,
+          deferWork: "turn",
+        });
+        const afterLiteralBounded = buildBoundedThreadProjection({
+          projection: afterLiteralWin.projection,
+          snapshotSequence: afterLiteralWin.snapshotSequence,
+          policy: { ...THREAD_HISTORY_PAGE_POLICY, maxUserTurns: 2 },
+        });
+        const literalFold = afterLiteralBounded.projection.visibleTurnItems.find(
+          (row) => String(row.sourceItemId) === literalCompactTokenId,
+        );
+        assert.isDefined(literalFold?.item.deferredWork);
+        for (const queryId of [
+          compactHistoryUrlEntryId(literalCompactTokenId),
+          literalCompactTokenId,
+        ]) {
+          let litWorkCursor: string | null = literalFold.item.deferredWork.cursor;
+          const litExpandedIds: Array<string> = [];
+          while (litWorkCursor !== null) {
+            const literalExpanded: OrchestrationV2ThreadHistoryPage =
+              yield* store.getThreadHistoryPage(
+                oversizedThread,
+                litWorkCursor,
+                queryId,
+                false,
+                "work",
+              );
+            litExpandedIds.unshift(...literalExpanded.items.map((row) => String(row.sourceItemId)));
+            litWorkCursor = literalExpanded.hasMoreHistory ? literalExpanded.nextCursor : null;
+          }
+          assert.deepEqual(litExpandedIds, literalRunWorkIds);
+        }
+
+        // 4,096 distinct 28 KB tool IDs (~112 MiB of ID text) resolve via PK prefix seek in 1 SQLite batch.
+        const scaleThread = ThreadId.make("thread:defer-inv:4096-28kb");
+        yield* createThread(scaleThread, "4096 x 28KB tool IDs");
+        const scaleRunOld = RunId.make("run:scale:old");
+        const scaleNodeOld = NodeId.make("node:scale:old");
+        const scalePromptOld = MessageId.make("msg:scale:old:u");
+        const scaleRunNew = RunId.make("run:scale:new");
+        const scaleNodeNew = NodeId.make("node:scale:new");
+        const scalePromptNew = MessageId.make("msg:scale:new:u");
+        yield* createCompletedRun(scaleThread, scaleRunOld, scaleNodeOld, scalePromptOld, 1);
+        yield* addUserPrompt(
+          scaleThread,
+          scaleRunOld,
+          scaleNodeOld,
+          scalePromptOld,
+          1,
+          "Scale old",
+        );
+        const pad28k = "A".repeat(28_000);
+        const target4096Id = `turn-item:provider:pi:native-item:call_2__thought__${pad28k}`;
+        const rawSql = yield* SqlClient.SqlClient;
+        yield* rawSql.withTransaction(
+          Effect.gen(function* () {
+            for (let index = 0; index < 4_096; index += 1) {
+              const rowOrd = index + 2;
+              const id = `turn-item:provider:pi:native-item:call_${rowOrd}__thought__${pad28k}`;
+              const payloadJson = JSON.stringify({
+                id,
+                type: "command_execution",
+                threadId: scaleThread,
+                runId: scaleRunOld,
+                nodeId: scaleNodeOld,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: rowOrd,
+                status: "completed",
+                title: "echo ok",
+                input: "echo ok",
+                output: "ok",
+                exitCode: 0,
+                startedAt: "2026-03-27T08:00:00.000Z",
+                completedAt: "2026-03-27T08:00:01.000Z",
+                updatedAt: "2026-03-27T08:00:01.000Z",
+              });
+              yield* rawSql`
+                INSERT INTO orchestration_v2_projection_turn_items (
+                  turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id, parent_item_id, ordinal, type, status, updated_at, payload_json
+                ) VALUES (
+                  ${id}, ${scaleThread}, ${scaleRunOld}, ${scaleNodeOld}, ${null}, ${null}, ${null}, ${rowOrd}, ${"command_execution"}, ${"completed"}, ${"2026-03-27T08:00:01.000Z"}, ${payloadJson}
+                )`;
+            }
+          }),
+        );
+        yield* addAssistant(scaleThread, scaleRunOld, scaleNodeOld, 4_098, "Scale old done.");
+        yield* createCompletedRun(scaleThread, scaleRunNew, scaleNodeNew, scalePromptNew, 2);
+        yield* addUserPrompt(
+          scaleThread,
+          scaleRunNew,
+          scaleNodeNew,
+          scalePromptNew,
+          4_099,
+          "Scale new",
+        );
+        yield* addAssistant(scaleThread, scaleRunNew, scaleNodeNew, 4_100, "Scale new done.");
+
+        const scaleWin = yield* store.getThreadSnapshotWindow(scaleThread, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          userTurnLimit: 1,
+          deferWork: "turn",
+        });
+        const scaleBounded = buildBoundedThreadProjection({
+          projection: scaleWin.projection,
+          snapshotSequence: scaleWin.snapshotSequence,
+          policy: { ...THREAD_HISTORY_PAGE_POLICY, maxUserTurns: 1 },
+        });
+        assert.isNotNull(scaleBounded.historyCursor);
+        const scaleTrace = traceSqlStatements();
+        const scaleJumpPage = yield* store
+          .getThreadHistoryPage(
+            scaleThread,
+            scaleBounded.historyCursor!,
+            compactHistoryUrlEntryId(target4096Id),
+            false,
+            "detached-turns",
+          )
+          .pipe(Effect.withTracer(scaleTrace.tracer));
+        assert.isTrue(scaleJumpPage.detached);
+        assert.isTrue(scaleJumpPage.items.some((row) => String(row.sourceItemId) === target4096Id));
+        const prefixSeekBatches = scaleTrace.statements.filter(
+          (stmt) => stmt.includes("turn_item_id >= ?") || stmt.includes("turn_item_id > ?"),
+        );
+        assert.lengthOf(prefixSeekBatches, 1);
+
+        assert.isEmpty(
+          oversizedTrace.statements.filter(
+            (stmt) =>
+              (/FROM orchestration_v2_projection_turn_items(\s+AS item)?\s+WHERE (item\.)?thread_id = \?\s*(ORDER BY|$)/.test(
+                stmt,
+              ) &&
+                !/\bLIMIT\b/.test(stmt)) ||
+              (stmt.includes("OCTET_LENGTH") && !/\bLIMIT\b/.test(stmt)),
+          ),
+        );
       }),
   );
 });

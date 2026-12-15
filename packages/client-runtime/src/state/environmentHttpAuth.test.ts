@@ -55,6 +55,7 @@ import { fetchEnvironmentThreadTranscript } from "./threadTranscriptHttp.ts";
 import { fetchEnvironmentBoundedThreadSnapshot } from "./boundedThreadSnapshotHttp.ts";
 import * as BoundedThreadSnapshotHttp from "./boundedThreadSnapshotHttp.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
+import { compactHistoryUrlEntryId } from "@t3tools/shared/compactHistoryEntryId";
 import { v2Projection } from "./orchestrationV2TestFixtures.ts";
 
 const encodeBoundedSnapshot = Schema.encodeSync(OrchestrationV2ThreadBoundedSnapshot);
@@ -813,5 +814,182 @@ describe("authenticated environment HTTP requests", () => {
         yield* TestClock.adjust("5 seconds");
         yield* Deferred.await(lookupInterrupted);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "gates compact throughEntryId encoding on server cursor capability while keeping legacy hosts raw",
+    () =>
+      Effect.gen(function* () {
+        const encodeCursor = (payload: Record<string, unknown>) =>
+          btoa(JSON.stringify(payload)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+        const compactCapableCursor = encodeCursor({
+          v: 1,
+          ch: 1,
+          seq: 1,
+          st: "t",
+          si: "i",
+          p: 0,
+        });
+        const legacyOrbitCursor = encodeCursor({
+          v: 1,
+          seq: 1,
+          st: "t",
+          si: "i",
+          p: 0,
+        });
+
+        const harness = makeHarness(() => Response.json(THREAD_HISTORY));
+        const oversizedEntryId = `turn-item:provider:pi:native-item:call_1__thought__${"A".repeat(28_000)}`;
+        const result = yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: compactCapableCursor,
+          throughEntryId: oversizedEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+
+        expect(result).toEqual(THREAD_HISTORY);
+        expect(harness.calls).toHaveLength(1);
+        const url = new URL(harness.calls[0]!.url);
+        expect(url.searchParams.get("throughEntryId")).toBe(
+          compactHistoryUrlEntryId(oversizedEntryId),
+        );
+        expect(url.href.length).toBeLessThan(1_024);
+
+        const cjkEntryId = `turn-item:provider:pi:native-item:${"中".repeat(900)}`;
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: compactCapableCursor,
+          throughEntryId: cjkEntryId,
+        }).pipe(Effect.provide(harness.httpLayer));
+        const cjkUrl = new URL(harness.calls[1]!.url);
+        expect(cjkUrl.searchParams.get("throughEntryId")).toBe(
+          compactHistoryUrlEntryId(cjkEntryId),
+        );
+        expect(cjkUrl.href.length).toBeLessThan(1_024);
+
+        const literalCompactToken = compactHistoryUrlEntryId(oversizedEntryId);
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: compactCapableCursor,
+          throughEntryId: literalCompactToken,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[2]!.url).searchParams.get("throughEntryId")).toBe(
+          `~thraw:${literalCompactToken}`,
+        );
+
+        const ascii300EntryId = `turn-item:provider:pi:native-item:${"s".repeat(266)}`;
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: ascii300EntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[3]!.url).searchParams.get("throughEntryId")).toBe(
+          ascii300EntryId,
+        );
+
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: cjkEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[4]!.url).searchParams.get("throughEntryId")).toBe(cjkEntryId);
+
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: literalCompactToken,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        expect(new URL(harness.calls[5]!.url).searchParams.get("throughEntryId")).toBe(
+          literalCompactToken,
+        );
+        const cjkWithSpacesEntryId = `turn-item:provider:pi:native-item:${"中 ".repeat(1_100)}${"中".repeat(400)}`;
+        const legacyServerHarness: ReturnType<typeof makeHarness> = makeHarness((callNumber) => {
+          const rawUrl = legacyServerHarness.calls[callNumber - 1]!.url;
+          const url = new URL(rawUrl);
+          if (rawUrl.length > 16_384) {
+            return new Response(null, {
+              status: 431,
+              statusText: "Request Header Fields Too Large",
+            });
+          }
+          return url.searchParams.get("throughEntryId") === cjkWithSpacesEntryId
+            ? Response.json(THREAD_HISTORY)
+            : new Response(JSON.stringify({ message: "legacy target mismatch" }), { status: 400 });
+        });
+        const legacyResolved = yield* fetchEnvironmentThreadHistoryPage({
+          ...legacyServerHarness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: cjkWithSpacesEntryId,
+          view: "work",
+        }).pipe(Effect.provide(legacyServerHarness.httpLayer));
+        expect(legacyResolved).toEqual(THREAD_HISTORY);
+        expect(new URL(legacyServerHarness.calls[0]!.url).searchParams.get("throughEntryId")).toBe(
+          cjkWithSpacesEntryId,
+        );
+
+        const borderlineCjk1800EntryId = `turn-item:provider:pi:native-item:${"中".repeat(1_800)}`;
+        const compactTokenFor1800 = compactHistoryUrlEntryId(borderlineCjk1800EntryId, {
+          serverSupportsCompact: true,
+        });
+        const upgradedBehindLegacyCursorHarness: ReturnType<typeof makeHarness> = makeHarness(
+          (callNumber) => {
+            const rawUrl = upgradedBehindLegacyCursorHarness.calls[callNumber - 1]!.url;
+            if (rawUrl.length > 16_384) {
+              return new Response(null, {
+                status: 431,
+                statusText: "Request Header Fields Too Large",
+              });
+            }
+            const received = new URL(rawUrl).searchParams.get("throughEntryId");
+            return received === compactTokenFor1800
+              ? Response.json(THREAD_HISTORY)
+              : new Response(JSON.stringify({ message: "unexpected token" }), { status: 400 });
+          },
+        );
+        const retriedOn431 = yield* fetchEnvironmentThreadHistoryPage({
+          ...upgradedBehindLegacyCursorHarness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: borderlineCjk1800EntryId,
+          view: "work",
+        }).pipe(Effect.provide(upgradedBehindLegacyCursorHarness.httpLayer));
+        expect(retriedOn431).toEqual(THREAD_HISTORY);
+        expect(upgradedBehindLegacyCursorHarness.calls).toHaveLength(2);
+        expect(
+          new URL(upgradedBehindLegacyCursorHarness.calls[0]!.url).searchParams.get(
+            "throughEntryId",
+          ),
+        ).toBe(borderlineCjk1800EntryId);
+        expect(
+          new URL(upgradedBehindLegacyCursorHarness.calls[1]!.url).searchParams.get(
+            "throughEntryId",
+          ),
+        ).toBe(compactTokenFor1800);
+
+        const over16kCjkEntryId = `turn-item:provider:pi:native-item:${"中".repeat(2_000)}`;
+        yield* fetchEnvironmentThreadHistoryPage({
+          ...harness.input,
+          threadId: THREAD.projection.thread.id,
+          cursor: legacyOrbitCursor,
+          throughEntryId: over16kCjkEntryId,
+          view: "work",
+        }).pipe(Effect.provide(harness.httpLayer));
+        const over16kLegacyUrl = new URL(harness.calls[6]!.url);
+        expect(over16kLegacyUrl.href.length).toBeLessThan(1_024);
+        expect(over16kLegacyUrl.searchParams.get("throughEntryId")).toBe(
+          compactHistoryUrlEntryId(over16kCjkEntryId, { serverSupportsCompact: false }),
+        );
+      }),
   );
 });

@@ -214,7 +214,9 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
-  next.exec("PRAGMA cache_size = -32000;");
+  // Reader workers skip layer setup SQL, so apply per-connection temp and cache pragmas here.
+  next.exec("PRAGMA temp_store = MEMORY;");
+  next.exec("PRAGMA cache_size = -64000;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -793,11 +795,20 @@ const make = Effect.fn("makeWithDatabase")(function* (
   const makeConnection = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const db = yield* Effect.try({
-      try: () =>
-        new NodeSqlite.DatabaseSync(options.filename, {
+      try: () => {
+        const instance = new NodeSqlite.DatabaseSync(options.filename, {
           readOnly: options.readonly ?? false,
           allowExtension: false,
-        }),
+        });
+        try {
+          instance.exec("PRAGMA temp_store = MEMORY;");
+          instance.exec("PRAGMA cache_size = -64000;");
+          return instance;
+        } catch (error) {
+          instance.close();
+          throw error;
+        }
+      },
       catch: (cause) =>
         new SqlError({
           reason: classifyError(cause, "Failed to open database", "open"),
