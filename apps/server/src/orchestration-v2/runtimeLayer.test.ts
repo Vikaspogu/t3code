@@ -8112,7 +8112,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         branch: null,
         worktreePath: process.cwd(),
       });
-      const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
+      const send = (
+        key: string,
+        createdBy: "user" | "agent",
+        start: boolean,
+        selection: { modelSelection?: ModelSelection; scheduledTaskId?: ScheduledTaskId } = {
+          modelSelection,
+        },
+      ) =>
         orchestrator.dispatch({
           type: "message.dispatch",
           createdBy,
@@ -8122,7 +8129,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           messageId: MessageId.make(`${threadId}:message:${key}`),
           text: key,
           attachments: [],
-          modelSelection,
+          ...selection,
           dispatchMode: { type: start ? "start_immediately" : "queue_after_active" },
         });
       const runFor = (key: string) =>
@@ -9004,13 +9011,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
-  it.effect.each([{ instanceId: alternateInstanceId, model: "gpt-5.5" }])(
-    "starts a queued scheduled delivery on a selection set while it waited: %j",
-    (newerSelection) =>
+  it.effect.each([false, true])(
+    "keeps a manual selection made while a schedule waited, with scheduled override: %j",
+    (pinned) =>
       Effect.gen(function* () {
+        const newerSelection = { instanceId: alternateInstanceId, model: "gpt-5.5" };
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadId = ThreadId.make(
-          `runtime-layer-queued-scheduled-selection-${newerSelection.instanceId}-${"options" in newerSelection}`,
+          `runtime-layer-queued-scheduled-selection-${newerSelection.instanceId}-${pinned}`,
         );
         const scheduledMessageId = MessageId.make(`${threadId}:scheduled`);
         yield* orchestrator.dispatch({
@@ -9040,7 +9048,6 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           creationSource: "web",
         });
         const active = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-        // Bound scheduled tasks send like ScheduledTaskService: no model of their own.
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           commandId: CommandId.make(`${threadId}:scheduled`),
@@ -9048,6 +9055,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           messageId: scheduledMessageId,
           scheduledTaskId: ScheduledTaskId.make(`${threadId}:task`),
           text: "Scheduled prompt",
+          ...(pinned ? { modelSelection } : {}),
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
           createdBy: "user",
@@ -9081,14 +9089,80 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const after = yield* orchestrator.getThreadProjection(threadId);
         const delivered = after.runs.find((run) => run.userMessageId === scheduledMessageId)!;
         assert.equal(delivered.status, "starting");
-        assert.deepEqual(delivered.modelSelection, newerSelection);
+        const expected = pinned ? modelSelection : newerSelection;
+        assert.deepEqual(delivered.modelSelection, expected);
         assert.equal(
           after.attempts.find((attempt) => attempt.id === delivered.activeAttemptId)
             ?.providerInstanceId,
-          newerSelection.instanceId,
+          expected.instanceId,
         );
         assert.deepEqual(after.thread.modelSelection, newerSelection);
         assert.equal(after.thread.providerInstanceId, newerSelection.instanceId);
+      }),
+  );
+
+  it.effect.each([false, true])(
+    "returns from a scheduled override to the manual picker, pinned: %j",
+    (pinned) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`scheduled-temporary-selection-${pinned}`);
+        const scheduled = { instanceId: alternateInstanceId, model: "gpt-5.5" };
+        const { send, runFor, end } = yield* queueTestThread(threadId);
+        const override = {
+          scheduledTaskId: ScheduledTaskId.make("task:override"),
+          modelSelection: scheduled,
+        };
+        yield* send("first", "user", true, override);
+        yield* send("second", "user", false, override);
+        yield* send("manual", "user", false, pinned ? { modelSelection } : {});
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(projection.thread.modelSelection, modelSelection);
+        assert.equal(projection.thread.providerInstanceId, modelSelection.instanceId);
+        assert.deepEqual(
+          projection.runs.map((run) => run.modelSelection),
+          [scheduled, scheduled, modelSelection],
+        );
+        // Keep the scheduled session through the next occurrence, then release it for the manual turn.
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const sessionId = ProviderSessionId.make(threadId);
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make(sessionId),
+              type: "provider-session.attached",
+              threadId,
+              providerInstanceId: scheduled.instanceId,
+              occurredAt: now,
+              payload: {
+                id: sessionId,
+                driver,
+                providerInstanceId: scheduled.instanceId,
+                status: "ready",
+                cwd: process.cwd(),
+                model: scheduled.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+            },
+          ],
+        });
+        yield* end("first", "completed");
+        yield* orchestrator.resumeQueuedRuns;
+        assert.equal((yield* runFor("second")).status, "starting");
+        assert.deepEqual(
+          (yield* orchestrator.getThreadProjection(threadId)).providerSessions.map(
+            (session) => session.id,
+          ),
+          [sessionId],
+        );
+        yield* end("second", "completed");
+        yield* orchestrator.resumeQueuedRuns;
+        assert.equal((yield* runFor("manual")).status, "starting");
+        assert.isEmpty((yield* orchestrator.getThreadProjection(threadId)).providerSessions);
       }),
   );
 

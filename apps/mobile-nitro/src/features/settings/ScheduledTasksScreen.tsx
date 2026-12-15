@@ -505,7 +505,7 @@ function ScheduledTaskEditor(props: {
 
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
-  // Bound runs use the thread's current model, so the locked row shows that one.
+  // Without a default, bound runs use the thread's current model.
   const shownSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
   const modelOptions = buildModelOptions(config, shownSelection, draft.projectId);
@@ -828,10 +828,10 @@ function ScheduledTaskEditor(props: {
           }
         />
         <ValueRow
-          label={m(msg("Model"))}
+          label={m(msg("Model if no default is set"))}
           value={modelLabel}
           chevron="right"
-          // The saved selection only seeds new threads; bound runs use the thread's own model.
+          // The saved selection only seeds new threads; bound runs ignore it.
           disabled={disabled || draft.threadId !== null}
           onPress={() =>
             openModelPickerForDraft({

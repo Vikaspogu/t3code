@@ -28,6 +28,7 @@ export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
+  options?: { readonly requireReset?: boolean },
 ) {
   const windows = provider?.usageLimits?.windows ?? [];
   const exhausted = windows.filter(
@@ -37,9 +38,9 @@ export function exhaustedUsageWindow(
       (model === undefined ||
         window.providerIds === undefined ||
         window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+      (window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))
+        ? Date.parse(window.resetsAt) > now
+        : !options?.requireReset),
   );
   if (model === undefined) return exhausted[0];
   switch (provider?.driver) {
