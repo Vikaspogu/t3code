@@ -1,3 +1,4 @@
+import { EnvironmentId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
@@ -109,12 +110,41 @@ describe("mobile connection storage", () => {
     vi.clearAllMocks();
   });
 
+  it("distinguishes fresh setup from a previously paired, unpinned device", async () => {
+    expect((await loadPreferences()).openItemsEnvironmentId).toBeNull();
+    await mocks.setItemAsync("t3code.connection-catalog.v1", "{}");
+    expect((await loadPreferences()).openItemsEnvironmentId).toBeNull();
+    mocks.clear();
+    await mocks.setItemAsync("t3code.connection-catalog.v1", "{}");
+    expect(await loadPreferences()).toEqual({});
+  });
+
+  it("never treats an unreadable Open items pin as a legacy combined list", async () => {
+    await mocks.setItemAsync("t3code.preferences.open-items", '{"environmentId":42}');
+    await savePreferencesPatch({ baseFontSize: 19 });
+    expect(await loadPreferences()).toEqual({
+      baseFontSize: 19,
+      openItemsPreferenceUnavailable: true,
+    });
+    const personal = EnvironmentId.make("personal");
+    await savePreferencesPatch({ openItemsEnvironmentId: personal });
+    expect(await loadPreferences()).toEqual({ baseFontSize: 19, openItemsEnvironmentId: personal });
+  });
+
+  it("keeps the Open items pin across reloads and unrelated preference writes", async () => {
+    const personal = EnvironmentId.make("personal");
+    await savePreferencesPatch({ openItemsEnvironmentId: personal });
+    await savePreferencesPatch({ baseFontSize: 19 });
+    expect((await loadPreferences()).openItemsEnvironmentId).toBe(personal);
+  });
+
   it("persists tab order locally and retains it when another preference changes", async () => {
     const navigationTabOrder = ["usage", "threads", "pullRequests"];
     const hiddenNavigationTabs = ["issues", "home"];
     await savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
     await savePreferencesPatch({ baseFontSize: 19 });
     await expect(loadPreferences()).resolves.toEqual({
+      openItemsEnvironmentId: null,
       navigationTabOrder,
       hiddenNavigationTabs,
       baseFontSize: 19,
@@ -123,7 +153,11 @@ describe("mobile connection storage", () => {
 
   it("falls back to secure storage when SQLite cannot save preferences", async () => {
     mocks.setDatabaseFailures(true, true);
-    await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({ baseFontSize: 19 });
+    await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({
+      baseFontSize: 19,
+      openItemsEnvironmentId: null,
+      openItemsPreferenceUnavailable: true,
+    });
     const fallback = JSON.parse(mocks.getStoredValue("t3code.preferences.fallback") ?? "") as {
       readonly payload: string;
       readonly updatedAt: number;
@@ -167,6 +201,7 @@ describe("mobile connection storage", () => {
       10,
     );
     expect(await loadPreferences()).toEqual({
+      openItemsEnvironmentId: null,
       baseFontSize: 17,
       pullRequestSavedViews: [validView],
       issueSavedViews: [validIssueView],
@@ -177,7 +212,10 @@ describe("mobile connection storage", () => {
     mocks.setPreferencesJson(JSON.stringify({ baseFontSize: 21 }), 30);
     await mocks.setItemAsync("t3code.preferences", JSON.stringify({ baseFontSize: 19 }));
 
-    await expect(loadPreferences()).resolves.toEqual({ baseFontSize: 21 });
+    await expect(loadPreferences()).resolves.toEqual({
+      baseFontSize: 21,
+      openItemsEnvironmentId: null,
+    });
     expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ baseFontSize: 21 });
   });
 });

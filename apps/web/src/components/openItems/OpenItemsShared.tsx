@@ -14,7 +14,10 @@ import {
   type OpenItem,
   type OpenItemSourceHealth,
   type OpenItemsSlackSocketStatus,
+  customOpenItemKey,
+  openItemSourceRefKey,
   type OpenItemsSourceKind,
+  type OpenItemsCustomSource,
   type ScheduledTask,
   type ScheduledTaskId,
   scheduledTaskOpenItemsSources,
@@ -37,6 +40,7 @@ import {
   HelpCircleIcon,
   MailIcon,
   RadioIcon,
+  TerminalIcon,
   RefreshCwIcon,
   Settings2Icon,
   ShieldAlertIcon,
@@ -60,13 +64,18 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useQuietThreadShell } from "../../state/entities";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { type useOpenItemActions, useOpenItemsSourceHealthClock } from "../../state/openItems";
+import {
+  type useOpenItemActions,
+  useOpenItemsSourceHealthClock,
+  useOpenItemsTargetGuard,
+} from "../../state/openItems";
 import { scheduledTasksListAtom } from "../../state/scheduledTasks";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
+import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
@@ -84,12 +93,13 @@ const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
 
 export type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 
-export const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind, string> = {
+export const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind | "custom", string> = {
   outlook: "#3b82f6",
   slack: "#a855f7",
   jira: "#14b8a6",
   github: "#64748b",
   gitlab: "#f97316",
+  custom: "currentColor",
 };
 
 type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
@@ -119,10 +129,12 @@ export function OpenItemSourceIcon({
   source,
   className,
 }: {
-  readonly source: OpenItemsSourceKind | null;
+  readonly source: OpenItemsSourceKind | "custom" | `custom:${string}` | null;
   readonly className?: string;
 }) {
   if (source === null) return <BotIcon aria-hidden className={className} />;
+  if (source === "custom" || source.startsWith("custom:"))
+    return <TerminalIcon aria-hidden className={className} />;
   if (source === "slack") return <HashIcon aria-hidden className={className} />;
   if (source === "jira") return <TicketIcon aria-hidden className={className} />;
   if (source === "outlook") return <MailIcon aria-hidden className={className} />;
@@ -248,7 +260,13 @@ export function OpenItemWorkStatusBadge({
 
 const OPEN_ITEM_T3_AGENT_COLOR = "#8b5cf6";
 
-export function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSourceKind | null }) {
+export function OpenItemSourceBadge({
+  source,
+  label,
+}: {
+  readonly source: OpenItemsSourceKind | "custom" | null;
+  readonly label: string | null;
+}) {
   const gt = useGT();
   const color = source === null ? OPEN_ITEM_T3_AGENT_COLOR : OPEN_ITEM_SOURCE_COLORS[source];
   return (
@@ -259,7 +277,7 @@ export function OpenItemSourceBadge({ source }: { readonly source: OpenItemsSour
       style={{ "--label": color } as CSSProperties}
     >
       <OpenItemSourceIcon source={source} />
-      {source === null ? gt`T3 agent` : OPEN_ITEM_SOURCE_NAMES[source]}
+      {label ?? gt`T3 agent`}
     </Badge>
   );
 }
@@ -471,6 +489,10 @@ export function OpenItemSnoozeMenu({
 
 const failureMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const upsertScheduledTaskPermissionsAtom = environmentAtomList(
+  "web-open-items-upsert-task-permissions",
+  serverEnvironment.upsertScheduledTask.permissionAtom,
+);
 const runScheduledTaskPermissionsAtom = environmentAtomList(
   "web-open-items-run-task-permissions",
   serverEnvironment.runScheduledTaskNow.permissionAtom,
@@ -528,7 +550,9 @@ function OpenItemsSourceHealthBody({
   const environments = useEnvironmentIdentities();
   const targetEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
   const targetKey = environmentIdsKey(targetEnvironmentIds);
+  const isCurrent = useOpenItemsTargetGuard(targetKey);
   const queries = useAtomValue(scheduledTasksListAtom(targetKey));
+  const upsertPermissions = useAtomValue(upsertScheduledTaskPermissionsAtom(targetKey));
   const runPermissions = useAtomValue(runScheduledTaskPermissionsAtom(targetKey));
   const retryPermissions = useAtomValue(retryOpenItemSourcePermissionsAtom(targetKey));
   const run = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
@@ -544,12 +568,16 @@ function OpenItemsSourceHealthBody({
 
   const entries: Array<{ readonly environmentId: EnvironmentId; readonly task: ScheduledTask }> =
     [];
+  const editableEnvironmentIds: EnvironmentId[] = [];
   let anyLoaded = false;
   for (let index = 0; index < targetEnvironmentIds.length; index += 1) {
     const envId = targetEnvironmentIds[index]!;
     const query = queries[index];
     const taskList = query === undefined ? null : AsyncResult.getOrElse(query, () => null);
-    if (taskList !== null) anyLoaded = true;
+    if (taskList !== null) {
+      anyLoaded = true;
+      if (upsertPermissions[index] === true) editableEnvironmentIds.push(envId);
+    }
     for (const task of taskList?.tasks ?? NO_TASKS) {
       if (task.openItemsEnabled === true) entries.push({ environmentId: envId, task });
     }
@@ -561,41 +589,42 @@ function OpenItemsSourceHealthBody({
   const canRetryByEnv = new Map(
     targetEnvironmentIds.map((id, index) => [id, retryPermissions[index] === true]),
   );
-  const environmentLabelById = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label]),
-  );
   const showEnvironmentLabel = targetEnvironmentIds.length > 1;
+  const identities = environments.map((environment) => ({ ...environment, displayUrl: null }));
+  const environmentLabel = (envId: EnvironmentId) => {
+    const identity = identities.find((environment) => environment.environmentId === envId);
+    return identity ? settingsScopeEnvironmentLabel(identity, identities) : envId;
+  };
   const runnable = entries.filter(
     ({ environmentId: envId, task }) =>
       task.enabled && task.lastRunStatus !== "running" && canRunByEnv.get(envId) === true,
   );
+
   const healthByKey = new Map<string, OpenItemSourceHealth>();
   if (sourceHealthByEnvironment !== undefined && sourceHealthByEnvironment.size > 0) {
     for (const [envId, list] of sourceHealthByEnvironment) {
       for (const entry of list) {
-        healthByKey.set(`${envId}:${entry.scheduledTaskId}:${entry.source}`, entry);
+        healthByKey.set(`${envId}:${entry.scheduledTaskId}:${openItemSourceRefKey(entry)}`, entry);
       }
     }
   } else {
     for (const entry of sourceHealth) {
-      healthByKey.set(`${entry.scheduledTaskId}:${entry.source}`, entry);
+      healthByKey.set(`${entry.scheduledTaskId}:${openItemSourceRefKey(entry)}`, entry);
     }
   }
-  const lookupHealth = (
-    envId: EnvironmentId,
-    scheduledTaskId: ScheduledTaskId,
-    source: OpenItemsSourceKind,
-  ) =>
+  const lookupHealth = (envId: EnvironmentId, scheduledTaskId: ScheduledTaskId, source: string) =>
     healthByKey.get(`${envId}:${scheduledTaskId}:${source}`) ??
     healthByKey.get(`${scheduledTaskId}:${source}`);
 
   const refresh = async () => {
+    if (!isCurrent()) return;
     setRefreshing(true);
     const results = await Promise.all(
       runnable.map(({ environmentId: envId, task }) =>
         run({ environmentId: envId, input: { id: task.id } }),
       ),
     );
+    if (!isCurrent()) return;
     setRefreshing(false);
     for (const result of results) {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) continue;
@@ -612,9 +641,10 @@ function OpenItemsSourceHealthBody({
   const retrySource = async (
     envId: EnvironmentId,
     scheduledTaskId: ScheduledTaskId,
-    source: OpenItemsSourceKind,
+    source: OpenItemsSourceKind | OpenItemsCustomSource,
   ) => {
-    const key = `${envId}:${scheduledTaskId}:${source}`;
+    if (!isCurrent()) return;
+    const key = `${envId}:${scheduledTaskId}:${sourceKey(source)}`;
     setRetryingKeys((current) => {
       const next = new Set(current);
       next.add(key);
@@ -622,8 +652,12 @@ function OpenItemsSourceHealthBody({
     });
     const result = await retryCommand({
       environmentId: envId,
-      input: { scheduledTaskId, source },
+      input:
+        typeof source === "string"
+          ? { scheduledTaskId, source }
+          : { scheduledTaskId, source: "custom", sourceId: source.id },
     });
+    if (!isCurrent()) return;
     setRetryingKeys((current) => {
       const next = new Set(current);
       next.delete(key);
@@ -633,14 +667,24 @@ function OpenItemsSourceHealthBody({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Could not retry ${{ source: OPEN_ITEM_SOURCE_NAMES[source] }}`,
+          title: gt`Could not retry ${{ source: sourceTitle(source) }}`,
           description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
     }
   };
   const Heading = heading;
-  const setupEnvironmentId = environmentId ?? targetEnvironmentIds[0] ?? null;
+  const openSourceEditor = (envId: EnvironmentId, taskId?: ScheduledTaskId) => {
+    if (!isCurrent() || !editableEnvironmentIds.includes(envId)) return;
+    onNavigate?.();
+    void navigate({
+      to: "/settings/scheduled-tasks",
+      search:
+        taskId === undefined
+          ? { environmentId: envId, setupOpenItems: true }
+          : { environmentId: envId, taskId },
+    });
+  };
   return (
     <section
       aria-label={gt`Sources`}
@@ -680,31 +724,41 @@ function OpenItemsSourceHealthBody({
       />
       {!anyLoaded ? null : entries.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 border-dashed px-3 py-2.5">
-          <p className="text-muted-foreground text-xs">
-            {gt`No sources. Turn on Send to Open items in a scheduled task.`}
-          </p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              onNavigate?.();
-              void navigate({
-                to: "/settings/scheduled-tasks",
-                ...(setupEnvironmentId !== null
-                  ? { search: { environmentId: setupEnvironmentId } }
-                  : {}),
-              });
-            }}
-          >
-            <Settings2Icon aria-hidden />
-            {gt`Set up source`}
-          </Button>
+          <p className="text-muted-foreground text-xs">{gt`No sources yet.`}</p>
+          {editableEnvironmentIds.length === 0 ? null : showEnvironmentLabel ? (
+            <Menu key={targetKey}>
+              <MenuTrigger render={<Button size="xs" variant="outline" />}>
+                <Settings2Icon aria-hidden />
+                {gt`Set up sources`}
+                <ChevronDownIcon aria-hidden />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                {editableEnvironmentIds.map((envId) => (
+                  <MenuItem key={envId} onClick={() => openSourceEditor(envId)}>
+                    {environmentLabel(envId)}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => openSourceEditor(editableEnvironmentIds[0]!)}
+            >
+              <Settings2Icon aria-hidden />
+              {gt`Set up sources`}
+            </Button>
+          )}
         </div>
       ) : (
         <ul className="grid grid-cols-1 gap-2">
           {entries.map(({ environmentId: envId, task }) => {
-            const sources = scheduledTaskOpenItemsSources(task);
-            const envLabel = showEnvironmentLabel ? environmentLabelById.get(envId) : undefined;
+            const sources = [
+              ...scheduledTaskOpenItemsSources(task),
+              ...(task.openItemsCustomSources ?? []),
+            ];
+            const envLabel = showEnvironmentLabel ? environmentLabel(envId) : undefined;
             const canRetry = canRetryByEnv.get(envId) === true;
             const runScheduleText = (
               <>
@@ -777,12 +831,12 @@ function OpenItemsSourceHealthBody({
                 ) : null}
                 <ul className="grid grid-cols-1 gap-1.5">
                   {sources.map((source) => {
-                    const key = `${envId}:${task.id}:${source}`;
+                    const key = `${envId}:${task.id}:${sourceKey(source)}`;
                     return (
                       <OpenItemSourceRow
-                        key={source}
+                        key={key}
                         source={source}
-                        health={lookupHealth(envId, task.id, source)}
+                        health={lookupHealth(envId, task.id, sourceKey(source))}
                         now={now}
                         canRetry={canRetry}
                         isRetrying={retryingKeys.has(key)}
@@ -799,6 +853,17 @@ function OpenItemsSourceHealthBody({
                     );
                   })}
                 </ul>
+                {editableEnvironmentIds.includes(envId) ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    className="justify-self-start"
+                    onClick={() => openSourceEditor(envId, task.id)}
+                  >
+                    <Settings2Icon aria-hidden />
+                    {gt`Manage sources`}
+                  </Button>
+                ) : null}
               </li>
             );
           })}
@@ -851,6 +916,13 @@ function TaskFailureDiagnostics({
   );
 }
 
+function sourceKey(source: OpenItemsSourceKind | OpenItemsCustomSource) {
+  return typeof source === "string" ? source : customOpenItemKey(source.id);
+}
+
+function sourceTitle(source: OpenItemsSourceKind | OpenItemsCustomSource) {
+  return typeof source === "string" ? OPEN_ITEM_SOURCE_NAMES[source] : source.label;
+}
 function OpenItemSourceRow({
   source,
   health,
@@ -862,7 +934,7 @@ function OpenItemSourceRow({
   onRetry,
   slackLiveConnected = false,
 }: {
-  readonly source: OpenItemsSourceKind;
+  readonly source: OpenItemsSourceKind | OpenItemsCustomSource;
   readonly health: OpenItemSourceHealth | undefined;
   readonly now: Date;
   readonly canRetry: boolean;
@@ -875,7 +947,7 @@ function OpenItemSourceRow({
   const gt = useGT();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const summary = describeOpenItemSourceHealth(health, now);
-  const sourceName = OPEN_ITEM_SOURCE_NAMES[source];
+  const sourceName = sourceTitle(source);
 
   let statusText: string;
   if (summary.state === "ok") {
@@ -941,7 +1013,10 @@ function OpenItemSourceRow({
           </span>
         )}
         <span className="inline-flex w-18 shrink-0 items-center gap-1.5 font-medium text-foreground">
-          <OpenItemSourceIcon source={source} className="size-3 shrink-0" />
+          <OpenItemSourceIcon
+            source={typeof source === "string" ? source : "custom"}
+            className="size-3 shrink-0"
+          />
           <span className="truncate">{sourceName}</span>
         </span>
         {summary.state === "ok" ? (

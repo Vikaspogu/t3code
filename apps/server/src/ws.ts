@@ -166,6 +166,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenItems from "./openItems/OpenItemsService.ts";
+import { runOpenItemsPreview } from "./openItems/OpenItemsPreview.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -3176,7 +3177,7 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
-        [WS_METHODS.openItemsSubscribe]: (_input) => openItems.subscribe(),
+        [WS_METHODS.openItemsSubscribe]: (input) => openItems.subscribe(input),
         [WS_METHODS.openItemsGetWork]: ({ id }) =>
           openItems
             .getWork(id)
@@ -3221,6 +3222,7 @@ export const layerWsRpc = (
             Effect.andThen(openItems.delete(input)),
           ),
         [WS_METHODS.openItemsRetrySource]: (input) => openItems.retrySource(input),
+        [WS_METHODS.openItemsPreview]: (input) => runOpenItemsPreview(input),
         [WS_METHODS.openItemsSlackConfigure]: (input) => openItems.configureSlackSocket(input),
         [WS_METHODS.openItemsSlackDisconnect]: (_input) => openItems.disconnectSlackSocket(),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>

@@ -2579,6 +2579,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:open-item:delete",
       tag: WS_METHODS.openItemsDelete,
     }),
+    previewOpenItems: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:open-items:preview",
+      tag: WS_METHODS.openItemsPreview,
+    }),
     retryOpenItemSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:open-item:retry-source",
       tag: WS_METHODS.openItemsRetrySource,

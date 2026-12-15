@@ -3,9 +3,13 @@ import * as Schema from "effect/Schema";
 import { isWebhookDedupeTemplate } from "@t3tools/contracts";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import {
+  DEFAULT_OPEN_ITEMS_PROMPT,
   EnvironmentId,
+  managedRuntimeModeDenial,
+  type ManagedPolicySummary,
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   OpenItemsSourceKind,
+  type OpenItemsCustomSourceDraft,
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
@@ -45,6 +49,7 @@ import {
   formatTimeOfDay,
 } from "../../timestampFormat";
 
+import { resolveCompatibleRuntimeMode } from "../chat/runtimeModeConfig";
 import type { ResolvedSettingsScope } from "./settingsScope";
 
 /** Abbreviated weekday name, 0 = Sunday. */
@@ -116,16 +121,27 @@ const decodeScheduledTaskId = Schema.decodeUnknownOption(ScheduledTaskId);
 export function validateScheduledTasksSearch(raw: Record<string, unknown>): {
   environmentId?: EnvironmentId | undefined;
   taskId?: ScheduledTaskId | undefined;
+  setupOpenItems?: boolean | undefined;
 } {
   // A present but invalid key decodes to explicit undefined so the router's search merge cannot
   // keep the raw value; an absent key stays absent so retainSettingsScope still carries the scope.
-  return {
+  const target = {
     ...(Object.hasOwn(raw, "environmentId")
       ? { environmentId: Option.getOrUndefined(decodeEnvironmentId(raw.environmentId)) }
       : {}),
     ...(Object.hasOwn(raw, "taskId")
       ? { taskId: Option.getOrUndefined(decodeScheduledTaskId(raw.taskId)) }
       : {}),
+  };
+  if (!Object.hasOwn(raw, "setupOpenItems")) return target;
+  return {
+    ...target,
+    setupOpenItems:
+      raw.setupOpenItems === true &&
+      target.environmentId !== undefined &&
+      !Object.hasOwn(raw, "taskId")
+        ? true
+        : undefined,
   };
 }
 
@@ -139,6 +155,8 @@ export interface DraftState {
   readonly enabled: boolean;
   readonly openItemsEnabled: boolean;
   readonly openItemsSources: ReadonlyArray<OpenItemsSourceKind>;
+  readonly openItemsCustomSources: ReadonlyArray<OpenItemsCustomSourceDraft>;
+  readonly openItemsCustomRevision: number;
   readonly openItemsSlackSocketEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
   readonly intervalMinutes: string;
@@ -199,7 +217,10 @@ export function scheduleDraftErrors(draft: DraftState, resolve: MessageResolver 
       },
     ];
   }
-  if (draft.openItemsEnabled && draft.openItemsSources.length === 0) {
+  if (
+    draft.openItemsEnabled &&
+    draft.openItemsSources.length + draft.openItemsCustomSources.length === 0
+  ) {
     return [
       {
         title: resolve(msg("Choose at least one source")),
@@ -380,6 +401,8 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     enabled: task.enabled,
     openItemsEnabled: task.openItemsEnabled === true,
     openItemsSources: scheduledTaskOpenItemsSources(task),
+    openItemsCustomSources: task.openItemsCustomSources ?? [],
+    openItemsCustomRevision: task.openItemsCustomRevision ?? 0,
     openItemsSlackSocketEnabled: task.openItemsSlackSocketEnabled !== false,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
     intervalMinutes:
@@ -454,6 +477,38 @@ export function unbindDraftFromThread(draft: DraftState): DraftState {
       ? { workspaceMode: "worktree" as const, startFromOrigin: true }
       : {}),
   };
+}
+
+const DEFAULT_OPEN_ITEMS_RUNTIME_MODE = "approval-required";
+
+export function toOpenItemsDraft(current: DraftState, defaultTitle: string): DraftState {
+  const hasTitle = current.title.trim() !== "";
+  const hasPrompt = current.prompt.trim() !== "";
+  const keepSchedule =
+    (hasTitle || hasPrompt) &&
+    (current.scheduleMode === "fixed" || current.scheduleMode === "interval");
+  return {
+    ...unbindDraftFromThread(current),
+    title: hasTitle ? current.title : defaultTitle,
+    prompt: hasPrompt ? current.prompt : DEFAULT_OPEN_ITEMS_PROMPT,
+    openItemsEnabled: true,
+    openItemsSources: [],
+    openItemsCustomSources: [],
+    openItemsCustomRevision: 0,
+    threadMode: "fresh_session",
+    workspaceMode: "root",
+    runtimeMode: DEFAULT_OPEN_ITEMS_RUNTIME_MODE,
+    scheduleMode: keepSchedule ? current.scheduleMode : "interval",
+    intervalMinutes: keepSchedule ? current.intervalMinutes : "15",
+  };
+}
+
+export function openItemsAccessModes(
+  supported: ReadonlyArray<RuntimeMode> | undefined,
+  policy: ManagedPolicySummary | undefined,
+): ReadonlyArray<RuntimeMode> {
+  const { modes } = resolveCompatibleRuntimeMode(DEFAULT_OPEN_ITEMS_RUNTIME_MODE, supported);
+  return modes.filter((mode) => managedRuntimeModeDenial(policy, mode) === undefined);
 }
 
 export function changeDraftProject(draft: DraftState, projectId: string): DraftState {

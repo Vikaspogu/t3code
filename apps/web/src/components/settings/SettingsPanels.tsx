@@ -4,6 +4,12 @@ import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import {
+  ensureClientSettingsHydrated,
+  retryOpenItemsSetup,
+  persistClientSettingsUpdate,
+  useClientSettingsHydrationStatus,
+} from "../../hooks/useSettings";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
@@ -11,6 +17,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import {
   type DesktopUpdateChannel,
+  type EnvironmentId,
   IDLE_COMPACTION_MODES,
   type IdleCompactionMode,
   globalIdleCompaction,
@@ -68,7 +75,13 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
-import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
+import {
+  SettingsScopeProvider,
+  useOptionalSettingsScope,
+  useSettingsScope,
+} from "./SettingsScopeContext";
+import type { SettingsScopeSearch } from "./settingsScope";
+import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { scopedIdleCompaction } from "./scopedSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ThreadTitleInstructionsSettings } from "./ThreadTitleInstructionsSettings";
@@ -878,12 +891,187 @@ function AutoSettleDaysInput({
   );
 }
 
+function OpenItemsSettings() {
+  const gt = useGT();
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const { environments } = useEnvironments();
+  const { scope, selectScope } = useSettingsScope();
+  const hydration = useClientSettingsHydrationStatus();
+  const [savingSelection, setSavingSelection] = useState(false);
+  const selectedId = settings.openItemsEnvironmentId;
+  const selected = environments.find((entry) => entry.environmentId === selectedId);
+  const connected = environments.filter(
+    (entry) => entry.connection.phase === "connected" && entry.serverConfig,
+  );
+  const available = connected.filter((entry) => entry.serverConfig?.settings.openItemsEnabled);
+  const hostId = scope.kind === "environment" ? scope.environmentId : null;
+  const showHostPicker = environments.length > 1 || scope.kind === "unavailable";
+  const chooseHost = showHostPicker && hostId === null;
+  const showDevicePicker =
+    selectedId !== null
+      ? environments.length > 1 || !selected
+      : available.length > 0 && (environments.length > 1 || settings.openItemsSetup === "pending");
+  function environmentPicker(
+    label: string,
+    options: typeof connected,
+    value: EnvironmentId | null,
+    placeholder: string,
+    onSelect: (id: EnvironmentId) => void,
+  ) {
+    const current = environments.find((entry) => entry.environmentId === value);
+    return (
+      <Select
+        value={value}
+        disabled={savingSelection || options.length === 0}
+        onValueChange={(next) => {
+          const match = options.find((entry) => entry.environmentId === next);
+          if (match) onSelect(match.environmentId);
+        }}
+      >
+        <SelectTrigger size="sm" className="w-full sm:w-52" aria-label={label}>
+          <SelectValue>
+            {current ? settingsScopeEnvironmentLabel(current, environments) : placeholder}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="end" alignItemWithTrigger={false}>
+          {options.map((entry) => (
+            <SelectItem key={entry.environmentId} value={entry.environmentId}>
+              {settingsScopeEnvironmentLabel(entry, environments)}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    );
+  }
+  async function saveSelection(id: EnvironmentId) {
+    setSavingSelection(true);
+    try {
+      await persistClientSettingsUpdate((current) => ({
+        ...current,
+        openItemsEnvironmentId: id,
+        openItemsSetup: "ready",
+      }));
+    } catch {
+      toastManager.add({ type: "error", title: gt`Setting not saved` });
+    }
+    setSavingSelection(false);
+  }
+  return (
+    <>
+      <SettingsRow
+        serverScoped
+        settingKeys={["openItemsEnabled"]}
+        {...setting("open-items")}
+        description={gt`Show Open items in the sidebar to track what needs you and what you are waiting on.`}
+        status={
+          showHostPicker ? (
+            <div className="space-y-1">
+              {environmentPicker(
+                gt`Environment scope`,
+                connected,
+                hostId,
+                gt`Environment`,
+                (machine) => selectScope({ machine }),
+              )}
+              {chooseHost ? (
+                <div>{gt`Select one environment above to set up Open items.`}</div>
+              ) : null}
+            </div>
+          ) : null
+        }
+        resetAction={
+          !chooseHost && settings.openItemsEnabled !== DEFAULT_UNIFIED_SETTINGS.openItemsEnabled ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset Open items to default`}
+              onClick={() =>
+                updateSettings({ openItemsEnabled: DEFAULT_UNIFIED_SETTINGS.openItemsEnabled })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["openItemsEnabled"]}
+            checked={settings.openItemsEnabled}
+            disabled={
+              chooseHost ||
+              settings.openItemsSetup === "unavailable" ||
+              hydration !== "ready" ||
+              savingSelection
+            }
+            onCheckedChange={(checked) => updateSettings({ openItemsEnabled: Boolean(checked) })}
+            aria-label={gt`Open items`}
+          />
+        }
+      />
+      {hydration === "failed" ||
+      hydration === "retrying" ||
+      settings.openItemsSetup === "unavailable" ? (
+        <SettingsRow
+          title={gt`Open items on this device`}
+          description={gt`Chosen environment (unavailable)`}
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={hydration === "retrying"}
+              onClick={async () => {
+                try {
+                  if (hydration !== "ready") await ensureClientSettingsHydrated();
+                  else await retryOpenItemsSetup();
+                } catch {
+                  toastManager.add({ type: "error", title: gt`Setting not saved` });
+                }
+              }}
+            >
+              <T>Retry</T>
+            </Button>
+          }
+        />
+      ) : hydration === "ready" && showDevicePicker ? (
+        <SettingsRow
+          devicePreference
+          title={gt`Open items on this device`}
+          description={gt`Choose which list and notifications to show. Schedules keep running on their own environments.`}
+          status={
+            selectedId !== null &&
+            (selected?.connection.phase !== "connected" ||
+              !selected.serverConfig?.settings.openItemsEnabled)
+              ? gt`Chosen environment (unavailable)`
+              : null
+          }
+          control={environmentPicker(
+            gt`Open items on this device`,
+            available,
+            selectedId,
+            settings.openItemsSetup === "pending"
+              ? gt`Choose an environment first.`
+              : selectedId === null
+                ? gt`All environments`
+                : gt`Unavailable`,
+            saveSelection,
+          )}
+        />
+      ) : null}
+    </>
+  );
+}
+
 export function GeneralSettingsPanel() {
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const { scope } = useSettingsScope();
+  const [host, setHost] = useState<SettingsScopeSearch>({
+    machine:
+      scope.kind === "environment"
+        ? scope.environmentId
+        : (settings.openItemsEnvironmentId ?? undefined),
+  });
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1052,30 +1240,9 @@ export function GeneralSettingsPanel() {
             />
           }
         />
-        <SettingsRow
-          serverScoped
-          settingKeys={["openItemsEnabled"]}
-          {...setting("open-items")}
-          description={gt`Show Open items in the sidebar to track what needs you and what you are waiting on.`}
-          resetAction={
-            settings.openItemsEnabled !== DEFAULT_UNIFIED_SETTINGS.openItemsEnabled ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset Open items to default`}
-                onClick={() =>
-                  updateSettings({ openItemsEnabled: DEFAULT_UNIFIED_SETTINGS.openItemsEnabled })
-                }
-              />
-            ) : null
-          }
-          control={
-            <ScopedSwitch
-              settingKeys={["openItemsEnabled"]}
-              checked={settings.openItemsEnabled}
-              onCheckedChange={(checked) => updateSettings({ openItemsEnabled: Boolean(checked) })}
-              aria-label={gt`Open items`}
-            />
-          }
-        />
+        <SettingsScopeProvider search={host} onChange={setHost} deviceOnly>
+          <OpenItemsSettings />
+        </SettingsScopeProvider>
       </SettingsSection>
 
       <SettingsSection id="confirmations" title={gt`Confirmations`}>

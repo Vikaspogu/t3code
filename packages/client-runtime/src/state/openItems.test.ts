@@ -1,5 +1,5 @@
 // @effect-diagnostics globalDate:off -- Tests exercise local calendar boundaries.
-import { OpenItemId, type OpenItem } from "@t3tools/contracts";
+import { EnvironmentId, OpenItemId, type OpenItem } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -13,6 +13,7 @@ import {
   openItemDueAtFromLocalDate,
   openItemDueState,
   openItemsBadge,
+  openItemsEnvironmentIds,
   openItemsWeek,
   nextThreadWake,
 } from "./openItems.ts";
@@ -32,6 +33,20 @@ const item = (id: string, overrides: Partial<OpenItem> = {}): OpenItem => ({
   updatedAt: local(2026, 3, 1).toISOString(),
   closedAt: null,
   ...overrides,
+});
+
+it("never broadens the Open items scope while loading or when a pinned server is unavailable", () => {
+  const work = EnvironmentId.make("work");
+  const personal = EnvironmentId.make("personal");
+  const connected = [work, personal];
+  const configs = new Map(connected.map((id) => [id, { settings: { openItemsEnabled: true } }]));
+
+  expect(openItemsEnvironmentIds(connected, configs, undefined)).toEqual([]);
+  expect(openItemsEnvironmentIds(connected, configs, null)).toEqual(connected);
+  expect(openItemsEnvironmentIds(connected, configs, personal)).toEqual([personal]);
+  expect(openItemsEnvironmentIds([work], configs, personal)).toEqual([]);
+  configs.set(personal, { settings: { openItemsEnabled: false } });
+  expect(openItemsEnvironmentIds(connected, configs, personal)).toEqual([]);
 });
 
 describe("open items", () => {

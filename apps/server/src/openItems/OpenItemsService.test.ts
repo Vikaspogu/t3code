@@ -625,8 +625,9 @@ it.layer(layer)("OpenItemsService", (it) => {
       const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
       assert.deepStrictEqual(
         snapshot?.items
-          .filter((candidate) => candidate.source?.kind === "jira")
-          .map((candidate) => candidate.source?.conversationKey)
+          .flatMap((candidate) =>
+            candidate.source?.kind === "jira" ? [candidate.source.conversationKey] : [],
+          )
           .toSorted(),
         ["OPS-123", "OPS-123", "OPS-125"],
       );
@@ -738,10 +739,11 @@ it.layer(layer)("OpenItemsService", (it) => {
 
       const [afterCommentless] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
       const ompeItem = afterCommentless?.items.find(
-        (candidate) => candidate.source?.conversationKey === "OMPE-125765",
+        ({ source }) =>
+          source?.kind === "jira" &&
+          source.conversationKey === "OMPE-125765" &&
+          source.messageId === "issue",
       );
-      assert.strictEqual(ompeItem?.source?.kind, "jira");
-      assert.strictEqual(ompeItem?.source?.messageId, "issue");
       assert.strictEqual(ompeItem?.direction, "waiting_on_other");
 
       // Subsequent run closes the bare-issue card via normal re-check when Jira shows it resolved.
@@ -840,6 +842,12 @@ it.layer(layer)("OpenItemsService", (it) => {
       const { item } = yield* service.add({ title: "Ping Sam", direction: "waiting_on_other" });
       assert.deepStrictEqual(yield* Fiber.join(first), [[], ["Ping Sam"]]);
       assert.deepStrictEqual(yield* Fiber.join(second), [[], ["Ping Sam"]]);
+      const status = yield* service.subscribe({ slackStatusOnly: true }).pipe(Stream.runHead);
+      assert.deepStrictEqual(Option.getOrThrow(status), {
+        items: [],
+        transitions: [],
+        sourceHealth: [],
+      });
       assert.deepStrictEqual(yield* listTitles, ["Ping Sam:open"]);
 
       yield* service.delete({ id: item.id });
@@ -1168,6 +1176,240 @@ it.layer(layer)("OpenItemsService", (it) => {
     }),
   );
 
+  const personal = {
+    id: "322e2cf1-4411-4303-9d3a-4331803a5377",
+    label: "Personal tasks",
+    tool: "my-tasks",
+    account: "Personal",
+    instructions: 'Find overdue tasks tagged "today".',
+  };
+  const work = {
+    ...personal,
+    id: "472672b2-51f4-4045-bbd5-ed530a621cad",
+    label: "Work tasks",
+    account: "Work",
+    origin: "https://tasks.example.org",
+  };
+  const record = {
+    source: "custom",
+    sourceId: personal.id,
+    account: personal.account,
+    title: "Send the form",
+    direction: "needs_me",
+    recordId: "42",
+    excerpt: "Due today",
+  } as const;
+  const personalOk = { source: "custom", sourceId: personal.id, status: "ok" } as const;
+  const workOk = { ...personalOk, sourceId: work.id };
+
+  it.effect(
+    "scopes custom records and partial batch cursors to one instance without auto-closing",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:custom");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* claimRun(scheduledTaskId, []);
+        const customSources = [personal, work];
+        const run = {
+          taskId: scheduledTaskId,
+          createdAt: now,
+          startedAt: now,
+          runId: "run:custom",
+          sources: [],
+          customSources,
+        };
+        const stale = yield* Effect.flip(service.prepareRun(run));
+        assert.include(stale.message, "scheduled task changed");
+        yield* sql`
+          UPDATE scheduled_tasks SET open_items_enabled = 1, open_items_sources_json = '[]',
+            open_items_custom_sources_json = ${JSON.stringify(customSources)}
+          WHERE task_id = ${scheduledTaskId}
+        `;
+        const prepared = yield* service.prepareRun(run);
+        assert.include(prepared?.contextBlock ?? "", JSON.stringify(personal.instructions));
+        assert.include(prepared?.contextBlock ?? "", work.id);
+        assert.notInclude(prepared?.contextBlock ?? "", "Source slack");
+
+        const authorize = () => Effect.succeed(run.runId);
+        const linked = {
+          ...record,
+          sourceId: work.id,
+          account: work.account,
+          url: `${work.origin}/42`,
+        };
+        const batch = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [
+              record,
+              { ...record, recordId: "wrong-account", account: work.account },
+              { ...record, recordId: "no-origin", url: linked.url },
+              { ...record, recordId: "unknown", sourceId: "583783b3-d47e-4196-a4f1-ff7293bb33cc" },
+            ],
+          },
+          authorize,
+        );
+        assert.strictEqual(batch.accepted, 1);
+        assert.deepStrictEqual(
+          batch.rejected.map((entry) => entry.messageId),
+          ["wrong-account", "no-origin", "unknown"],
+        );
+        const reported = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [linked],
+            sources: [personalOk, workOk],
+          },
+          authorize,
+        );
+        assert.strictEqual(reported.accepted, 1);
+        const cursors = yield* sql<{ source: string; since_cursor: string }>`
+          SELECT source, since_cursor FROM open_item_source_health WHERE task_id = ${scheduledTaskId}
+        `;
+        assert.isTrue(
+          cursors.some(
+            (entry) => entry.source === `custom:${personal.id}` && entry.since_cursor < now,
+          ),
+        );
+        assert.strictEqual(
+          cursors.find((entry) => entry.source === `custom:${work.id}`)?.since_cursor,
+          now,
+        );
+        const snapshot = service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const [before] = yield* snapshot;
+        const first = before?.items.find(
+          (item) => item.source?.kind === "custom" && item.source.sourceId === personal.id,
+        );
+        const other = before?.items.find((item) => item.source?.url === linked.url);
+        assert.deepStrictEqual(first?.source, {
+          kind: "custom",
+          scheduledTaskId,
+          sourceId: personal.id,
+          label: personal.label,
+          recordId: record.recordId,
+          excerpt: record.excerpt,
+        });
+        yield* service.update({ id: first!.id, status: "done" });
+        const renamed = [{ ...personal, label: "Home" }, work];
+        yield* sql`UPDATE scheduled_tasks SET open_items_custom_sources_json = ${JSON.stringify(renamed)} WHERE task_id = ${scheduledTaskId}`;
+        yield* Effect.flip(service.prepareRun({ ...run, runId: "run:stale" }));
+        const again = yield* service.prepareRun({
+          ...run,
+          runId: "run:again",
+          customSources: renamed,
+        });
+        assert.notInclude(again?.contextBlock ?? "", other!.id);
+        const duplicate = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [
+              record,
+              linked,
+              { ...linked, recordId: "wrong-host", url: "https://other.example.org/42" },
+            ],
+            sources: [personalOk, workOk],
+            checks: [{ itemId: other!.id, result: "resolved", evidence: "Claimed complete" }],
+          },
+          () => Effect.succeed("run:again"),
+        );
+        assert.strictEqual(duplicate.duplicates, 2);
+        assert.deepStrictEqual(
+          duplicate.rejected.map((entry) => entry.messageId),
+          ["wrong-host"],
+        );
+        assert.deepStrictEqual(duplicate.checks, []);
+        const [after] = yield* snapshot;
+        assert.strictEqual(after?.items.find((item) => item.id === first!.id)?.status, "done");
+        assert.strictEqual(after?.items.find((item) => item.id === other!.id)?.status, "open");
+        assert.isTrue(
+          after?.sourceHealth?.some(
+            (entry) =>
+              entry.source === "custom" && entry.sourceId === personal.id && entry.label === "Home",
+          ),
+        );
+        yield* service.delete({ id: first!.id });
+        yield* service.delete({ id: other!.id });
+      }),
+  );
+
+  it.effect(
+    "backs off and retries only the selected custom instance, ignoring removed claims",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:custom-retry");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* claimRun(scheduledTaskId, []);
+        const customSources = [personal, work];
+        yield* sql`UPDATE scheduled_tasks SET open_items_custom_sources_json = ${JSON.stringify(customSources)} WHERE task_id = ${scheduledTaskId}`;
+        const run = {
+          taskId: scheduledTaskId,
+          createdAt: now,
+          startedAt: now,
+          runId: "run:fail",
+          sources: ["jira"] as const,
+          customSources,
+        };
+        yield* service.prepareRun(run);
+        const failed = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [record],
+            sources: [
+              { ...personalOk, status: "failed", error: "Tool missing" },
+              { ...workOk, status: "auth_failed" },
+              { source: "jira", status: "ok" },
+            ],
+          },
+          () => Effect.succeed(run.runId),
+        );
+        assert.strictEqual(failed.accepted, 0);
+        assert.strictEqual(failed.rejected[0]?.messageId, record.recordId);
+        assert.strictEqual(
+          failed.sources.filter((source) => source.nextAllowedAt !== null).length,
+          2,
+        );
+        const retry = { scheduledTaskId, source: "custom", sourceId: personal.id } as const;
+        const retried = yield* service.retrySource(retry);
+        assert.deepStrictEqual(retried, {
+          ...retry,
+          label: personal.label,
+          consecutiveFailures: 0,
+          lastSuccessAt: null,
+          nextAllowedAt: null,
+          lastError: null,
+        });
+        const next = yield* service.prepareRun({ ...run, runId: "run:retry" });
+        assert.include(next?.contextBlock ?? "", personal.id);
+        assert.include(next?.contextBlock ?? "", "Source jira");
+        assert.notInclude(next?.contextBlock ?? "", work.id);
+        yield* Effect.flip(service.retrySource(retry));
+        yield* sql`UPDATE scheduled_tasks SET open_items_custom_sources_json = ${JSON.stringify([work])} WHERE task_id = ${scheduledTaskId}`;
+        const late = yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [record],
+            sources: [personalOk, workOk, { source: "jira", status: "ok" }],
+          },
+          () => Effect.succeed("run:retry"),
+        );
+        assert.strictEqual(late.accepted, 0);
+        assert.deepStrictEqual(
+          late.sources.map((source) => source.source),
+          ["jira"],
+        );
+        yield* Effect.flip(service.retrySource(retry));
+        const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const health = snapshot?.sourceHealth?.filter(
+          (row) => row.scheduledTaskId === scheduledTaskId && row.source === "custom",
+        );
+        assert.strictEqual(health?.length, 1);
+        assert.strictEqual(health?.[0]?.consecutiveFailures, 1);
+      }),
+  );
   it.effect("a removed source stops reporting alone", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -1706,12 +1948,15 @@ it.layer(layer)("OpenItemsService", (it) => {
         const ghItem = snapshot?.items.find((item) => item.source?.kind === "github");
         const glItems = (snapshot?.items ?? []).filter((item) => item.source?.kind === "gitlab");
         const glItem = glItems.find((item) =>
-          item.source?.url.includes("gitlab-master.nvidia.com"),
+          item.source?.url?.includes("gitlab-master.nvidia.com"),
         );
         assert.isDefined(ghItem);
         assert.strictEqual(glItems.length, 2);
         assert.isDefined(glItem);
-        assert.strictEqual(glItem?.source?.conversationKey, "DevInfra/Platform/Horde#17");
+        assert.strictEqual(
+          glItem?.source?.kind === "gitlab" && glItem.source.conversationKey,
+          "DevInfra/Platform/Horde#17",
+        );
 
         // Re-check dispatches open GitHub/GitLab items and closes with evidence.
         const sql = yield* SqlClient.SqlClient;

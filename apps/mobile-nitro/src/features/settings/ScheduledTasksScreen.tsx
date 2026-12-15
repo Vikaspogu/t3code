@@ -240,7 +240,9 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           <EllipsisMenu
             accessibilityTitle={m(msg`Actions for ${{ title: task.title }}`)}
             items={[
-              { id: "edit", title: m(msg("Edit")) },
+              ...(task.openItemsCustomRevision !== undefined
+                ? []
+                : [{ id: "edit", title: m(msg("Edit")) }]),
               {
                 id: "toggle",
                 title: task.enabled ? m(msg("Pause")) : m(msg("Resume")),
@@ -298,6 +300,13 @@ export function ScheduledTaskScreen() {
     return (
       <SettingsPage>
         <Note tone="danger">{m(msg("This task no longer exists."))}</Note>
+      </SettingsPage>
+    );
+  }
+  if (task?.openItemsCustomRevision !== undefined) {
+    return (
+      <SettingsPage>
+        <Note>{m(msg("Edit custom sources on web or desktop."))}</Note>
       </SettingsPage>
     );
   }

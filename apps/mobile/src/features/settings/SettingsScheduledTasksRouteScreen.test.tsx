@@ -17,6 +17,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     upsert: vi.fn(),
     alert: vi.fn(),
     tasks: [] as ScheduledTask[],
+    modes: [] as string[],
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -84,8 +85,18 @@ vi.mock("../voice-input/useVoiceInputController", () => ({
   useVoiceInputController: () => ({ blocksSubmission: false }),
 }));
 vi.mock("../../components/ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/SegmentedControl", () => ({
@@ -119,7 +130,12 @@ vi.mock("../../state/entities", () => ({
     { environmentId: "target", id: "target-project", title: "Target project" },
   ],
   useServerConfigs: () => new Map(),
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: () => ({
+    environment: { capabilities: {}, platform: { machine: "desktop" } },
+    providers: [
+      { instanceId: "codex", enabled: true, models: [], supportedRuntimeModes: mocks.modes },
+    ],
+  }),
   useThreadShell: () => null,
 }));
 vi.mock("./settings-environment-filter", () => ({
@@ -171,6 +187,7 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.alert.mockReset();
+  mocks.modes = [];
   mocks.upsert.mockReset();
   mocks.timePicker = null;
   mocks.upsert.mockResolvedValue({ _tag: "Success" });
@@ -245,6 +262,9 @@ describe("scheduled task batched edits", () => {
     act(() => button("Send to Open items").click());
     const draft = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
     expect(draft?.threadMode).toBe("fresh_session");
+    expect(draft?.runtimeMode).toBe("approval-required");
+    expect(draft?.openItemsSources).toEqual([]);
+    act(() => button("Slack").click());
     expect(draft?.workspace).toBe("root");
     await act(async () => button("Save changes").click());
     expect(mocks.alert).not.toHaveBeenCalled();
@@ -252,10 +272,55 @@ describe("scheduled task batched edits", () => {
       environmentId: "environment",
       input: expect.objectContaining({
         openItemsEnabled: true,
+        runtimeMode: "approval-required",
+        openItemsSources: ["slack"],
         threadMode: "fresh_session",
         schedule: { type: "fixed_time", timeOfDay: "05:00" },
       }),
     });
+  });
+  it("can pause a legacy Open items task without granting its unavailable mode to enabled runs", async () => {
+    mocks.modes = ["approval-required"];
+    const task = mocks.tasks[0];
+    if (!task) throw new Error("Missing task");
+    const legacy: ScheduledTask = { ...task, openItemsEnabled: true, openItemsSources: ["github"] };
+    mocks.tasks = [legacy];
+    act(() => {
+      startScheduledTaskEditor({
+        environmentId: EnvironmentId.make("environment"),
+        environmentLabel: "Environment",
+        draft: editDraft(legacy),
+      });
+    });
+    expect(container.textContent).not.toContain("Select Target");
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    act(() => button("Task enabled").click());
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({ id: "task", enabled: false, runtimeMode: "full-access" }),
+    });
+  });
+  it("requires explicit consent when the provider only supports full access", async () => {
+    mocks.modes = ["full-access"];
+    act(() => button("Send to Open items").click());
+    act(() => button("GitHub").click());
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    act(() => button("Full access").click());
+    await act(async () => button("Save changes").click());
+    expect(mocks.upsert).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "environment",
+      input: expect.objectContaining({ runtimeMode: "full-access" }),
+    });
+  });
+  it("restores the ordinary task when conversion is canceled", () => {
+    const original = appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft;
+    act(() => button("Send to Open items").click());
+    act(() => button("Interval").click());
+    act(() => button("Send to Open items").click());
+    expect(appAtomRegistry.get(scheduledTaskEditorSessionAtom)?.current?.draft).toEqual(original);
   });
   it("lets mobile Open items tasks opt into GitHub and GitLab sources", async () => {
     act(() => button("Send to Open items").click());
@@ -267,7 +332,7 @@ describe("scheduled task batched edits", () => {
       environmentId: "environment",
       input: expect.objectContaining({
         openItemsEnabled: true,
-        openItemsSources: ["slack", "jira", "outlook", "github", "gitlab"],
+        openItemsSources: ["github", "gitlab"],
       }),
     });
   });

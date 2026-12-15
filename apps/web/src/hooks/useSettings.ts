@@ -53,6 +53,7 @@ import { isHostedStaticApp } from "~/hostedPairing";
 import { environmentCatalog } from "~/connection/catalog";
 import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
+import { readInitialOpenItemsSetup } from "~/state/openItemsSeen";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useTheme } from "./useTheme";
 import { msg } from "gt-react";
@@ -154,9 +155,11 @@ async function hydrateClientSettings(): Promise<void> {
       if (hydrationGeneration !== clientSettingsHydrationGeneration) {
         return;
       }
-      if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
-      }
+      // Hosted clients can have Open items history without ever writing a client setting.
+      replaceClientSettingsSnapshot({
+        ...DEFAULT_CLIENT_SETTINGS,
+        ...(persistedSettings ?? { openItemsSetup: readInitialOpenItemsSetup() }),
+      });
       unsubscribeOtherTabClientSettings ??= subscribeBrowserClientSettingsWrites(
         refreshClientSettingsFromOtherTab,
       );
@@ -185,9 +188,15 @@ async function hydrateClientSettings(): Promise<void> {
 
 function refreshClientSettingsFromOtherTab(): void {
   void enqueueClientSettingsPersistence(async () => {
-    const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
-    if (persistedSettings) {
-      replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+    try {
+      const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
+      if (persistedSettings) {
+        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+        setClientSettingsHydrationStatus("ready");
+      }
+    } catch (error) {
+      setClientSettingsHydrationStatus("failed");
+      throw error;
     }
   }).catch((error) => {
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} refresh failed`, {
@@ -222,14 +231,12 @@ export function persistClientSettingsPatch(
     replaceClientSettingsSnapshot({ ...getClientSettingsSnapshot(), ...patch });
   }
   return enqueueClientSettingsPersistence(async () => {
-    if (deferPatch) {
-      try {
-        if (clientSettingsHydrationStatus !== "ready") {
-          await hydrateClientSettings();
-        }
-      } finally {
-        deferredClientSettingsPatchCount -= 1;
+    try {
+      if (clientSettingsHydrationStatus !== "ready") {
+        await hydrateClientSettings();
       }
+    } finally {
+      if (deferPatch) deferredClientSettingsPatchCount -= 1;
     }
     // Also reapplies an optimistic patch that a refresh from another tab replaced.
     const current = getClientSettingsSnapshot();
@@ -287,6 +294,14 @@ function splitPatch(patch: UnifiedSettingsPatch): {
     serverPatch: serverPatch as ServerSettingsPatch,
     clientPatch: clientPatch as ClientSettingsPatch,
   };
+}
+
+export function retryOpenItemsSetup() {
+  return persistClientSettingsUpdate((current) =>
+    current.openItemsSetup === "unavailable"
+      ? { ...current, openItemsSetup: readInitialOpenItemsSetup() }
+      : current,
+  );
 }
 
 export function getClientSettings(): ClientSettings {

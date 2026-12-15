@@ -1,12 +1,38 @@
 // @effect-diagnostics globalDate:off -- due dates and "done today" use the viewer's local calendar.
-import type { OpenItem } from "@t3tools/contracts";
+import {
+  customOpenItemKey,
+  type EnvironmentId,
+  type OpenItem,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
 
+// Only a loaded, unpinned preference (null) may include more than one environment.
+export function openItemsEnvironmentIds(
+  connectedIds: ReadonlyArray<EnvironmentId>,
+  configs: ReadonlyMap<
+    EnvironmentId,
+    { readonly settings: Pick<ServerSettings, "openItemsEnabled"> }
+  >,
+  selection: EnvironmentId | null | undefined,
+) {
+  if (selection === undefined) return [];
+  return connectedIds.filter(
+    (id) =>
+      (selection === null || id === selection) &&
+      configs.get(id)?.settings.openItemsEnabled === true,
+  );
+}
+
 const OPEN_ITEM_DUE_SOON_MS = 24 * 60 * 60 * 1_000;
 
+export function openItemSourceKey(item: OpenItem) {
+  const source = item.source;
+  return source?.kind === "custom" ? customOpenItemKey(source.sourceId) : (source?.kind ?? "t3");
+}
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
 export type OpenItemWorkStatus =

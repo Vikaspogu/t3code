@@ -1,10 +1,17 @@
 import type { AnyRouter } from "@tanstack/react-router";
+import { openItemsEnvironmentIds } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
 import { InboxIcon } from "lucide-react";
 
-import { getClientSettings, subscribeClientSettings } from "../../hooks/useSettings";
+import {
+  getClientSettings,
+  isClientSettingsHydrated,
+  persistClientSettingsUpdate,
+  subscribeClientSettings,
+  subscribeClientSettingsHydration,
+} from "../../hooks/useSettings";
 import { m } from "../../i18n/messages";
 import { isWindowsPlatform } from "../../lib/utils";
 import {
@@ -42,7 +49,7 @@ function isActionableUnseen(item: OpenItem, lastSeenAt: number | null, now: Date
 }
 
 /**
- * Watches Open items snapshots across enabled connected environments and emits one batched
+ * Watches Open items snapshots in this device's selected scope and emits one batched
  * in-app toast or desktop notification whenever new `needs_me` items arrive away from `/open-items`.
  */
 export function startOpenItemsNotifications(
@@ -62,6 +69,9 @@ export function startOpenItemsNotifications(
     batch: ReadonlyArray<PendingArrival>;
   } | null = null;
   let notificationSequence = 0;
+  let selection: EnvironmentId | null | undefined;
+  let savingPin = false;
+  let soundGeneration = 0;
 
   const isLookingAtOpenItems = () =>
     router.state.location.pathname === "/open-items" &&
@@ -103,6 +113,7 @@ export function startOpenItemsNotifications(
   };
 
   const closeAllPresented = () => {
+    soundGeneration += 1;
     closeActiveToast();
     closeActiveNotification();
   };
@@ -137,8 +148,12 @@ export function startOpenItemsNotifications(
       count === 1 ? top.title : m(msg`${{ title: top.title }} and ${{ count: count - 1 }} more`);
 
     if (hasNotificationSound(mode)) {
-      void playNotificationSound("input", () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+      const generation = soundGeneration;
+      void playNotificationSound(
+        "input",
+        () =>
+          generation === soundGeneration &&
+          hasNotificationSound(getClientSettings().notificationMode),
       );
     }
 
@@ -158,7 +173,9 @@ export function startOpenItemsNotifications(
         },
         actionProps: {
           children: m(msg({ context: "verb, opens the Open items page" })`View`),
-          onClick: openFullPage,
+          onClick: () => {
+            if (activeToast?.id === toastId) openFullPage();
+          },
         },
       });
       activeToast = { id: toastId, batch: unseen };
@@ -187,8 +204,8 @@ export function startOpenItemsNotifications(
         if (activeNotification?.notification === notification) activeNotification = null;
       });
       notification.addEventListener("click", () => {
-        notification.close();
-        if (activeNotification?.notification === notification) activeNotification = null;
+        if (activeNotification?.notification !== notification) return;
+        closeActiveNotification();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
         void router.navigate({ to: "/open-items" });
@@ -214,10 +231,11 @@ export function startOpenItemsNotifications(
 
   const watchEnvironment = (environmentId: EnvironmentId): (() => void) => {
     const atom = serverEnvironment.openItemsLive({ environmentId, input: {} });
-    return registry.subscribe(
+    let watching = true;
+    const unsubscribe = registry.subscribe(
       atom,
       (result) => {
-        if (!AsyncResult.isSuccess(result)) return;
+        if (!watching || !AsyncResult.isSuccess(result)) return;
         const items = result.value.items;
         const maxCreatedAt = maxOpenItemCreatedAtMs(items);
         const nextKnownIds = new Set<string>();
@@ -270,24 +288,49 @@ export function startOpenItemsNotifications(
       },
       { immediate: true },
     );
+    return () => {
+      watching = false;
+      unsubscribe();
+    };
   };
 
   const syncEnvironments = () => {
-    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+    const { notificationMode, inAppNotificationsEnabled, openItemsEnvironmentId, openItemsSetup } =
+      getClientSettings();
+    const ready = isClientSettingsHydrated();
+    const connected = registry.get(environmentSummaries.connectedEnvironmentIdsAtom);
+    const configs = registry.get(environmentPresentations.serverConfigsAtom);
+    // This coordinator runs at startup even with notifications off. Count paired hosts, not just online ones.
+    if (ready && openItemsSetup === "pending" && !savingPin) {
+      const paired = registry.get(environmentSummaries.environmentIdsAtom);
+      const [only] = paired;
+      if (
+        paired.length === 1 &&
+        only &&
+        openItemsEnvironmentIds(connected, configs, only).length > 0
+      ) {
+        savingPin = true;
+        void persistClientSettingsUpdate((current) =>
+          current.openItemsSetup === "pending"
+            ? { ...current, openItemsEnvironmentId: only, openItemsSetup: "ready" }
+            : current,
+        )
+          .catch(() => undefined)
+          .finally(() => {
+            savingPin = false;
+          });
+      }
+    }
     const notificationsEnabled = notificationMode !== "off" || inAppNotificationsEnabled;
-    if (!notificationsEnabled) {
+    const nextSelection = ready && openItemsSetup === "ready" ? openItemsEnvironmentId : undefined;
+    if (!notificationsEnabled || selection !== nextSelection) {
+      selection = nextSelection;
       clearPendingBatch();
       closeAllPresented();
     }
-    const connectedIds = notificationsEnabled
-      ? registry.get(environmentSummaries.connectedEnvironmentIdsAtom)
+    const enabledIds = notificationsEnabled
+      ? openItemsEnvironmentIds(connected, configs, selection)
       : [];
-    const configs = notificationsEnabled
-      ? registry.get(environmentPresentations.serverConfigsAtom)
-      : new Map();
-    const enabledIds = connectedIds.filter(
-      (id) => configs.get(id)?.settings.openItemsEnabled === true,
-    );
     const activeSet = new Set(enabledIds);
 
     for (const [envId, stop] of watched) {
@@ -297,6 +340,11 @@ export function startOpenItemsNotifications(
       baselinedEnvs.delete(envId);
       knownIdsByEnv.delete(envId);
       clearPendingForEnvironment(envId);
+      soundGeneration += 1;
+      if (activeToast?.batch.some((entry) => entry.environmentId === envId)) closeActiveToast();
+      if (activeNotification?.batch.some((entry) => entry.environmentId === envId)) {
+        closeActiveNotification();
+      }
     }
     for (const envId of enabledIds) {
       if (!watched.has(envId)) {
@@ -306,6 +354,10 @@ export function startOpenItemsNotifications(
   };
 
   syncEnvironments();
+  const unsubscribePaired = registry.subscribe(
+    environmentSummaries.environmentIdsAtom,
+    syncEnvironments,
+  );
   const unsubscribeConnected = registry.subscribe(
     environmentSummaries.connectedEnvironmentIdsAtom,
     syncEnvironments,
@@ -315,6 +367,7 @@ export function startOpenItemsNotifications(
     syncEnvironments,
   );
   const unsubscribeSettings = subscribeClientSettings(syncEnvironments);
+  const unsubscribeHydration = subscribeClientSettingsHydration(syncEnvironments);
   const unsubscribeSeen = subscribeOpenItemsLastSeen(() => {
     const allSeen = (batch: ReadonlyArray<PendingArrival>) =>
       batch.every(({ environmentId, item }) => {
@@ -334,9 +387,11 @@ export function startOpenItemsNotifications(
   return () => {
     clearPendingBatch();
     closeAllPresented();
+    unsubscribePaired();
     unsubscribeConnected();
     unsubscribeConfigs();
     unsubscribeSettings();
+    unsubscribeHydration();
     unsubscribeSeen();
     unsubscribeRouter();
     for (const stop of watched.values()) {

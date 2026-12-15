@@ -1,18 +1,34 @@
 # Open items
 
-Open items is a personal list of follow-ups across your T3 Code threads and connected work sources. It helps you see what needs your attention, what is waiting on someone else, and what you have already closed. It does not send push notifications.
+Open items is a personal list of follow-ups across your T3 Code threads and connected sources. It helps you see what needs your attention, what is waiting on someone else, and what you have already closed. It does not send push notifications.
 
 ## Turn it on
 
-Open **Settings → Open items** and enable **Show Open items**. The list appears in the sidebar on web and desktop, and in its own tab on mobile.
+In **Settings → General**, turn on **Open items** for the environment you want to use. Open the list from the sidebar.
+
+If you use several environments, choose **Open items on this device** in General settings or in **Settings → Environments** on mobile. Your list, badge and Open items notifications follow that choice. If the environment goes offline, reconnect or choose another. Existing combined lists stay combined until you choose an environment.
+
+Choose the same environment on your phone and computer to share one list. Changing this setting doesn’t pause schedules or remove access to other environments. For strict separation, pair only the environment you want on that device.
 
 T3 threads with agents waiting for an answer or approval appear automatically. You can also add your own item with **Add item**.
 
-## Connect work sources
+## Connect sources
 
-Create or edit a scheduled task in **Settings → Scheduled tasks**, enable **Send to Open items**, and choose the sources to check (**Slack**, **Jira**, and **Outlook** are selected by default; **GitHub** and **GitLab** are opt-in).
+On the web or desktop, go to **Open items → Set up sources**. If asked, choose the environment where your tools are installed. Use **Manage sources** to change an existing schedule. You can also start in **Settings → Scheduled tasks → New task → Send to Open items**.
 
-Use a task prompt that names the conversations or issues to check. Source tasks run in **Approval-required** mode. By default, the agent reads each source through the CLI or MCP server already installed on your machine, such as `slack-cli` or a Slack MCP server. Review each requested call before allowing it, and approve read-only checks only.
+Choose **Add source** and pick the services to check. Tell the agent which conversations or issues matter, then choose an interval or a fixed time. Use **Advanced** to change the name or model. Turn off **Enabled** before saving if you want to start later.
+
+The agent uses the CLI or MCP server already installed and signed in on that environment. Review **Agent access** before saving. New schedules start with **Supervised** access when available, so a check may wait for your approval. Otherwise, choose a supported access level or another model. **Full access** allows commands and changes without asking. Existing schedules keep their access level.
+
+### Add your own tool
+
+Choose **Add source → Custom tool**. Give the source a name and enter the name of an installed CLI (for example, `my-tasks`) or an MCP tool (`mcp__server__tool`). Don’t enter a command line, password, or token. Under **What to look for**, describe the records to include, for example “Find incomplete tasks due today or overdue.” The tool must return a stable ID for each record.
+
+Set **Account or list** to limit the check to a specific account or list. For clickable links, enter the HTTPS origin, such as `https://git.example.org`, without a path. Without an origin, the agent can report items without links. Changing the tool, account, or origin starts a new source. Renaming it keeps its history.
+
+**Check source** is optional. It runs in **No project** on Codex. Use a trusted HTTPS MCP server with read-only credentials and set its `enabled_tools` to just the one read tool. T3 checks the tool’s read-only declaration but can’t enforce what the external server does. A check may use model credits and returns at most one sample without changing the schedule or your list. CLI and local MCP processes run only as part of the schedule. To inspect the first run, open its thread.
+
+Mark custom items done yourself. A later check won’t close them just because a tool stopped returning them.
 
 For Slack, you can optionally connect **Slack Socket Mode (Live)** from the **Open items** page using a Slack App-Level Token (`xapp-…` with `connections:write`) and User OAuth Token (`xoxp-…` with `im:history`, `mpim:history`, `channels:history`, `groups:history`, `users:read`, `channels:read`). In your Slack app settings, also enable **Event Subscriptions → Subscribe to events on behalf of users** for `message.im`, `message.mpim`, `message.channels`, and `message.groups`. Tokens are stored encrypted on the T3 Code server. While connected, T3 Code buffers matching DMs, direct mentions, and replies to tracked Slack threads in a local SQLite queue (pruned after 7 days) and passes them directly to tasks with **Use Slack live events** enabled instead of polling `slack-cli`.
 
@@ -20,7 +36,7 @@ To catch mentions of Slack user groups you belong to, add `usergroups:read` to t
 
 For Jira, enter the HTTPS origin of your Jira site, such as `https://jira.example.com`. Outlook uses `outlook.office.com` or `outlook.office365.com`.
 
-A scheduled task adds items only after T3 Code verifies the reported source IDs and link. Disable or delete the task to stop adding items from that source. Items already on your list stay there until you close or dismiss them.
+T3 Code checks the source identifiers and any supplied link before adding an item. Disable or delete the task to stop adding items from that source. Items already on your list stay there until you close or dismiss them.
 
 ## Work through the list
 
@@ -29,7 +45,7 @@ A scheduled task adds items only after T3 Code verifies the reported source IDs 
 - **Maybe** contains reports with incomplete source proof. Confirm their direction or dismiss them. Maybe items do not increase the badge count.
 - **Done** contains your closed-item history.
 
-Open the source link to read the original message or issue. You can change an item's direction, snooze it until a date, mark it done, reopen it, or dismiss it. Reopen an item when the conversation becomes active again.
+When available, open the source link to read the original message or issue. You can change an item's direction, snooze it until a date, mark it done, reopen it, or dismiss it. Reopen an item when the conversation becomes active again.
 
 The badge counts needs-you items and waiting agents whose snooze has elapsed. It does not count waiting-on-others, Maybe, done, or currently snoozed items.
 
@@ -37,4 +53,4 @@ The badge counts needs-you items and waiting agents whose snooze has elapsed. It
 
 The list shows when each source last ran. If a run cannot start, its error appears under the source. Problems during a run appear in that run's thread. Items reported earlier stay visible.
 
-All analysis runs on your T3 Code server through the scheduled agent and the CLI or MCP server calls you approve. Open items stores the short title, excerpt, source identifiers, and link needed for each follow-up; when Slack Socket Mode is connected, recent matching Slack message texts and links are also buffered temporarily on the server (and pruned after 7 days) until each opted-in task processes them.
+Analysis runs on your T3 Code server through the scheduled agent, with the permissions you choose. Open items stores the short title, excerpt, source identifiers, and any link needed for each follow-up; when Slack Socket Mode is connected, recent matching Slack message texts and links are also buffered temporarily on the server (and pruned after 7 days) until each opted-in task processes them.

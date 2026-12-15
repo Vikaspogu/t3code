@@ -22,6 +22,8 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
+  ScheduledTask,
+  ScheduledTaskUpsertInput,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
@@ -827,6 +829,9 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   projectId: OrchestratorMcpProjectTarget,
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
+  openItemsSources: ScheduledTaskUpsertInput.fields.openItemsSources,
+  openItemsCustomSources: ScheduledTaskUpsertInput.fields.openItemsCustomSources,
+  openItemsCustomRevision: ScheduledTaskUpsertInput.fields.openItemsCustomRevision,
   openItemsEnabled: Schema.optional(
     Schema.Boolean.annotate({ description: "True to report Open items from this task." }),
   ),
@@ -870,6 +875,9 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   openItemsEnabled: Schema.Boolean,
+  openItemsSources: ScheduledTask.fields.openItemsSources,
+  openItemsCustomSources: ScheduledTask.fields.openItemsCustomSources,
+  openItemsCustomRevision: ScheduledTask.fields.openItemsCustomRevision,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",
@@ -908,6 +916,9 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   prompt: Schema.optional(OrchestratorMcpPrompt),
   title: Schema.optional(OrchestratorMcpTitle),
   openItemsEnabled: Schema.optional(Schema.Boolean),
+  openItemsSources: ScheduledTaskUpsertInput.fields.openItemsSources,
+  openItemsCustomSources: ScheduledTaskUpsertInput.fields.openItemsCustomSources,
+  openItemsCustomRevision: ScheduledTaskUpsertInput.fields.openItemsCustomRevision,
   schedule: Schema.optional(OrchestratorMcpSchedule),
   enabled: Schema.optional(Schema.Boolean),
   bindToCurrentThread: Schema.optional(Schema.Boolean),

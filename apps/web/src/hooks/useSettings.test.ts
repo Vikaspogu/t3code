@@ -1,6 +1,8 @@
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, type ClientSettings } from "@t3tools/contracts/settings";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { resetOpenItemsLastSeenForTest } from "../state/openItemsSeen";
+import { OPEN_ITEMS_LAST_SEEN_STORAGE_KEY } from "../components/openItems/openItemsBoard.logic";
 
 const persistenceMocks = vi.hoisted(() => ({
   getClientSettings: vi.fn<() => Promise<ClientSettings | null>>(),
@@ -15,7 +17,9 @@ import {
   __resetClientSettingsPersistenceForTests,
   __setClientSettingsForTests,
   ensureClientSettingsHydrated,
+  retryOpenItemsSetup,
   getClientSettings,
+  isClientSettingsHydrated,
   mergeEnvironmentSettings,
   persistClientSettingsPatch,
   persistClientSettingsUpdate,
@@ -30,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetOpenItemsLastSeenForTest();
   vi.restoreAllMocks();
 });
 
@@ -41,6 +46,43 @@ describe("client settings hydration", () => {
   };
   const onboardingCompletedAt = "2026-09-05T12:00:00.000Z";
   const complete = (current: ClientSettings) => ({ ...current, onboardingCompletedAt });
+
+  it("keeps other settings available and retries a blocked first Open items history read", async () => {
+    const getItem = vi.fn<() => string | null>().mockImplementationOnce(() => {
+      throw new Error("storage blocked");
+    });
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { localStorage: { getItem } }));
+    try {
+      await ensureClientSettingsHydrated();
+      expect(isClientSettingsHydrated()).toBe(true);
+      expect(getClientSettings().openItemsSetup).toBe("unavailable");
+      getItem.mockReturnValue(JSON.stringify({ home: 123 }));
+      await retryOpenItemsSetup();
+      expect(getClientSettings().openItemsSetup).toBe("ready");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the combined view when Open items history predates the first settings write", async () => {
+    const getItem = (key: string) =>
+      key === OPEN_ITEMS_LAST_SEEN_STORAGE_KEY ? JSON.stringify({ home: 123, work: 456 }) : null;
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { localStorage: { getItem } }));
+    try {
+      await ensureClientSettingsHydrated();
+      expect(getClientSettings()).toMatchObject({
+        openItemsSetup: "ready",
+        openItemsEnvironmentId: null,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not treat a fresh device as a legacy combined Open items list", async () => {
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings().openItemsSetup).toBe("pending");
+  });
 
   it("waits for saved model preferences before applying the first server edit", async () => {
     const provider = ProviderInstanceId.make("codex_work");
@@ -140,6 +182,30 @@ describe("persistClientSettingsPatch", () => {
 
     expect(persistenceMocks.setClientSettings).toHaveBeenNthCalledWith(1, firstSettings);
     expect(persistenceMocks.setClientSettings).toHaveBeenNthCalledWith(2, secondSettings);
+  });
+
+  it("stops using the combined list when another tab's device selection cannot be read", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      await ensureClientSettingsHydrated();
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      persistenceMocks.getClientSettings.mockRejectedValue(new Error("storage unavailable"));
+      window.dispatchEvent(
+        Object.assign(new Event("storage"), { key: "t3code:client-settings:v1" }),
+      );
+      await persistClientSettingsPatch({ wordWrap: false });
+      expect(isClientSettingsHydrated()).toBe(false);
+      expect(persistenceMocks.setClientSettings).not.toHaveBeenCalled();
+      const savedSettings = {
+        ...DEFAULT_CLIENT_SETTINGS,
+        openItemsEnvironmentId: EnvironmentId.make("personal"),
+      };
+      persistenceMocks.getClientSettings.mockResolvedValue(savedSettings);
+      await ensureClientSettingsHydrated();
+      expect(getClientSettings()).toEqual(savedSettings);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // regression: #35010 a save in one tab reverted settings another tab saved after it loaded

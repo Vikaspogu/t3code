@@ -30,6 +30,9 @@ import {
   scheduledTaskOpenItemsSources,
   scheduledTaskUsesSlackSocket,
   OpenItemsSourceKind,
+  type OpenItemsCustomSource,
+  customOpenItemKey,
+  OpenItemsCustomDrafts,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -40,6 +43,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import * as Duration from "effect/Duration";
@@ -234,6 +238,7 @@ const decodeModelSelectionJson = Schema.decodeUnknownEffect(
 const decodeOpenItemsSourcesJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(OpenItemsSourceKind)),
 );
+const decodeCustomDrafts = Schema.decodeUnknownEffect(OpenItemsCustomDrafts);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -265,6 +270,8 @@ interface ScheduledTaskRow {
   readonly thread_mode: string;
   readonly open_items_enabled: number;
   readonly open_items_sources_json: string | null;
+  readonly open_items_custom_sources_json: string | null;
+  readonly open_items_custom_revision: number;
   readonly open_items_slack_socket_enabled: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
@@ -353,6 +360,45 @@ function taskError(message: string, input?: { taskId?: ScheduledTaskId; cause?: 
     ...(input?.cause === undefined ? {} : { cause: input.cause }),
   });
 }
+
+const resolveCustomSources = Effect.fnUntraced(function* (
+  taskId: ScheduledTaskId,
+  input: ScheduledTaskUpsertInput,
+  current: ScheduledTask | null,
+  random: SecureRandom.SecureRandom["Service"],
+) {
+  const revision = current?.openItemsCustomRevision ?? 0;
+  const draftsInput = input.openItemsCustomSources;
+  if (draftsInput === undefined && revision === 0 && !input.openItemsCustomRevision) return {};
+  if (draftsInput === undefined || input.openItemsCustomRevision !== revision) {
+    return yield* taskError("Reload the task and save all its custom sources.", { taskId });
+  }
+  const drafts = yield* decodeCustomDrafts(draftsInput).pipe(
+    Effect.mapError(() => taskError("Invalid Open items custom sources.", { taskId })),
+  );
+  if (revision === 0 && drafts.length === 0) return {};
+
+  const existing = new Map(current?.openItemsCustomSources?.map((source) => [source.id, source]));
+  const sources: Array<OpenItemsCustomSource> = [];
+  for (const draft of drafts) {
+    if (draft.id === undefined) {
+      sources.push({ ...draft, id: yield* random.uuidV4() });
+      continue;
+    }
+    const saved = existing.get(draft.id);
+    if (
+      !saved ||
+      draft.tool !== saved.tool ||
+      draft.account !== saved.account ||
+      draft.origin !== saved.origin
+    ) {
+      return yield* taskError("Unknown, repeated or changed custom source ID.", { taskId });
+    }
+    existing.delete(draft.id);
+    sources.push({ ...draft, id: draft.id });
+  }
+  return { openItemsCustomSources: sources, openItemsCustomRevision: revision + 1 };
+});
 
 function iso(value: DateTime.DateTime): string {
   return DateTime.formatIso(DateTime.toUtc(value));
@@ -478,6 +524,16 @@ const decodeRow = Effect.fnUntraced(
       ...(row.open_items_sources_json === null
         ? {}
         : { openItemsSources: yield* decodeOpenItemsSourcesJson(row.open_items_sources_json) }),
+      ...(row.open_items_custom_sources_json === null
+        ? {}
+        : {
+            openItemsCustomSources: yield* OpenItems.decodeCustomSources(
+              row.open_items_custom_sources_json,
+            ),
+          }),
+      ...(row.open_items_custom_revision === 0
+        ? {}
+        : { openItemsCustomRevision: row.open_items_custom_revision }),
       ...(row.open_items_slack_socket_enabled === 0 ? { openItemsSlackSocketEnabled: false } : {}),
       workspaceStrategy,
       modelSelection,
@@ -544,6 +600,8 @@ export const layer = Layer.effect(
   ScheduledTaskService,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // Serialize custom sends with edits without holding SQLite's writer lock across orchestration.
+    const dispatchLock = yield* KeyedLock.make<ScheduledTaskId>();
     const random = yield* SecureRandom.SecureRandom;
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
@@ -635,6 +693,8 @@ export const layer = Layer.effect(
         thread_mode,
         open_items_enabled,
         open_items_sources_json,
+        open_items_custom_sources_json,
+        open_items_custom_revision,
         open_items_slack_socket_enabled,
         workspace_strategy_json,
         model_selection_json,
@@ -681,6 +741,8 @@ export const layer = Layer.effect(
         thread_mode,
         open_items_enabled,
         open_items_sources_json,
+        open_items_custom_sources_json,
+        open_items_custom_revision,
         open_items_slack_socket_enabled,
         workspace_strategy_json,
         model_selection_json,
@@ -793,6 +855,7 @@ export const layer = Layer.effect(
     // Check existence in the write so edits cannot undo concurrent deletion.
     const saveTask = (
       task: ScheduledTask,
+      current: ScheduledTask | null,
       requireExisting: boolean,
       /** The schedule this save read, when it left the schedule unchanged. */
       keptSchedule: ScheduledTask["schedule"] | null,
@@ -803,12 +866,15 @@ export const layer = Layer.effect(
         readonly secret: string | null;
         readonly secretChanged: boolean;
       },
-    ) =>
-      sql<{ thread_id: string | null }>`
-        SELECT thread_id FROM scheduled_tasks WHERE task_id = ${task.id}
-      `.pipe(
-        Effect.flatMap((before) =>
-          sql<{ task_id: string; thread_id: string | null }>`
+    ) => {
+      const custom = task.openItemsCustomSources ?? [];
+      const retainedSources = [
+        ...scheduledTaskOpenItemsSources(task),
+        ...(OpenItems.sameCustomSources(current?.openItemsCustomSources ?? [], custom)
+          ? custom.map((source) => customOpenItemKey(source.id))
+          : []),
+      ];
+      return sql<{ task_id: string; thread_id: string | null }>`
         INSERT INTO scheduled_tasks (
           task_id,
           title,
@@ -820,6 +886,8 @@ export const layer = Layer.effect(
           thread_mode,
           open_items_enabled,
           open_items_sources_json,
+          open_items_custom_sources_json,
+          open_items_custom_revision,
           open_items_slack_socket_enabled,
           workspace_strategy_json,
           model_selection_json,
@@ -848,6 +916,8 @@ export const layer = Layer.effect(
           ${scheduledTaskThreadMode(task)},
           ${task.openItemsEnabled === true ? 1 : 0},
           ${task.openItemsSources === undefined ? null : JSON.stringify(task.openItemsSources)},
+          ${task.openItemsCustomSources === undefined ? null : JSON.stringify(task.openItemsCustomSources)},
+          ${task.openItemsCustomRevision ?? 0},
           ${task.openItemsSlackSocketEnabled === false ? 0 : 1},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
@@ -884,11 +954,9 @@ export const layer = Layer.effect(
           END,
           thread_mode = excluded.thread_mode,
           open_items_enabled = excluded.open_items_enabled,
-          -- An omitted selection keeps the stored one, even one saved during this edit.
-          open_items_sources_json = COALESCE(
-            excluded.open_items_sources_json,
-            scheduled_tasks.open_items_sources_json
-          ),
+          open_items_sources_json = excluded.open_items_sources_json,
+          open_items_custom_sources_json = excluded.open_items_custom_sources_json,
+          open_items_custom_revision = excluded.open_items_custom_revision,
           open_items_slack_socket_enabled = excluded.open_items_slack_socket_enabled,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
@@ -919,31 +987,22 @@ export const layer = Layer.effect(
           END
         RETURNING task_id, thread_id
       `.pipe(
-            // Reports are rejected once the task is paused, Open items is off, the
-            // thread changes, or a source is removed, so free those claims with that save.
-            Effect.tap((rows) =>
-              rows.length === 0
-                ? Effect.void
-                : sql`
-                    UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
-                    WHERE task_id = ${task.id} AND dispatch_run_id IS NOT NULL
-                      AND (${
-                        task.enabled &&
-                        task.openItemsEnabled === true &&
-                        before[0]?.thread_id === rows[0]?.thread_id
-                          ? 0
-                          : 1
-                      } = 1
-                        OR source NOT IN (SELECT value FROM json_each(${JSON.stringify(
-                          scheduledTaskOpenItemsSources(task),
-                        )})))
-                  `,
-            ),
-          ),
-        ),
-        sql.withTransaction,
-        Effect.mapError((cause) =>
-          taskError("Could not save schedule task.", { taskId: task.id, cause }),
+        // A changed custom configuration invalidates its run snapshot, even for a retained ID.
+        Effect.tap((rows) =>
+          rows.length === 0
+            ? Effect.void
+            : sql`
+                UPDATE open_item_source_health SET finalized_run_id = dispatch_run_id
+                WHERE task_id = ${task.id} AND dispatch_run_id IS NOT NULL
+                  AND (${
+                    task.enabled &&
+                    task.openItemsEnabled === true &&
+                    current?.threadId === rows[0]?.thread_id
+                      ? 0
+                      : 1
+                  } = 1
+                    OR source NOT IN (SELECT value FROM json_each(${JSON.stringify(retainedSources)})))
+              `,
         ),
         Effect.flatMap((rows) =>
           rows.length > 0
@@ -951,6 +1010,7 @@ export const layer = Layer.effect(
             : taskError("Schedule task not found.", { taskId: task.id }),
         ),
       );
+    };
 
     const deleteRow = (id: ScheduledTaskId) =>
       sql
@@ -1145,6 +1205,7 @@ export const layer = Layer.effect(
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND open_items_enabled = ${task.openItemsEnabled === true ? 1 : 0}
+            AND open_items_custom_revision = ${task.openItemsCustomRevision ?? 0}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
           RETURNING task_id
         `;
@@ -1453,7 +1514,8 @@ export const layer = Layer.effect(
               occurrence !== null &&
               occurrence !== "held" &&
               active.openItemsEnabled === true &&
-              scheduledTaskOpenItemsSources(active).some((source) => source !== "slack")
+              (scheduledTaskOpenItemsSources(active).some((source) => source !== "slack") ||
+                (active.openItemsCustomSources?.length ?? 0) > 0)
                 ? yield* sql<{
                     readonly preserve_next_run_at: number;
                     readonly has_other_source_in_flight: number;
@@ -1537,6 +1599,10 @@ export const layer = Layer.effect(
                         sources: [
                           ...(openItemsSourcesOverride ?? scheduledTaskOpenItemsSources(active)),
                         ],
+                        ...(openItemsSourcesOverride === undefined &&
+                        active.openItemsCustomSources !== undefined
+                          ? { customSources: active.openItemsCustomSources }
+                          : {}),
                         runId: messageId,
                         startedAt: startedAtIso,
                         useSlackSocket: scheduledTaskUsesSlackSocket(active),
@@ -1681,6 +1747,36 @@ export const layer = Layer.effect(
               }),
             );
 
+        // Enrichment or a thread launch can outlive the source definitions used to build the prompt.
+        const sendPrepared = (threadId: ThreadId) => {
+          if (
+            !active.openItemsEnabled ||
+            openItemsSourcesOverride !== undefined ||
+            !active.openItemsCustomSources?.length
+          ) {
+            return sendBound(threadId, active.projectId, 2);
+          }
+          const verifiedSend = Effect.gen(function* () {
+            const rows = yield* sql`
+              SELECT 1 FROM scheduled_tasks
+              WHERE task_id = ${active.id} AND created_at = ${active.createdAt}
+                AND thread_id = ${threadId} AND enabled = 1 AND open_items_enabled = 1
+                AND open_items_custom_revision = ${active.openItemsCustomRevision ?? 0}
+            `.pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not verify Open items sources.", { taskId: active.id, cause }),
+              ),
+            );
+            if (rows.length === 0) {
+              return yield* taskError("Open items sources changed before dispatch. Try again.", {
+                taskId: active.id,
+              });
+            }
+            return yield* sendBound(threadId, active.projectId, 2);
+          });
+          return dispatchLock.withLock(active.id, verifiedSend);
+        };
+
         // A cancelled launch or send frees its sources now instead of waiting out the dispatch timeout.
         const releasePrepared = prepared
           ? openItems.releaseRun({ taskId: active.id, runId: messageId }).pipe(
@@ -1785,7 +1881,7 @@ export const layer = Layer.effect(
                                     }),
                                   ),
                             ),
-                            Effect.andThen(sendBound(threadId, active.projectId, 2)),
+                            Effect.andThen(sendPrepared(threadId)),
                             Effect.as(threadId),
                           )
                         : threadMode === "new_thread"
@@ -1804,7 +1900,7 @@ export const layer = Layer.effect(
                       threadId: ThreadId.make(active.threadId),
                     }),
                   ).pipe(
-                    Effect.andThen(sendBound(ThreadId.make(active.threadId), active.projectId, 2)),
+                    Effect.andThen(sendPrepared(ThreadId.make(active.threadId))),
                     Effect.as(ThreadId.make(active.threadId)),
                     Effect.onInterrupt(() => releaseUnlessQueued),
                   ),
@@ -2307,12 +2403,6 @@ export const layer = Layer.effect(
       const openItemsSlackSocketEnabled =
         requested.openItemsSlackSocketEnabled ??
         existingTask?.openItemsSlackSocketEnabled !== false;
-      if (
-        (requested.openItemsSources ?? existingTask?.openItemsSources)?.length === 0 &&
-        openItemsEnabled
-      ) {
-        return yield* taskError("Pick at least one Open items source.", { taskId: id });
-      }
       // Open items tasks always run in No project: one reused thread, fresh context each run.
       const input: ScheduledTaskUpsertInput = openItemsEnabled
         ? {
@@ -2450,7 +2540,17 @@ export const layer = Layer.effect(
         input.workspaceStrategy,
       );
       const persist = Effect.gen(function* () {
-        const current = preserveQuietHours ? yield* findTask(id) : existingTask;
+        const [row] = yield* getRows(id);
+        const current = row === undefined ? null : yield* decodeRow(row);
+        const custom = yield* resolveCustomSources(id, input, current, random);
+        const hasCustom = (custom.openItemsCustomSources?.length ?? 0) > 0;
+        const sources =
+          input.openItemsSources ??
+          current?.openItemsSources ??
+          (hasCustom && current?.openItemsEnabled !== true ? [] : undefined);
+        if (openItemsEnabled && sources?.length === 0 && !hasCustom) {
+          return yield* taskError("Pick at least one Open items source.", { taskId: id });
+        }
         const quietHours =
           current?.schedule.type === "interval" ? current.schedule.quietHours : undefined;
         const effectiveSchedule =
@@ -2477,9 +2577,8 @@ export const layer = Layer.effect(
           threadId,
           threadMode,
           ...(openItemsEnabled ? { openItemsEnabled } : {}),
-          ...(input.openItemsSources === undefined
-            ? {}
-            : { openItemsSources: [...new Set(input.openItemsSources)] }),
+          ...(sources === undefined ? {} : { openItemsSources: [...new Set(sources)] }),
+          ...custom,
           ...(!openItemsSlackSocketEnabled ? { openItemsSlackSocketEnabled: false } : {}),
           workspaceStrategy,
           modelSelection: input.modelSelection,
@@ -2499,6 +2598,7 @@ export const layer = Layer.effect(
         };
         yield* saveTask(
           task,
+          current,
           input.requireExisting === true,
           scheduleUnchanged ? current.schedule : null,
           threadId === null && input.unbindThread === true
@@ -2508,19 +2608,18 @@ export const layer = Layer.effect(
         );
         return task;
       });
-      // Resolve omissions from the row this write will update, not from the editor's snapshot.
-      const task = yield* preserveQuietHours
-        ? sql
-            .withTransaction(persist)
-            .pipe(
-              Effect.mapError((cause) =>
-                isScheduledTaskError(cause)
-                  ? cause
-                  : taskError("Could not save schedule task.", { taskId: id, cause }),
-              ),
-            )
-        : persist;
+      // Resolve omissions and validate revisions against the same row under SQLite's writer lock.
+      const task = yield* dispatchLock
+        .withLock(id, sql.withTransaction(persist))
+        .pipe(
+          Effect.mapError((cause) =>
+            isScheduledTaskError(cause)
+              ? cause
+              : taskError("Could not save schedule task.", { taskId: id, cause }),
+          ),
+        );
       yield* notifyChanged;
+      if (task.openItemsCustomRevision !== undefined) yield* openItems.notifyChanged;
       return { task: (yield* findTask(id)) ?? task };
     });
 
@@ -2574,6 +2673,7 @@ export const layer = Layer.effect(
           ),
         )
         .pipe(
+          (update) => dispatchLock.withLock(input.id, update),
           Effect.mapError((cause) =>
             taskError("Could not update schedule task.", { taskId: input.id, cause }),
           ),
@@ -2620,7 +2720,7 @@ export const layer = Layer.effect(
       );
 
     const deleteTask: ScheduledTaskService["Service"]["delete"] = (input) =>
-      deleteRow(input.id).pipe(
+      dispatchLock.withLock(input.id, deleteRow(input.id)).pipe(
         // An interrupt can land after the commit, so only a real failure skips publishing.
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)

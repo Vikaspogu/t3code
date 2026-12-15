@@ -28,7 +28,7 @@ export function createMobilePreferencesState(
         Effect.flatMap((store) => store.load),
         Effect.catch((error) =>
           Effect.logWarning("Could not load mobile preferences.", error).pipe(
-            Effect.as<MobilePreferences.Preferences>({}),
+            Effect.as<MobilePreferences.Preferences>({ openItemsPreferenceUnavailable: true }),
           ),
         ),
       ),
@@ -56,6 +56,17 @@ export function createMobilePreferencesState(
     }));
   }).pipe(Atom.keepAlive, Atom.withLabel("mobile:preferences"));
 
+  const openItemsPreferenceAtom = Atom.make((get) => {
+    const stored = get(storedPreferencesAtom);
+    if (stored._tag === "Initial" || stored.waiting) return "loading" as const;
+    if (stored._tag === "Failure" || stored.value.openItemsPreferenceUnavailable) {
+      return "unavailable" as const;
+    }
+    // Only a committed pin can start subscriptions. The normal preferences view is optimistic.
+    const id =
+      get(confirmedPreferencesAtom).openItemsEnvironmentId ?? stored.value.openItemsEnvironmentId;
+    return id === null ? ("setup" as const) : { selection: id ?? null };
+  });
   const settlePatch = (
     registry: AtomRegistry.AtomRegistry,
     patch: Partial<MobilePreferences.Preferences>,
@@ -104,7 +115,15 @@ export function createMobilePreferencesState(
     return yield* (
       "transform" in update ? store.update(update.transform) : store.savePatch(staged.patch)
     ).pipe(
-      Effect.tap((saved) => Effect.sync(() => registry.set(confirmedPreferencesAtom, saved))),
+      Effect.tap((saved) =>
+        Effect.sync(() =>
+          registry.update(confirmedPreferencesAtom, (previous) =>
+            previous.openItemsEnvironmentId != null && saved.openItemsEnvironmentId == null
+              ? { ...saved, openItemsEnvironmentId: previous.openItemsEnvironmentId }
+              : saved,
+          ),
+        ),
+      ),
       Effect.ensuring(Effect.sync(() => settlePatch(registry, staged.patch, staged.version))),
     );
   });
@@ -115,13 +134,21 @@ export function createMobilePreferencesState(
     execute: save,
   });
 
-  return { preferencesAtom, save, savePreferences } as const;
+  return {
+    preferencesAtom,
+    storedPreferencesAtom,
+    openItemsPreferenceAtom,
+    save,
+    savePreferences,
+  } as const;
 }
 
 const mobilePreferencesRuntime = Atom.runtime(Runtime.layer);
 const mobilePreferencesState = createMobilePreferencesState(mobilePreferencesRuntime);
 
 export const mobilePreferencesAtom = mobilePreferencesState.preferencesAtom;
+export const storedMobilePreferencesAtom = mobilePreferencesState.storedPreferencesAtom;
+export const openItemsPreferenceAtom = mobilePreferencesState.openItemsPreferenceAtom;
 export const sidebarPinnedStatusEnabledAtom = Atom.make((get) => {
   const preferences = get(mobilePreferencesAtom);
   return (

@@ -503,6 +503,8 @@ import {
   OpenItemDeleteInput,
   OpenItemDeleteResult,
   OpenItemRetrySourceInput,
+  OpenItemsPreviewInput,
+  OpenItemsPreviewResult,
   OpenItemSourceHealth,
   OpenItemsSlackConfigureInput,
   OpenItemsSlackDisconnectInput,
@@ -745,6 +747,7 @@ export const WS_METHODS = {
   openItemsGetWork: "openItems.getWork",
   openItemsStartWork: "openItems.startWork",
   openItemsRetrySource: "openItems.retrySource",
+  openItemsPreview: "openItems.preview",
   openItemsSlackConfigure: "openItems.slackConfigure",
   openItemsSlackDisconnect: "openItems.slackDisconnect",
 
@@ -2772,6 +2775,11 @@ const WsOpenItemsStartWorkRpc = Rpc.make(WS_METHODS.openItemsStartWork, {
   success: OpenItemWorkState,
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
+const WsOpenItemsPreviewRpc = Rpc.make(WS_METHODS.openItemsPreview, {
+  payload: OpenItemsPreviewInput,
+  success: OpenItemsPreviewResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
 const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {
   payload: OpenItemRetrySourceInput,
   success: OpenItemSourceHealth,
@@ -2928,6 +2936,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenItemsGetWorkRpc,
   WsOpenItemsStartWorkRpc,
   WsOpenItemsRetrySourceRpc,
+  WsOpenItemsPreviewRpc,
   WsOpenItemsSlackConfigureRpc,
   WsOpenItemsSlackDisconnectRpc,
   WsServerReportClientActivityRpc,

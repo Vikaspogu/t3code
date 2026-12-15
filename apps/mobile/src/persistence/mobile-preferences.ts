@@ -32,12 +32,20 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import { CONNECTION_CATALOG_KEY, LEGACY_CONNECTIONS_KEY } from "../connection/catalog-store";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
 
 const PREFERENCES_KEY = "t3code.preferences";
 const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
+// The general preferences fallback can replace a newer DB snapshot after a failed read.
+// Keep this device's pin independent so an unrelated save can never erase it.
+const OPEN_ITEMS_KEY = "t3code.preferences.open-items";
+const OpenItemsPreference = Schema.fromJsonString(
+  Schema.Struct({ environmentId: Schema.NullOr(EnvironmentId) }),
+);
+const decodeOpenItemsPreference = Schema.decodeEffect(OpenItemsPreference);
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 export { PullRequestListControls, PullRequestSavedView };
@@ -127,6 +135,9 @@ const ThreadProject = Schema.Struct({
 const isThreadProject = Schema.is(ThreadProject);
 
 export interface Preferences {
+  /** Absent for existing paired users; null until a fresh install chooses its first environment. */
+  readonly openItemsEnvironmentId?: EnvironmentId | null;
+  readonly openItemsPreferenceUnavailable?: true;
   readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -631,6 +642,25 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       );
   });
 
+  const loadOpenItemsPreference = Effect.gen(function* () {
+    const raw = yield* secureStorage.getItem(OPEN_ITEMS_KEY);
+    if (raw !== null) {
+      const { environmentId } = yield* decodeOpenItemsPreference(raw);
+      return { openItemsEnvironmentId: environmentId };
+    }
+    if (
+      (yield* secureStorage.getItem(CONNECTION_CATALOG_KEY)) !== null ||
+      (yield* secureStorage.getItem(LEGACY_CONNECTIONS_KEY)) !== null
+    ) {
+      return {};
+    }
+    yield* secureStorage.setItem(
+      OPEN_ITEMS_KEY,
+      yield* encode(OPEN_ITEMS_KEY, { environmentId: null }),
+    );
+    return { openItemsEnvironmentId: null };
+  }).pipe(Effect.orElseSucceed(() => ({ openItemsPreferenceUnavailable: true as const })));
+
   const loadUnlocked = Effect.gen(function* () {
     const databaseResult = yield* Effect.result(database.loadPreferencesJson);
     const databaseAvailable = databaseResult._tag === "Success";
@@ -685,9 +715,11 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
+    let invalidLegacy = false;
     if (parsed === null) {
       const legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
       const legacyPreferences = parsePayload(legacyJson);
+      invalidLegacy = legacyJson !== null && legacyPreferences === null;
       parsed = legacyPreferences;
       if (legacyJson !== null && legacyPreferences !== null && databaseAvailable) {
         yield* saveJson(legacyJson);
@@ -703,7 +735,19 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
-    return parsed === null ? {} : sanitizePreferences(parsed);
+    const preferences = parsed === null ? {} : sanitizePreferences(parsed);
+    const openItems = yield* loadOpenItemsPreference;
+    return {
+      ...preferences,
+      ...openItems,
+      ...(invalidLegacy ||
+      !databaseAvailable ||
+      fallbackResult._tag === "Failure" ||
+      (fallbackJson !== null && fallback === null) ||
+      (Option.isSome(storedJson) && storedPreferences === null)
+        ? { openItemsPreferenceUnavailable: true as const }
+        : {}),
+    };
   });
 
   const load = lock
@@ -721,7 +765,19 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
             });
             const next: Preferences = { ...current, ...patch };
-            const payload = yield* encode(PREFERENCES_KEY, next);
+            const {
+              openItemsEnvironmentId,
+              openItemsPreferenceUnavailable: _unavailable,
+              ...general
+            } = next;
+            if (patch.openItemsEnvironmentId != null) {
+              const payload = yield* encode(OPEN_ITEMS_KEY, {
+                environmentId: patch.openItemsEnvironmentId,
+              });
+              yield* secureStorage.setItem(OPEN_ITEMS_KEY, payload);
+              if (Object.keys(patch).length === 1) return { ...general, openItemsEnvironmentId };
+            }
+            const payload = yield* encode(PREFERENCES_KEY, general);
             yield* saveJson(payload);
             return next;
           }),

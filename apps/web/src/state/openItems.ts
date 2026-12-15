@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { nextOpenItemsBoundary, nextThreadWake } from "@t3tools/client-runtime/state/open-items";
+import {
+  nextOpenItemsBoundary,
+  nextThreadWake,
+  openItemsEnvironmentIds,
+} from "@t3tools/client-runtime/state/open-items";
 import type { ThreadSnoozeShell } from "@t3tools/client-runtime/state/thread-settled";
 import {
   isAtomCommandInterrupted,
@@ -18,7 +22,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   nextPriorityOverrideExpiryMs,
@@ -27,7 +31,11 @@ import {
 } from "../components/openItems/openItemsBoard.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useDeadlinePassed } from "../hooks/useDeadline";
-import { usePrimarySettings } from "../hooks/useSettings";
+import {
+  useClientSettings,
+  useClientSettingsHydrationStatus,
+  usePrimarySettings,
+} from "../hooks/useSettings";
 import { useServerConfigs } from "./entities";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "./environments";
@@ -57,34 +65,45 @@ const openItemWritePermissionsAtom = environmentAtomList(
 const openItemFailureMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-function useOpenItemsEnvironmentScope() {
+export function useOpenItemsEnvironmentScope() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const primaryEnabled = usePrimarySettings((settings) => settings.openItemsEnabled);
   const connectedIds = useConnectedEnvironmentIds();
   const configs = useServerConfigs();
-  const environmentIds: ReadonlyArray<EnvironmentId> = connectedIds.filter(
-    (id) => configs.get(id)?.settings.openItemsEnabled === true,
+  const pin = useClientSettings((settings) =>
+    settings.openItemsSetup === "ready" ? settings.openItemsEnvironmentId : undefined,
   );
-  const environmentId =
-    primaryEnvironmentId !== null && environmentIds.includes(primaryEnvironmentId)
-      ? primaryEnvironmentId
-      : (environmentIds[0] ?? primaryEnvironmentId);
-  const enabled = primaryEnabled || environmentIds.length > 0;
-  return { environmentId, environmentIds, enabled };
+  const hydration = useClientSettingsHydrationStatus();
+  const selection = hydration === "ready" ? pin : undefined;
+  const environmentIds: ReadonlyArray<EnvironmentId> = openItemsEnvironmentIds(
+    connectedIds,
+    configs,
+    selection,
+  );
+  const canLinkPrimaryThread =
+    primaryEnvironmentId !== null && environmentIds.includes(primaryEnvironmentId);
+  const environmentId = canLinkPrimaryThread ? primaryEnvironmentId : (environmentIds[0] ?? null);
+  const enabled = environmentId !== null || (selection === null && primaryEnabled);
+  const unavailable =
+    hydration === "failed" ||
+    (hydration === "ready" &&
+      selection === undefined &&
+      connectedIds.some((id) => configs.get(id)?.settings.openItemsEnabled)) ||
+    (selection != null && environmentId === null);
+  return { environmentId, environmentIds, enabled, unavailable, canLinkPrimaryThread, hydration };
 }
 
-/** Open items merged across connected servers with Open items enabled; each stream sends full snapshots. */
+/** One live snapshot per selected, connected Open items server. */
 export function useOpenItems() {
   const messages = useMessages();
-  const { environmentId, environmentIds, enabled } = useOpenItemsEnvironmentScope();
+  const { hydration, ...scope } = useOpenItemsEnvironmentScope();
+  const { environmentId, environmentIds } = scope;
   const results = useAtomValue(openItemsLiveListAtom(environmentIdsKey(environmentIds)));
 
   if (environmentIds.length === 0) {
     return {
-      environmentId,
-      environmentIds,
+      ...scope,
       loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
-      enabled,
       items: NO_OPEN_ITEMS,
       itemEnvironmentById: EMPTY_ITEM_ENVIRONMENTS,
       transitions: NO_OPEN_ITEM_TRANSITIONS,
@@ -93,7 +112,7 @@ export function useOpenItems() {
       slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
       slackSocketByEnvironment: EMPTY_SLACK_SOCKET_BY_ENVIRONMENT,
       error: null as string | null,
-      isPending: true,
+      isPending: hydration === "pending" || hydration === "retrying" || scope.enabled,
     };
   }
 
@@ -133,10 +152,8 @@ export function useOpenItems() {
   }
 
   return {
-    environmentId,
-    environmentIds,
+    ...scope,
     loadedEnvironmentIds,
-    enabled,
     items: items.length > 0 ? items : NO_OPEN_ITEMS,
     itemEnvironmentById:
       itemEnvironmentById.size > 0 ? itemEnvironmentById : EMPTY_ITEM_ENVIRONMENTS,
@@ -152,7 +169,7 @@ export function useOpenItems() {
         ? slackSocketByEnvironment
         : EMPTY_SLACK_SOCKET_BY_ENVIRONMENT,
     error,
-    // The live subscription keeps waiting for updates after its first snapshot; disconnected stays pending.
+    // The live subscription keeps waiting for updates after its first snapshot.
     isPending: !hasSettled,
   };
 }
@@ -163,6 +180,7 @@ export function useCanAddOpenItem(): boolean {
   const canWrite = useAtomValue(serverEnvironment.addOpenItem.permissionAtom(environmentId));
   return enabled && canWrite && environmentId !== null;
 }
+
 const sourceHealthKey = (
   sourceHealth: ReadonlyArray<
     Pick<
@@ -241,19 +259,32 @@ export function useOpenItemsSourceHealthClock(
   return new Date(clockMs);
 }
 
+/** A previous board's requests may settle after the user switches servers. */
+export function useOpenItemsTargetGuard(targetKey: string) {
+  const current = useRef<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidate command callbacks when their target changes or unmounts
+  useLayoutEffect(() => {
+    current.current = targetKey;
+    return () => {
+      current.current = null;
+    };
+  }, [targetKey]);
+  return () => current.current === targetKey;
+}
+
 export function useOpenItemActions(
   environmentId: EnvironmentId | null,
-  itemEnvironmentById?: ReadonlyMap<OpenItemId, EnvironmentId>,
-  environmentIds?: ReadonlyArray<EnvironmentId>,
+  itemEnvironmentById: ReadonlyMap<OpenItemId, EnvironmentId>,
+  environmentIds: ReadonlyArray<EnvironmentId>,
 ) {
   const gt = useGT();
-  const targetEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
+  const targetKey = environmentIdsKey(environmentIds);
+  const isCurrent = useOpenItemsTargetGuard(targetKey);
   const canAdd = useAtomValue(serverEnvironment.addOpenItem.permissionAtom(environmentId));
-  const writePermissions = useAtomValue(
-    openItemWritePermissionsAtom(environmentIdsKey(targetEnvironmentIds)),
-  );
+  const canWrite = canAdd && environmentId !== null && environmentIds.includes(environmentId);
+  const writePermissions = useAtomValue(openItemWritePermissionsAtom(targetKey));
   const canWriteByEnvironment = new Map(
-    targetEnvironmentIds.map((id, index) => [id, writePermissions[index] === true]),
+    environmentIds.map((id, index) => [id, writePermissions[index] === true]),
   );
   const addCommand = useAtomCommand(serverEnvironment.addOpenItem, { reportFailure: false });
   const updateCommand = useAtomCommand(serverEnvironment.updateOpenItem, {
@@ -262,10 +293,13 @@ export function useOpenItemActions(
   const deleteCommand = useAtomCommand(serverEnvironment.deleteOpenItem, {
     reportFailure: false,
   });
-  const resolveItemEnvironmentId = (id: OpenItemId) =>
-    itemEnvironmentById?.get(id) ?? environmentId;
+  const resolveItemEnvironmentId = (id: OpenItemId) => {
+    const target = itemEnvironmentById.get(id);
+    return target !== undefined && canWriteByEnvironment.get(target) ? target : null;
+  };
   const settle = async <A, E>(pending: Promise<AtomCommandResult<A, E>>, title: string) => {
     const result = await pending;
+    if (!isCurrent()) return false;
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
       toastManager.add(
@@ -279,20 +313,17 @@ export function useOpenItemActions(
     return false;
   };
   return {
-    canWrite: canAdd && environmentId !== null,
-    canWriteItem: (id: OpenItemId) => {
-      const target = resolveItemEnvironmentId(id);
-      if (target === null) return false;
-      return canWriteByEnvironment.get(target) ?? canAdd;
-    },
+    canWrite,
+    canWriteItem: (id: OpenItemId) => resolveItemEnvironmentId(id) !== null,
     add: (input: OpenItemAddInput) =>
-      environmentId === null
+      !canWrite || !isCurrent()
         ? Promise.resolve(false)
         : settle(addCommand({ environmentId, input }), gt`Could not add open item`),
     update: async (input: OpenItemUpdateInput) => {
       const target = resolveItemEnvironmentId(input.id);
-      if (target === null) return false;
+      if (target === null || !isCurrent()) return false;
       const result = await updateCommand({ environmentId: target, input });
+      if (!isCurrent()) return false;
       if (result._tag === "Success") {
         const expectsInProgress =
           input.inProgress === true &&
@@ -323,7 +354,7 @@ export function useOpenItemActions(
     },
     remove: (id: OpenItemId) => {
       const target = resolveItemEnvironmentId(id);
-      return target === null
+      return target === null || !isCurrent()
         ? Promise.resolve(false)
         : settle(
             deleteCommand({ environmentId: target, input: { id } }),

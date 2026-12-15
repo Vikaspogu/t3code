@@ -32,6 +32,7 @@ const dependencies = Layer.mergeAll(
   ManagedPolicy.layerTest(),
   Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
     namedProjectsRoot: "/projects",
+    ensureScratchProject: Effect.succeed({ projectId: ProjectId.make("project") }),
     isScratchProject: () => Effect.succeed(false),
   }),
   Layer.mock(Projects.ProjectService)({}),
@@ -75,6 +76,41 @@ const layer = Schedules.layer.pipe(
   Layer.provideMerge(dependencies),
 );
 
+it.effect("round-trips a custom-only schedule through MCP and refuses stale editors", () =>
+  Effect.gen(function* () {
+    const { schedules, id } = yield* fixture;
+    const mcp = yield* Mcp.OrchestratorMcpService.pipe(
+      Effect.provide(Mcp.layer),
+      Effect.provideService(Schedules.ScheduledTaskService, schedules),
+    );
+    const source = { label: "Personal", tool: "my-tasks", instructions: "Find overdue tasks." };
+    const saved = yield* mcp.updateScheduledTask(client, {
+      scheduledTaskId: id,
+      openItemsEnabled: true,
+      openItemsSources: [],
+      openItemsCustomSources: [source],
+      openItemsCustomRevision: 0,
+    });
+    expect(saved).toMatchObject({
+      openItemsCustomRevision: 1,
+      openItemsSources: [],
+      openItemsCustomSources: [{ ...source, id: expect.any(String) }],
+    });
+    expect((yield* mcp.listScheduledTasks(client, { scheduledTaskId: id })).tasks).toEqual([saved]);
+    const stale = yield* mcp
+      .updateScheduledTask(client, {
+        scheduledTaskId: id,
+        openItemsCustomSources: [],
+        openItemsCustomRevision: 0,
+        openItemsSources: ["slack"],
+      })
+      .pipe(Effect.result);
+    expect(stale._tag).toBe("Failure");
+    expect((yield* schedules.list()).tasks[0]?.openItemsCustomSources).toEqual(
+      saved.openItemsCustomSources,
+    );
+  }).pipe(Effect.provide(layer)),
+);
 it.effect("an MCP edit cannot recreate a concurrently deleted schedule", () =>
   Effect.gen(function* () {
     const { schedules, id } = yield* fixture;

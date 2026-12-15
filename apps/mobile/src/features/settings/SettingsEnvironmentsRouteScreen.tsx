@@ -1,15 +1,26 @@
 import { T, useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useNavigation } from "@react-navigation/native";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { connectionCatalogDisplayUrl } from "@t3tools/client-runtime/connection";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { openItemsEnvironmentIds } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 import { View } from "react-native";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListRow } from "../../components/ui/ListRow";
+import * as Dialog from "../../components/ui/Dialog";
+import { environmentCatalog } from "../../connection/catalog";
+import { connectedEnvironmentIdsAtom } from "../../state/presentation";
+import { environmentServerConfigsAtom } from "../../state/server";
+import { saveMobilePreferences, storedMobilePreferencesAtom } from "../../state/preferences";
+import { openItemsScopeAtom } from "../open-items/open-items-state";
+import { SettingsSection } from "./components/SettingsSection";
 
 import { SettingsScreen } from "./components/SettingsScreen";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
@@ -204,8 +215,76 @@ export function SettingsEnvironmentsRouteScreen() {
               }
             : {})}
         />
+        {SHOWCASE_ENABLED ? null : <OpenItemsPreference />}
         <PullRequestRoutingSettings />
       </ScrollView>
     </SettingsScreen>
+  );
+}
+
+function OpenItemsPreference() {
+  const gt = useGT();
+  const registry = use(RegistryContext);
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const connected = useAtomValue(connectedEnvironmentIdsAtom);
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const scope = useAtomValue(openItemsScopeAtom);
+  const save = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const [saving, setSaving] = useState(false);
+  const pin = scope.status === "ready" ? scope.selection : undefined;
+  const missing = pin != null && !catalog.entries.has(pin);
+  if (!catalog.isReady || scope.status === "loading") return null;
+  if (catalog.entries.size < 2 && !missing && scope.status !== "unavailable") return null;
+  const enabled = openItemsEnvironmentIds(connected, configs, null);
+
+  async function select(environmentId: EnvironmentId) {
+    setSaving(true);
+    const result = await save({ openItemsEnvironmentId: environmentId });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(
+        gt`Could not save the Open items preference`,
+        gt`Try again before leaving this screen.`,
+      );
+    } else if (scope.status === "unavailable") {
+      registry.refresh(storedMobilePreferencesAtom);
+    }
+  }
+
+  return (
+    <View className="mt-5">
+      <SettingsSection title={gt`Open items on this device`}>
+        {scope.status === "unavailable" ? (
+          <ListRow
+            label={gt`Could not load the Open items preference.`}
+            detail={gt`Retry`}
+            onPress={() => registry.refresh(scope.retry)}
+          />
+        ) : missing ? (
+          <ListChoiceRow label={gt`Environment unavailable`} selected disabled onPress={() => {}} />
+        ) : pin === null ? (
+          <Text textRole="footnote" className="px-4 py-3 text-foreground-muted">
+            {gt`Showing all enabled environments until you choose one.`}
+          </Text>
+        ) : null}
+        {[...catalog.entries.values()].map((entry, index) => {
+          const { environmentId, label } = entry.target;
+          const available = enabled.includes(environmentId);
+          return (
+            <ListChoiceRow
+              key={environmentId}
+              label={label}
+              description={
+                available ? (connectionCatalogDisplayUrl(entry) ?? "T3 Connect") : gt`Unavailable`
+              }
+              selected={pin === environmentId}
+              separated={index > 0 || missing || pin == null}
+              disabled={saving || !available}
+              onPress={() => void select(environmentId)}
+            />
+          );
+        })}
+      </SettingsSection>
+    </View>
   );
 }

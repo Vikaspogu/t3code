@@ -34,6 +34,7 @@ import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useProjects } from "../../state/entities";
+import { useOpenItemsTargetGuard } from "../../state/openItems";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
 import {
@@ -123,6 +124,7 @@ export function OpenItemWorkAction({
   const registry = useContext(RegistryContext);
   const starts = useAtomValue(openItemStartsAtom);
   const key = JSON.stringify([environmentId, item.id]);
+  const isCurrent = useOpenItemsTargetGuard(key);
   const attempt = starts.get(key);
   const saving = attempt === "starting";
   const start = useAtomCommand(serverEnvironment.startOpenItemWork);
@@ -136,6 +138,7 @@ export function OpenItemWorkAction({
   const canRetry = canStart && retry !== undefined && (!retry.worktree || canCreateWorktree);
 
   const runStart = async (input: OpenItemStartWorkInput) => {
+    if (!isCurrent()) return;
     const current = registry.get(openItemStartsAtom);
     const active = current.get(key);
     if (active === "starting" || (active !== undefined && work.dataUpdatedAt <= active)) return;
@@ -145,6 +148,7 @@ export function OpenItemWorkAction({
       openItemStartsAtom,
       new Map(registry.get(openItemStartsAtom)).set(key, Date.now()),
     );
+    if (!isCurrent()) return;
     if (result?._tag === "Success" && result.value.status === "open_thread") setOpen(false);
     if (result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add(

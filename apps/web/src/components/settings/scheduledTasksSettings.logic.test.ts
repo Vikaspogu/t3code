@@ -1,7 +1,9 @@
 import {
+  DEFAULT_OPEN_ITEMS_PROMPT,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  RuntimeMode,
   ScheduledTaskId,
   type ScheduledTask,
 } from "@t3tools/contracts";
@@ -14,9 +16,12 @@ import type {
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 import {
   matchesScheduledTaskScope,
+  openItemsAccessModes,
   scheduleDraftErrors,
   scheduleFromDraft,
   taskToDraft,
+  toOpenItemsDraft,
+  validateScheduledTasksSearch,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");
@@ -120,6 +125,78 @@ const legacyTask: ScheduledTask = {
 };
 
 describe("Open items tasks", () => {
+  it("accepts setup only for an explicit environment without a task target", () => {
+    const setup = { environmentId: serverId, setupOpenItems: true };
+    expect(validateScheduledTasksSearch(setup)).toStrictEqual(setup);
+    expect(validateScheduledTasksSearch({})).toStrictEqual({});
+    for (const search of [
+      { machine: serverId, setupOpenItems: true },
+      { ...setup, environmentId: " " },
+      { ...setup, taskId: legacyTask.id },
+      { ...setup, taskId: "" },
+      { ...setup, setupOpenItems: "true" },
+      { ...setup, setupOpenItems: false },
+    ]) {
+      expect(validateScheduledTasksSearch(search)).toHaveProperty("setupOpenItems", undefined);
+    }
+  });
+
+  it("starts blank drafts supervised, unbound and unsavable until a source is chosen", () => {
+    const draft = toOpenItemsDraft(
+      {
+        ...taskToDraft(legacyTask),
+        editingId: null,
+        title: "",
+        prompt: " ",
+        scheduleMode: "fixed",
+        threadId: "thread",
+        threadMode: "continue",
+      },
+      "Open items",
+    );
+    expect(draft).toMatchObject({
+      title: "Open items",
+      prompt: DEFAULT_OPEN_ITEMS_PROMPT,
+      openItemsEnabled: true,
+      openItemsSources: [],
+      threadId: "",
+      threadMode: "fresh_session",
+      workspaceMode: "root",
+      runtimeMode: "approval-required",
+    });
+    expect(scheduleFromDraft(draft)).toBeNull();
+    expect(scheduleFromDraft({ ...draft, openItemsSources: ["github"] })).toEqual({
+      type: "interval",
+      everyMs: 15 * 60_000,
+    });
+  });
+
+  it("keeps typed rules and recurring schedules, replacing one-time and webhook triggers", () => {
+    const draft = { ...taskToDraft(legacyTask), editingId: null, prompt: "  Skip FYIs.\n" };
+    for (const scheduleMode of ["fixed", "interval", "once", "webhook"] as const) {
+      const setup = toOpenItemsDraft({ ...draft, scheduleMode }, "Open items");
+      expect(setup).toMatchObject({
+        title: draft.title,
+        prompt: draft.prompt,
+        scheduleMode: scheduleMode === "fixed" ? "fixed" : "interval",
+        intervalMinutes: scheduleMode === "once" || scheduleMode === "webhook" ? "15" : "1",
+      });
+    }
+  });
+
+  it("offers only provider modes allowed by policy, without choosing a replacement", () => {
+    const policy = {
+      organization: "Example",
+      lockedSettings: [],
+      limits: { maxRuntimeMode: "auto" },
+    } as const;
+    expect(openItemsAccessModes(["full-access", "auto"], policy)).toEqual(["auto"]);
+    expect(openItemsAccessModes(["full-access"], policy)).toEqual([]);
+    expect(openItemsAccessModes(["full-access"], undefined)).toEqual(["full-access"]);
+    expect(openItemsAccessModes(undefined, undefined)).toEqual(RuntimeMode.literals);
+    expect(openItemsAccessModes([], undefined)).toEqual(RuntimeMode.literals);
+  });
+
   it("keeps Open items reports on a recurring schedule", () => {
     const draft = { ...taskToDraft(legacyTask), openItemsEnabled: true };
     expect(scheduleDraftErrors(draft)).toEqual([]);

@@ -27,12 +27,12 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     environmentId,
     environmentIds,
     enabled,
+    unavailable,
     items,
     itemEnvironmentById,
     loadedEnvironmentIds,
   } = useOpenItems();
-  const scopeEnvironmentIds = environmentIds ?? (environmentId === null ? [] : [environmentId]);
-  const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
+  const scopeEnvironmentSet = new Set(environmentIds);
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
@@ -65,7 +65,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     );
   }, [enabled, items, lastSeenMap, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
 
-  if (!enabled) return null;
+  if (!enabled && !unavailable) return null;
   const waiting = agentsWaiting(threads, now);
   const badge = openItemsBoardBadge(items, waiting.length, now, (item) =>
     lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
