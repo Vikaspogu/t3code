@@ -782,7 +782,7 @@ function TaskForm({
   const config = useEnvironmentServerConfig(environmentId);
   const destinationLabel = useScheduledTaskDestinationLabel(environmentId, draft.threadId);
   const boundThread = useScheduledTaskThread(environmentId, draft.threadId);
-  // Bound runs use the thread's current model, so the locked row shows that one.
+  // Without a default, bound runs use the thread's current model.
   const shownSelection =
     draft.threadId === null ? draft.modelSelection : (boundThread?.modelSelection ?? null);
   const modelOptions = buildModelOptions(
@@ -1186,7 +1186,7 @@ function TaskForm({
             />
           )}
           <PickerRow
-            label={gt`Model`}
+            label={gt`Model if no default is set`}
             borderTop={!draft.openItemsEnabled}
             value={
               modelOptions.find(

@@ -5,6 +5,7 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicyDocument,
+  ProviderInstanceId,
   ScheduledTaskUpsertInput,
   SecretRequestError,
 } from "@t3tools/contracts";
@@ -27,6 +28,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { ScheduledTaskModel } from "./ScheduledTaskModel.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
@@ -86,6 +88,8 @@ const requestFor = (
   ...overrides,
 });
 
+const webhookModel = { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini-4-neon" };
+
 const withService = <A, E>(
   body: (input: {
     readonly service: ScheduledTaskService.ScheduledTaskService["Service"];
@@ -113,6 +117,7 @@ const withService = <A, E>(
     const launches = yield* Queue.unbounded<LaunchInput>();
     const secretsByRef = new Map<string, string>();
     const layerDependencies = Layer.mergeAll(
+      Layer.succeed(ScheduledTaskModel, () => Effect.succeed(webhookModel)),
       OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
       NodePlatformCrypto.layerDigest,
       NodePlatformCrypto.layerMac,
@@ -217,6 +222,7 @@ it.effect("dispatches exactly the rendered prompt and logs the delivery", () =>
       const result = yield* service.triggerWebhook(requestFor(task));
       assert.equal(result._tag, "accepted");
       const launched = yield* Queue.take(launches);
+      assert.deepEqual(launched.modelSelection, webhookModel);
       const framed =
         /^Review this PR: <(webhook-data-[0-9a-f]{12})>https:\/\/github\.com\/org\/repo\/pull\/45<\/\1>\n\nText between <\1> and <\/\1> was copied from the webhook request\./;
       const frame = framed.exec(launched.initialMessage?.text ?? "")?.[1];

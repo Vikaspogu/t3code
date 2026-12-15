@@ -1263,9 +1263,6 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
     const scratch = ProjectId.make("project:scratch");
     const promoted = ProjectId.make("project:promoted");
     const sends = yield* Ref.make<Array<{ projectId: ProjectId; commandId: string }>>([]);
-    // Saving reads it first. Then the rebind lands, and the promotion commits between the shell
-    // read and the retry.
-    const shellProjects = yield* Ref.make([promoted, scratch, promoted]);
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -1289,8 +1286,11 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
                     : Effect.succeed({} as never),
                 ),
               ),
+            // The rebind and promotion race the first two sends, independent of preflight reads.
             getThreadShell: () =>
-              Ref.modify(shellProjects, ([next, ...rest]) => [threadShell(next ?? promoted), rest]),
+              Ref.get(sends).pipe(
+                Effect.map((attempts) => threadShell(attempts.length === 1 ? scratch : promoted)),
+              ),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({

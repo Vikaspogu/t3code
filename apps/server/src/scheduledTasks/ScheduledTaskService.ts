@@ -58,6 +58,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { ScheduledTaskModel } from "./ScheduledTaskModel.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as OpenItems from "../openItems/OpenItemsService.ts";
@@ -606,6 +607,7 @@ export const layer = Layer.effect(
     const digest = yield* Digest.Digest;
     const mac = yield* Mac.Mac;
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+    const selectModel = yield* ScheduledTaskModel;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const serviceScope = yield* Effect.scope;
     const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -1713,7 +1715,11 @@ export const layer = Layer.effect(
           threadId: ThreadId,
           projectId: ProjectId,
           retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
+          modelSelection: ScheduledTask["modelSelection"] | undefined,
+        ): Effect.Effect<
+          ThreadManagementService.ThreadManagementSendResult,
+          Effect.Error<ReturnType<typeof threadManagement.sendToThread>> | ScheduledTaskError
+        > =>
           threadManagement
             .sendToThread({
               projectId,
@@ -1724,6 +1730,7 @@ export const layer = Layer.effect(
               text: prompt,
               attachments: [],
               mode: "queue",
+              ...(modelSelection === undefined ? {} : { modelSelection }),
               ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
               createdBy: active.createdBy,
               creationSource: active.creationSource,
@@ -1741,20 +1748,36 @@ export const layer = Layer.effect(
                           shell.projectId === projectId ||
                           active.openItemsEnabled === true
                             ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
+                            : selectModel(shell.projectId, active.id).pipe(
+                                Effect.flatMap((model) =>
+                                  sendBound(threadId, shell.projectId, retries - 1, model),
+                                ),
+                              ),
                         ),
                       ),
               }),
             );
 
+        // A moved thread may have usable models even when its old project has none.
+        const targetProject =
+          prepared !== null && active.threadId !== null && active.openItemsEnabled !== true
+            ? yield* threadManagement.getThreadShell(ThreadId.make(active.threadId)).pipe(
+                Effect.map((shell) => shell?.projectId ?? active.projectId),
+                Effect.orElseSucceed(() => active.projectId),
+              )
+            : active.projectId;
         // Enrichment or a thread launch can outlive the source definitions used to build the prompt.
-        const sendPrepared = (threadId: ThreadId) => {
+        const sendPrepared = (
+          threadId: ThreadId,
+          model: ScheduledTask["modelSelection"] | undefined,
+        ) => {
+          const send = sendBound(threadId, targetProject, 2, model);
           if (
             !active.openItemsEnabled ||
             openItemsSourcesOverride !== undefined ||
             !active.openItemsCustomSources?.length
           ) {
-            return sendBound(threadId, active.projectId, 2);
+            return send;
           }
           const verifiedSend = Effect.gen(function* () {
             const rows = yield* sql`
@@ -1772,7 +1795,7 @@ export const layer = Layer.effect(
                 taskId: active.id,
               });
             }
-            return yield* sendBound(threadId, active.projectId, 2);
+            return yield* send;
           });
           return dispatchLock.withLock(active.id, verifiedSend);
         };
@@ -1829,8 +1852,8 @@ export const layer = Layer.effect(
               );
         });
         releaseHeld = releaseUnlessQueued;
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
+        // Choose once before dispatch. A failed send may already have queued a turn.
+        const choice =
           // Every source is held or backing off and this run has no later chance, so it fails visibly.
           prepared === null
             ? Exit.fail(
@@ -1838,6 +1861,11 @@ export const layer = Layer.effect(
                   taskId: active.id,
                 }),
               )
+            : yield* Effect.exit(selectModel(targetProject, active.id));
+        const result =
+          // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+          Exit.isFailure(choice)
+            ? choice
             : active.threadId === null
               ? yield* Effect.exit(
                   resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
@@ -1847,7 +1875,7 @@ export const layer = Layer.effect(
                         projectId: active.projectId,
                         title: active.title,
                         titleRenamed: true,
-                        modelSelection: active.modelSelection,
+                        modelSelection: choice.value ?? active.modelSelection,
                         runtimeMode: active.runtimeMode,
                         interactionMode: active.interactionMode,
                         workspaceStrategy,
@@ -1881,7 +1909,7 @@ export const layer = Layer.effect(
                                     }),
                                   ),
                             ),
-                            Effect.andThen(sendPrepared(threadId)),
+                            Effect.andThen(sendPrepared(threadId, choice.value)),
                             Effect.as(threadId),
                           )
                         : threadMode === "new_thread"
@@ -1892,15 +1920,13 @@ export const layer = Layer.effect(
                   ),
                 )
               : yield* Effect.exit(
-                  // The stored selection only seeds fresh threads. A bound run
-                  // follows the thread's current provider, so it passes none.
                   Effect.sync(
                     setSendTarget({
-                      projectId: active.projectId,
+                      projectId: targetProject,
                       threadId: ThreadId.make(active.threadId),
                     }),
                   ).pipe(
-                    Effect.andThen(sendPrepared(ThreadId.make(active.threadId))),
+                    Effect.andThen(sendPrepared(ThreadId.make(active.threadId), choice.value)),
                     Effect.as(ThreadId.make(active.threadId)),
                     Effect.onInterrupt(() => releaseUnlessQueued),
                   ),

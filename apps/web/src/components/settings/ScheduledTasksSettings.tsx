@@ -1384,13 +1384,13 @@ function ScheduledTaskDestination({
   };
   const detail =
     threadMode === "new_thread"
-      ? gt`Each run starts a new thread with the workspace and model below.`
+      ? gt`Each run starts a new thread in the workspace below.`
       : ref === null
         ? threadMode === "continue"
-          ? gt`The first run starts a thread with the workspace and model below. Later runs continue that conversation.`
-          : gt`The first run starts a thread with the workspace and model below. Later runs post there, each in a fresh session without earlier runs' context.`
+          ? gt`The first run starts a thread in the workspace below. Later runs continue that conversation.`
+          : gt`The first run starts a thread in the workspace below. Later runs post there, each in a fresh session without earlier runs' context.`
         : threadMode === "continue"
-          ? gt`Each run continues this conversation, in its workspace and with its current model.`
+          ? gt`Each run continues this conversation in its workspace.`
           : gt`Each run starts a fresh session in this thread, without earlier runs' context.`;
   return (
     <Field label={gt`Destination`} htmlFor="scheduled-task-destination">
@@ -1623,7 +1623,7 @@ function ScheduledTaskEditorForm({
     environmentId,
     draft.threadId ? (draft.threadId as ThreadId) : null,
   );
-  // Bound runs use the thread's current model, so the locked picker shows that one.
+  // Without a default, bound runs use the thread's current model.
   const shownSelection = draft.threadId
     ? (boundThread?.modelSelection ?? null)
     : { instanceId: activeInstanceId, model: activeModel };
@@ -1824,7 +1824,7 @@ function ScheduledTaskEditorForm({
   ) : null;
   if (detail !== null) return sources;
   const modelField = (
-    <Field label={gt`Model`}>
+    <Field label={gt`Model if no default is set`}>
       <div className="flex flex-wrap items-center gap-1.5">
         <ProviderModelPicker
           environmentId={environmentId}

@@ -882,6 +882,12 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* refreshUsage();
       yield* harness.provider.snapshot.refresh;
       yield* expectReads(2);
+
+      // A caller making a quota decision needs the new reading before refresh returns.
+      yield* TestClock.adjust("5 minutes");
+      yield* Ref.set(usage, Effect.succeed(limits(10)));
+      yield* refreshUsage({ waitForResult: true });
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits(10));
     }),
   );
 

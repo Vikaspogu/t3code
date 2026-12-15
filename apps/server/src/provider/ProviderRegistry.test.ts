@@ -1945,7 +1945,7 @@ it.layer(
             const invalidations = yield* Ref.make(0);
             const probes = yield* Ref.make(0);
             const maintenanceReads = yield* Ref.make<ReadonlyArray<boolean | "afterUpdate">>([]);
-            const usageReads = yield* Ref.make<ReadonlyArray<boolean>>([]);
+            const usageReads = yield* Ref.make<ReadonlyArray<boolean | "wait">>([]);
             const instance = {
               instanceId,
               driverKind: driver,
@@ -1970,7 +1970,10 @@ it.layer(
                   Effect.andThen(Ref.get(snapshotRef)),
                 ),
                 refreshUsage: (options) =>
-                  Ref.update(usageReads, (reads) => [...reads, options?.fresh === true]).pipe(
+                  Ref.update(usageReads, (reads) => [
+                    ...reads,
+                    options?.waitForResult ? ("wait" as const) : options?.fresh === true,
+                  ]).pipe(
                     Effect.andThen(
                       Ref.update(snapshotRef, (current) => ({
                         ...current,
@@ -2103,7 +2106,8 @@ it.layer(
           assert.deepStrictEqual(yield* first.takeUsageReads, [false]);
           yield* registry.refreshUsageLimits(undefined, { fresh: true });
           yield* registry.refreshUsageLimits(second.instance.instanceId, { fresh: true });
-          assert.deepStrictEqual(yield* first.takeUsageReads, [true]);
+          yield* registry.refreshUsageLimits(first.instance.instanceId, { waitForResult: true });
+          assert.deepStrictEqual(yield* first.takeUsageReads, [true, "wait"]);
           assert.deepStrictEqual(yield* second.takeUsageReads, [false, true, true]);
 
           yield* first.takeMaintenanceReads;

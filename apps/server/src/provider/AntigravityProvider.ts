@@ -334,7 +334,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   // The quota read can take 30 seconds, so it never blocks readiness or a session start.
   // One read at a time; sign-in, sign-out and revoked access interrupt it, so no stale read lands.
-  const usageRead = yield* FiberHandle.make();
+  const usageRead = yield* FiberHandle.make<unknown, never>();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const applyUsageLimits = yield* Deferred.make<ManagedServerProvider["applyUsageLimits"]>();
   const scope = yield* Effect.scope;
@@ -719,11 +719,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       getSnapshot,
       // A revoked grant clears limits without a health check, which can hang. Each read launches
       // agy, so only a user's refresh skips the interval, and it joins a read already running.
-      refreshUsage: ({ fresh = false } = {}) =>
+      refreshUsage: ({ fresh = false, waitForResult = false } = {}) =>
         usageAccess.pipe(
           Effect.flatMap((allowed) => {
             if (!allowed && options.probeUsage && settings.enabled) return denyUsage;
             if (fresh) lastUsageReadAt = undefined;
+            if (waitForResult && settings.enabled) {
+              return refreshUsage(true).pipe(Effect.andThen(FiberHandle.awaitEmpty(usageRead)));
+            }
             return managed.refreshUsage?.() ?? Effect.void;
           }),
         ),

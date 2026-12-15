@@ -2,6 +2,15 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  DEFAULT_SERVER_SETTINGS,
+  type ModelSelection,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ScheduledTaskId,
+  type ServerProvider,
+  type ServerSettings,
+  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   MessageId,
@@ -23,6 +32,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettingsService from "../serverSettings.ts";
+import * as ScheduledTaskModel from "./ScheduledTaskModel.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as OpenItems from "../openItems/OpenItemsService.ts";
@@ -495,5 +508,228 @@ it.effect(
 
         expect(yield* Ref.get(sends)).toBe(0);
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "rechecks defaults and quota before each fixed-time launch or bound send, never after a send",
+  () =>
+    Effect.gen(function* () {
+      const checkedAt = "2026-07-01T09:00:00.000Z";
+      yield* TestClock.setTime(Date.parse(checkedAt));
+      const projectId = ProjectId.make("project:scheduled");
+      const threadId = ThreadId.make("thread:shared");
+      const primary = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+      };
+      const fallback = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.3-astra",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      };
+      const stored = { instanceId: fallback.instanceId, model: "gpt-5.4" };
+      const provider = (
+        { instanceId }: ModelSelection,
+        ...exhausted: string[]
+      ): ServerProvider => ({
+        instanceId,
+        driver: ProviderDriverKind.make(instanceId),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt,
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt,
+          windows: exhausted.map((id) => ({
+            id,
+            label: id,
+            kind: "session",
+            usedPercent: 100,
+          })),
+        },
+      });
+      const defaults: ServerSettings = {
+        ...DEFAULT_SERVER_SETTINGS,
+        defaultModelSelection: primary,
+        fallbackModelSelection: fallback,
+        providerInstances: {
+          [primary.instanceId]: { driver: provider(primary).driver, enabled: true, config: {} },
+          [fallback.instanceId]: { driver: provider(fallback).driver, enabled: true, config: {} },
+        },
+      };
+      let settings = defaults;
+      let neon = provider(primary);
+      let astra = provider(fallback);
+      let refreshed: ServerProvider | undefined;
+      let reads = 0;
+      const policy = ScheduledTaskModel.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () => Effect.succeedNone,
+            }),
+            Layer.mock(ServerSettingsService.ServerSettingsService)({
+              getSettings: Effect.sync(() => settings),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.sync(() => [neon, astra]),
+              refreshUsageLimits: (instanceId, options) =>
+                Effect.sync(() => {
+                  reads++;
+                  if (instanceId === primary.instanceId && options?.waitForResult && refreshed)
+                    neon = refreshed;
+                }),
+            }),
+          ),
+        ),
+      );
+      const attempts: Array<[string, ModelSelection | undefined]> = [];
+      let boundProject = projectId;
+      let uncertain = false;
+      const dependencies = Layer.mergeAll(
+        policy,
+        NodeCrypto.layer,
+        ManagedPolicy.layerTest(),
+        Scheduler.layer,
+        OpenItems.layer.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.sync(() => {
+              attempts.push(["launch", input.modelSelection]);
+              return { threadId, resumed: false } as never;
+            }),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () =>
+            Effect.succeed({ projectId: boundProject, deletedAt: null, archivedAt: null } as never),
+          getThreadRecords: () =>
+            Effect.succeed({ runs: [], messages: [], providerThreads: [] } as never),
+          sendToThread: (input) =>
+            Effect.suspend(() => {
+              attempts.push([input.freshContext ? "fresh" : "continue", input.modelSelection]);
+              expect(input.projectId).toBe(boundProject);
+              return uncertain
+                ? Effect.fail(
+                    new ThreadManagementService.ThreadManagementDurableRunProjectionError({
+                      threadId,
+                      messageId: input.messageId,
+                    }),
+                  )
+                : Effect.succeed({} as never);
+            }),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const save = (threadMode: "new_thread" | "fresh_session" | "continue") =>
+          service
+            .upsert({
+              id: ScheduledTaskId.make(`task:${threadMode}`),
+              title: threadMode,
+              prompt: "Check",
+              projectId,
+              threadMode,
+              ...(threadMode === "new_thread" ? {} : { threadId }),
+              enabled: true,
+              schedule: { type: "fixed_time", timeOfDay: "11:00" },
+              workspaceStrategy: { type: "root" },
+              modelSelection: stored,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            })
+            .pipe(Effect.map(({ task }) => service.runNow({ id: task.id })));
+        const launch = yield* save("new_thread");
+        const fresh = yield* save("fresh_session");
+        const continuing = yield* save("continue");
+        neon = provider(primary, "gemini-5h");
+        yield* launch;
+        neon = provider(primary, "gemini-weekly");
+        yield* fresh;
+        neon = provider(primary, "3p-weekly");
+        yield* continuing;
+        neon = { ...provider(primary), availability: "unavailable" };
+        yield* continuing;
+        expect(attempts.splice(0)).toEqual([
+          ["launch", fallback],
+          ["fresh", fallback],
+          ["continue", primary],
+          ["continue", fallback],
+        ]);
+        neon = provider(primary, "gemini-5h");
+        astra = provider(fallback, "primary");
+        expect((yield* continuing).task.lastRunError).toContain("No scheduled model is available");
+        astra = { ...provider(fallback), installed: false };
+        expect((yield* continuing).task.lastRunStatus).toBe("failed");
+        astra = provider(fallback);
+        settings = {
+          ...defaults,
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [fallback.instanceId]: { enabled: false } } },
+          },
+        };
+        expect((yield* fresh).task.lastRunStatus).toBe("failed");
+        expect(attempts).toHaveLength(0);
+        // A move can race the poll. The old project has no available models.
+        boundProject = ProjectId.make("project:destination");
+        yield* continuing;
+        expect(attempts.splice(0)).toEqual([["continue", fallback]]);
+        boundProject = projectId;
+        settings = {
+          ...defaults,
+          projectSettingsOverrides: { [projectId]: { defaultModelSelection: stored } },
+        };
+        yield* continuing;
+        settings = { ...defaults, defaultModelSelection: null };
+        yield* launch;
+        yield* fresh;
+        expect(attempts.splice(0)).toEqual([
+          ["continue", stored],
+          ["launch", stored],
+          ["fresh", undefined],
+        ]);
+        settings = defaults;
+        const stale = { ...neon.usageLimits!, checkedAt: "2026-07-01T08:30:00.000Z" };
+        const { usageLimits: _limits, ...unknown } = neon;
+        const dated = (resetsAt: string) => ({
+          ...unknown,
+          usageLimits: {
+            ...stale,
+            windows: [...stale.windows, { ...stale.windows[0]!, id: "gemini-weekly", resetsAt }],
+          },
+        });
+        for (const snapshot of [
+          unknown,
+          dated("2026-07-01T11:00:00.000Z"),
+          dated("2026-07-01T08:59:00.000Z"),
+        ]) {
+          neon = snapshot;
+          yield* continuing;
+        }
+        neon = { ...unknown, usageLimits: stale };
+        refreshed = provider(primary, "gemini-weekly");
+        yield* continuing;
+        expect(reads).toBe(4);
+        expect(attempts.splice(0)).toEqual([
+          ["continue", primary],
+          ["continue", fallback],
+          ["continue", primary],
+          ["continue", fallback],
+        ]);
+        neon = provider(primary);
+        uncertain = true;
+        expect((yield* continuing).task.lastRunStatus).toBe("failed");
+        expect(attempts).toEqual([["continue", primary]]);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(dependencies))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

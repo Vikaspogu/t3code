@@ -1177,13 +1177,33 @@ function queueTailModelSelection(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
 ): ModelSelection {
   return (
-    queuedRunsInDeliveryOrder(projection).findLast(
-      (run) =>
-        !followsCurrentConversation(
-          projection.messages.find((message) => message.id === run.userMessageId),
-        ),
-    )?.modelSelection ?? projection.thread.modelSelection
+    queuedRunsInDeliveryOrder(projection).findLast((run) => {
+      const message = projection.messages.find((candidate) => candidate.id === run.userMessageId);
+      return message?.scheduledTaskId === undefined && !followsCurrentConversation(message);
+    })?.modelSelection ?? projection.thread.modelSelection
   );
+}
+
+// A scheduled run can leave the native conversation on a different provider from the picker.
+function queuedSwitchSource(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
+  message: OrchestrationV2ConversationMessage,
+  previous: OrchestrationV2Run | null,
+  active: ProviderInstanceId | undefined,
+  target: ProviderInstanceId,
+): ModelSelection | undefined {
+  if (active === undefined || active === target) return undefined;
+  if (
+    !followsCurrentConversation(message) &&
+    message.scheduledTaskId === undefined &&
+    !projection.messages.some(
+      (m) => m.id === previous?.userMessageId && m.scheduledTaskId !== undefined,
+    )
+  )
+    return undefined;
+  return previous?.providerInstanceId === active
+    ? previous.modelSelection
+    : { ...projection.thread.modelSelection, instanceId: active };
 }
 
 function instanceDisabledForProject(
@@ -2795,21 +2815,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return;
       }
       // Failed worktree creation would run queued work in the project checkout; wait for the user.
-      const failedRun = latestExecutedRun(projection.runs);
-      const endedRunId = options?.latestRunEnded === true ? failedRun?.id : options?.endedRunId;
+      const lastExecutedRun = latestExecutedRun(projection.runs);
+      const endedRunId =
+        options?.latestRunEnded === true ? lastExecutedRun?.id : options?.endedRunId;
       const failedRunId =
-        options?.latestRunEnded === true && failedRun?.status === "failed"
-          ? failedRun.id
+        options?.latestRunEnded === true && lastExecutedRun?.status === "failed"
+          ? lastExecutedRun.id
           : options?.failedRunId;
       const failureClass =
-        failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
+        lastExecutedRun && failedRunId !== undefined && lastExecutedRun.id === failedRunId
+          ? latestRootProviderFailure(lastExecutedRun, projection.turnItems)?.class
           : undefined;
       const worktreeMissing =
         endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
+        lastExecutedRun?.id === endedRunId &&
+        lastExecutedRun.startedAt === null &&
+        lastExecutedRun.workspacePreparation?.type === "worktree" &&
         projection.thread.worktreePath === null;
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
@@ -2820,7 +2841,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const providerFailed =
         failureClass !== undefined &&
         failureClass !== "validation_error" &&
-        failedRun?.providerInstanceId === queuedRun.providerInstanceId;
+        lastExecutedRun?.providerInstanceId === queuedRun.providerInstanceId;
       if (worktreeMissing || instanceDisabled || providerFailed) {
         // A buffered wake prompts nothing: it replays output the CLI already produced.
         const wakes =
@@ -2904,7 +2925,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Queued run ${queuedRun.id} is missing projection state.`,
         });
       }
-      // A scheduled delivery starts on the thread's current pick, so /goal must suit that provider.
       yield* ensureGoalCommandSupported(
         { commandId, type: "message.dispatch" },
         queuedMessage,
@@ -2979,34 +2999,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.modelSelection,
         queuedRun.modelSelection,
       );
-      // The picker may already have moved ahead of the native conversation.
-      const switchFromActiveProvider =
-        followsCurrent &&
-        activeProviderThread !== undefined &&
-        activeProviderThread.providerInstanceId !== queuedRun.providerInstanceId;
+      const switchSource = queuedSwitchSource(
+        projection,
+        queuedMessage,
+        lastExecutedRun,
+        activeProviderThread?.providerInstanceId,
+        queuedRun.providerInstanceId,
+      );
       // Another provider is handed what ran since it last saw the thread, so a provider switch
       // reads the whole history before planning the handoff.
       if (
-        switchFromActiveProvider ||
+        switchSource !== undefined ||
         (selectionChanged &&
           projection.thread.modelSelection.instanceId !== queuedRun.providerInstanceId)
       ) {
         projection = yield* readCommandProjection(threadId);
       }
       const switchPlan =
-        selectionChanged || switchFromActiveProvider
+        selectionChanged || switchSource !== undefined
           ? yield* providerSwitchService
               .plan({
-                projection: switchFromActiveProvider
+                projection: switchSource
                   ? {
                       ...projection,
-                      thread: {
-                        ...projection.thread,
-                        modelSelection: {
-                          ...projection.thread.modelSelection,
-                          instanceId: activeProviderThread.providerInstanceId,
-                        },
-                      },
+                      thread: { ...projection.thread, modelSelection: switchSource },
                     }
                   : projection,
                 targetModelSelection: queuedRun.modelSelection,
@@ -3455,7 +3471,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : "Provider or model selection changed.";
       yield* writeSystemEvents(
         [
-          ...(selectionChanged
+          ...(selectionChanged && queuedMessage.scheduledTaskId === undefined
             ? [
                 {
                   type:
@@ -9089,9 +9105,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (transfer) => transfer.id !== pendingMergeBackTransfer?.id,
     );
     const now = yield* DateTime.now;
+    // A scheduled override belongs to this run only. The next manual turn keeps the user's pick.
     if (
-      !modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
-      projection.thread.providerInstanceId !== modelSelection.instanceId
+      command.scheduledTaskId === undefined &&
+      (!modelSelectionsEqual(projection.thread.modelSelection, modelSelection) ||
+        projection.thread.providerInstanceId !== modelSelection.instanceId)
     ) {
       yield* emit(
         events,
