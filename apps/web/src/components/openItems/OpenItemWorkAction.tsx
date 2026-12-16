@@ -34,6 +34,7 @@ import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { useProjects } from "../../state/entities";
+import { useEnvironmentIdentities } from "../../state/environments";
 import { useOpenItemsTargetGuard } from "../../state/openItems";
 import { useManagedPolicy } from "../../state/managedPolicy";
 import { useEnvironmentQuery, type EnvironmentQueryView } from "../../state/query";
@@ -47,6 +48,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { resolveCompatibleRuntimeMode, resolveRuntimeModeOptions } from "../chat/runtimeModeConfig";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
+import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -254,8 +256,12 @@ function OpenItemWorkForm({
   const sourceUrl = item.source?.url;
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const fieldId = useId();
+  const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
+  const host = hosts.find((entry) => entry.environmentId === environmentId);
+  const hostLabel = host ? settingsScopeEnvironmentLabel(host, hosts) : environmentId;
   const projects = useProjects().filter(
-    (project) => project.environmentId === environmentId && project.archivedAt == null,
+    (project) =>
+      project.environmentId === environmentId && project.archivedAt == null && !project.isScratch,
   );
   const settings = useEnvironmentSettings(environmentId);
   const providers =
@@ -388,10 +394,16 @@ function OpenItemWorkForm({
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1.5">
-                <label className="text-sm font-medium" htmlFor={`${fieldId}-project`}>
-                  {gt`Project`}
-                </label>
+                <div className="flex items-baseline justify-between gap-2">
+                  <label className="text-sm font-medium" htmlFor={`${fieldId}-project`}>
+                    {gt`Project`}
+                  </label>
+                  <span className="text-right text-xs break-all text-muted-foreground">
+                    {hostLabel}
+                  </span>
+                </div>
                 <Select
+                  disabled={projects.length === 0}
                   value={projectId ?? ""}
                   onValueChange={(value) => {
                     setSelectedProjectId(projects.find((entry) => entry.id === value)?.id ?? null);
@@ -438,6 +450,11 @@ function OpenItemWorkForm({
                 </div>
               ) : null}
             </div>
+            {projects.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                {gt`Add a project from the sidebar or start without one.`}
+              </p>
+            ) : null}
             {project && workspace === "worktree" ? (
               <div className="space-y-1.5">
                 <label className="text-sm font-medium" htmlFor={`${fieldId}-base`}>
