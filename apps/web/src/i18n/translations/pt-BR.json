@@ -13531,6 +13531,7 @@
   "f8bd9c14ba40e736": [["count"], " novos itens abertos"],
   "9565d01730426e7e": [["title"], " e mais ", ["count"]],
   "b851fc56fc8dc661": "Ver",
+  "68f616beb44f7d1b": "Todas as fontes",
   "08dd4a66651dcc46": [["count"], " fontes com falha"],
   "8d44377f6c896ff6": [
     ["source"],
@@ -13560,6 +13561,7 @@
   "3da4826eb0a82ee2": "Still need you",
   "1de9032a5496f9c2": "Last 7 days",
   "872dcfad14c9c0c6": "Open the longest",
+  "b5233480626e0733": ["Fechados em 7 dias: ", ["count"]],
   "1d6d1bc6b624d711": "Copy as Markdown",
   "5a005f697e539657": ["Abertos há mais tempo: ", ["items"]],
   "6a07dd6b90a5b8aa": "Ver em Pronta",
