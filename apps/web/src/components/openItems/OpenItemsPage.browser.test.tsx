@@ -204,8 +204,16 @@ vi.mock(import("@tanstack/react-router"), async (original) => {
       state.useRealRouter
         ? actual.useRouter(options as never)
         : {
-            state: { location: { pathname: "/open-items", search: { threadId: "thread-1" } } },
+            state: {
+              location: {
+                pathname: "/open-items",
+                search: { threadId: "thread-1" },
+                state: { __TSR_index: 0 },
+              },
+            },
+            history: { go: () => {}, subscribe: () => () => {} },
             navigate: state.navigate,
+            subscribe: () => () => {},
           }) as never,
   };
 });
@@ -496,7 +504,7 @@ describe("OpenItemsPage", () => {
     await expect.element(screen.getByText("Linked to Relay timeout")).toBeVisible();
 
     // User can collapse the prefilled form while the same draftThreadId remains in the URL.
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await expect.element(screen.getByLabelText("New open item")).not.toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Add item" }));
@@ -1145,7 +1153,12 @@ describe("OpenItemsPage", () => {
       environmentId: "primary",
       input: { id: item.id, retry },
     });
-    expect(screen.getByRole("dialog").elements()).toHaveLength(0);
+    expect(
+      screen
+        .getByRole("dialog")
+        .elements()
+        .filter((element) => !element.hasAttribute("data-app-modal")),
+    ).toHaveLength(0);
     pending.resolve();
     await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
   });
@@ -1444,7 +1457,7 @@ describe("OpenItemsPage", () => {
     let release = () => {};
     state.hold = new Promise((resolve) => (release = resolve));
     await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await userEvent.click(screen.getByRole("button", { name: "Add item" }));
     await expect.element(screen.getByLabelText("New open item")).toHaveAttribute("readonly");
     release();
@@ -1552,7 +1565,7 @@ describe("OpenItemsPage", () => {
     });
 
     // S16: View in Done clears the source filter and focuses the status menu.
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await filterBySource("Slack");
     await userEvent.click(screen.getByRole("button", { name: /closed in 7 days/ }));
     await userEvent.click(screen.getByRole("button", { name: "View in Done" }));

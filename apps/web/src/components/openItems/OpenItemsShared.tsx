@@ -44,12 +44,12 @@ import {
   RefreshCwIcon,
   Settings2Icon,
   ShieldAlertIcon,
-  TicketIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
 import { type Dispatch, type ReactNode, type SetStateAction, useState } from "react";
 
+import { JiraIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
@@ -121,7 +121,7 @@ export function OpenItemSourceIcon({
   if (source === "custom" || source.startsWith("custom:"))
     return <TerminalIcon aria-hidden className={className} />;
   if (source === "slack") return <HashIcon aria-hidden className={className} />;
-  if (source === "jira") return <TicketIcon aria-hidden className={className} />;
+  if (source === "jira") return <JiraIcon aria-hidden className={className} />;
   if (source === "outlook") return <MailIcon aria-hidden className={className} />;
   if (source === "github") return <CircleDotIcon aria-hidden className={className} />;
   return <GitBranchIcon aria-hidden className={className} />;
@@ -359,7 +359,7 @@ export function OpenItemThreadLink({
     <button
       type="button"
       className={cn(
-        "min-w-0 truncate underline-offset-2 hover:text-foreground hover:underline",
+        "min-w-0 truncate text-left underline-offset-2 hover:text-foreground hover:underline",
         className,
       )}
       onClick={() =>

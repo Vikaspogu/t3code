@@ -34,9 +34,7 @@ import { T, useGT } from "gt-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
-import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
-import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
-import { isElectron } from "~/env";
+import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { cn } from "~/lib/utils";
 
@@ -62,7 +60,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { SidebarInset } from "../ui/sidebar";
+import { Kbd } from "../ui/kbd";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -126,7 +124,8 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   if (target.closest("input, textarea, select, [contenteditable='true']")) return true;
-  if (target.closest("[role='menu'], [role='dialog'], [role='alertdialog']")) return true;
+  if (target.closest("[role='menu'], [role='dialog']:not([data-app-modal]), [role='alertdialog']"))
+    return true;
   return false;
 }
 
@@ -793,18 +792,12 @@ function OpenItemsBoard({
     ) {
       return;
     }
-    if (
-      event.key === "Escape" &&
-      detailOpen &&
-      !(
-        event.target instanceof HTMLElement &&
-        event.target.closest("[role='menu'], [role='dialog']") !== null
-      )
-    ) {
+    if (event.key === "Escape" && detailOpen) {
       const backButton =
         detailContainerRef.current?.querySelector<HTMLButtonElement>("[data-open-item-back]");
       if (backButton && backButton.getClientRects().length > 0) {
         event.preventDefault();
+        event.stopPropagation();
         handleBackToList();
         return;
       }
@@ -1054,16 +1047,53 @@ function OpenItemsBoard({
     );
   };
 
+  const waitingSection =
+    waitingThreads.length > 0 ? (
+      <section
+        aria-label={gt`Agents waiting`}
+        className="mb-2.5 grid grid-cols-1 gap-1.5 rounded-lg border border-warning/25 bg-warning-surface/50 px-3 py-2"
+      >
+        <OpenItemsSectionHeader
+          title={gt`Agents waiting`}
+          count={waitingThreads.length}
+          tone="urgent"
+        />
+        <ul className="grid grid-cols-1 gap-0.5">
+          {waitingThreads.map(({ thread, reason }) => (
+            <li
+              key={`${thread.environmentId}:${thread.id}`}
+              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-accent/50"
+            >
+              <OpenItemThreadLink
+                environmentId={thread.environmentId}
+                threadId={thread.id}
+                label={thread.title}
+                className="min-w-0 flex-1 font-medium text-foreground text-sm"
+              />
+              <Badge size="sm" variant="error" className="shrink-0">
+                {reason === "approval" ? (
+                  <ShieldAlertIcon aria-hidden />
+                ) : (
+                  <HelpCircleIcon aria-hidden />
+                )}
+                {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
+              </Badge>
+              <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                {formatRelativeTimeLabel(thread.updatedAt, now.getTime())}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ) : null;
+
   return (
-    <SidebarInset
-      {...workspaceAreaProps("open-items", 1)}
-      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
-    >
-      <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-        <WorkspacePageHeader
-          electron={isElectron}
-          className="@container/header relative bg-background"
-        >
+    <AppRouteModal label={gt`Open items`}>
+      <div
+        {...workspaceAreaProps("open-items", 1)}
+        className="@container/open-items flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+      >
+        <header className="@container/header flex min-h-12 shrink-0 items-center gap-1.5 border-b ps-5 pe-2">
           <WorkspaceBreadcrumb ariaLabel={gt`Open items breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
               <h1 className="truncate">
@@ -1071,258 +1101,231 @@ function OpenItemsBoard({
               </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
-          {enabled && !unavailable ? (
-            <div className="ms-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-              {items.length > 0 || transitions.length > 0 ? (
-                <OpenItemsWeekSummary
-                  items={items}
-                  now={now}
-                  onViewDone={() => {
-                    setSourceFilter("all");
-                    selectTab("done");
-                    requestAnimationFrame(() => {
-                      const doneTab = visibleTabControl("done");
-                      if (!doneTab) return;
-                      doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                      doneTab.focus();
-                    });
-                  }}
+          <div className="ms-auto flex shrink-0 items-center gap-1">
+            {enabled && !unavailable ? (
+              <>
+                {items.length > 0 || transitions.length > 0 ? (
+                  <OpenItemsWeekSummary
+                    items={items}
+                    now={now}
+                    onViewDone={() => {
+                      setSourceFilter("all");
+                      selectTab("done");
+                      requestAnimationFrame(() => {
+                        const doneTab = visibleTabControl("done");
+                        if (!doneTab) return;
+                        doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        doneTab.focus();
+                      });
+                    }}
+                  />
+                ) : null}
+                <OpenItemsSourceHealth
+                  environmentId={environmentId}
+                  environmentIds={scopeEnvironmentIds}
+                  sourceHealth={sourceHealth}
+                  sourceHealthByEnvironment={sourceHealthByEnvironment}
+                  slackSocketByEnvironment={slackSocketByEnvironment}
+                  heading="h2"
+                  headerAlert={sourceAlertLabel}
+                  now={sourceHealthNow}
                 />
+                {actions.canWrite && environmentId !== null ? (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant={addOpen ? "secondary" : "outline"}
+                    aria-label={addOpen ? gt`Cancel` : gt`Add item`}
+                    aria-expanded={addOpen}
+                    onClick={() => setAddOpen((open) => !open)}
+                  >
+                    {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
+                    <span className="hidden @min-[22rem]/header:inline">
+                      {addOpen ? gt`Cancel` : gt`Add item`}
+                    </span>
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+            <AppRouteModalClose />
+          </div>
+        </header>
+
+        {unavailable ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{gt`Open items is unavailable`}</EmptyTitle>
+                <EmptyDescription>
+                  {gt`Check your connection or review your Open items settings.`}
+                </EmptyDescription>
+              </EmptyHeader>
+              <Button
+                variant="outline"
+                onClick={() => void navigate({ to: "/settings/general", hash: "open-items" })}
+              >
+                {gt`Open settings`}
+              </Button>
+            </Empty>
+          </div>
+        ) : !enabled && isPending ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>{gt`Loading open items…`}</Empty>
+          </div>
+        ) : !enabled ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyTitle>{gt`Open items is off`}</EmptyTitle>
+                <EmptyDescription>
+                  {gt`Turn on Open items in Settings to track what needs you.`}
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : (
+          <>
+            <div className="flex min-h-10 shrink-0 items-center gap-2 border-b px-5">
+              <div
+                role="tablist"
+                aria-label={gt`Item status`}
+                onKeyDown={handleTabListKeyDown}
+                className="hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto @min-[42rem]/open-items:flex"
+              >
+                {TAB_ORDER.map((tabId) => {
+                  const selected = activeTab === tabId;
+                  return (
+                    <button
+                      key={tabId}
+                      ref={(element) => {
+                        tabButtonsRef.current[tabId] = element;
+                      }}
+                      id={`open-items-tab-${tabId}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      aria-controls={`open-items-panel-${tabId}`}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => selectTab(tabId)}
+                      className={cn(
+                        "-mb-px inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                        selected
+                          ? "border-primary font-medium text-foreground"
+                          : "border-transparent text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {renderTabLabel(tabId)}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="me-auto flex h-10 min-w-0 items-center @min-[42rem]/open-items:hidden">
+                <Menu>
+                  <MenuTrigger
+                    ref={statusMenuRef}
+                    render={<Button size="compact" variant="ghost" />}
+                  >
+                    <span className="sr-only">{gt`Item status`}: </span>
+                    {renderTabLabel(activeTab, true)}
+                    <ChevronDownIcon aria-hidden />
+                  </MenuTrigger>
+                  <MenuPopup align="start">
+                    <MenuRadioGroup value={activeTab} onValueChange={selectTab}>
+                      {TAB_ORDER.map((tabId) => (
+                        <MenuRadioItem key={tabId} value={tabId} closeOnClick>
+                          {renderTabLabel(tabId)}
+                        </MenuRadioItem>
+                      ))}
+                    </MenuRadioGroup>
+                  </MenuPopup>
+                </Menu>
+              </div>
+
+              {origins.length > 1 || effectiveFilter !== "all" ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        size="compact"
+                        variant={effectiveFilter === "all" ? "ghost-muted" : "outline"}
+                      />
+                    }
+                    aria-label={`${gt`Filter by source`}: ${filterLabel}`}
+                    title={filterLabel}
+                  >
+                    <ListFilterIcon aria-hidden />
+                    <span className="hidden max-w-36 truncate @min-[36rem]/open-items:block">
+                      {filterLabel}
+                    </span>
+                    <ChevronDownIcon aria-hidden />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    <MenuRadioGroup value={effectiveFilter} onValueChange={changeSource}>
+                      <MenuRadioItem value="all" closeOnClick>{gt`All sources`}</MenuRadioItem>
+                      {origins.map((origin) => (
+                        <MenuRadioItem key={origin} value={origin} closeOnClick>
+                          <OpenItemSourceIcon source={origin === "t3" ? null : origin} />
+                          <span className="truncate">
+                            {origin === "t3" ? gt`T3 agent` : labels[origin]}
+                          </span>
+                        </MenuRadioItem>
+                      ))}
+                    </MenuRadioGroup>
+                  </MenuPopup>
+                </Menu>
               ) : null}
-              <OpenItemsSourceHealth
-                environmentId={environmentId}
-                environmentIds={scopeEnvironmentIds}
-                sourceHealth={sourceHealth}
-                sourceHealthByEnvironment={sourceHealthByEnvironment}
-                slackSocketByEnvironment={slackSocketByEnvironment}
-                heading="h2"
-                headerAlert={sourceAlertLabel}
-                now={sourceHealthNow}
-              />
-              {actions.canWrite && environmentId !== null ? (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant="outline"
-                  aria-label={addOpen ? gt`Close` : gt`Add item`}
-                  aria-expanded={addOpen}
-                  onClick={() => setAddOpen((open) => !open)}
-                >
-                  {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
-                  <span className="hidden @min-[22rem]/header:inline">
-                    {addOpen ? gt`Close` : gt`Add item`}
-                  </span>
-                </Button>
+              {selectedItem !== null ? (
+                <div className="hidden border-s border-border ps-2 @min-[42rem]/open-items:block">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Item details`}
+                    aria-pressed={!detailHidden}
+                    onClick={() => {
+                      setDetailHidden(!detailHidden);
+                      setDetailOpen(false);
+                      setSnoozeMenuTarget(null);
+                    }}
+                  >
+                    <PanelRightIcon aria-hidden />
+                  </Button>
+                </div>
               ) : null}
             </div>
-          ) : null}
-        </WorkspacePageHeader>
 
-        <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <WorkspacePageContainer
-            width="expanded"
-            className="@container/open-items min-h-full gap-3 pt-1 pb-2"
-          >
-            {unavailable ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>{gt`Open items is unavailable`}</EmptyTitle>
-                  <EmptyDescription>
-                    {gt`Check your connection or review your Open items settings.`}
-                  </EmptyDescription>
-                </EmptyHeader>
-                <Button
-                  variant="outline"
-                  onClick={() => void navigate({ to: "/settings/general", hash: "open-items" })}
-                >
-                  {gt`Open settings`}
-                </Button>
-              </Empty>
-            ) : !enabled && isPending ? (
-              <Empty>{gt`Loading open items…`}</Empty>
-            ) : !enabled ? (
-              <Empty>
-                <EmptyHeader>
-                  <EmptyTitle>{gt`Open items is off`}</EmptyTitle>
-                  <EmptyDescription>
-                    {gt`Turn on Open items in Settings to track what needs you.`}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <>
-                <div className="flex min-w-0 items-center gap-2 border-b border-border">
-                  <div
-                    role="tablist"
-                    aria-label={gt`Item status`}
-                    onKeyDown={handleTabListKeyDown}
-                    className="hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto @min-[42rem]/open-items:flex"
-                  >
-                    {TAB_ORDER.map((tabId) => {
-                      const selected = activeTab === tabId;
-                      return (
-                        <button
-                          key={tabId}
-                          ref={(element) => {
-                            tabButtonsRef.current[tabId] = element;
-                          }}
-                          id={`open-items-tab-${tabId}`}
-                          type="button"
-                          role="tab"
-                          aria-selected={selected}
-                          aria-controls={`open-items-panel-${tabId}`}
-                          tabIndex={selected ? 0 : -1}
-                          onClick={() => selectTab(tabId)}
-                          className={cn(
-                            "inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                            selected
-                              ? "border-primary font-medium text-foreground"
-                              : "border-transparent text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {renderTabLabel(tabId)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="me-auto flex h-10 min-w-0 items-center @min-[42rem]/open-items:hidden">
-                    <Menu>
-                      <MenuTrigger
-                        ref={statusMenuRef}
-                        render={<Button size="compact" variant="ghost" />}
-                      >
-                        <span className="sr-only">{gt`Item status`}: </span>
-                        {renderTabLabel(activeTab, true)}
-                        <ChevronDownIcon aria-hidden />
-                      </MenuTrigger>
-                      <MenuPopup align="start">
-                        <MenuRadioGroup value={activeTab} onValueChange={selectTab}>
-                          {TAB_ORDER.map((tabId) => (
-                            <MenuRadioItem key={tabId} value={tabId} closeOnClick>
-                              {renderTabLabel(tabId)}
-                            </MenuRadioItem>
-                          ))}
-                        </MenuRadioGroup>
-                      </MenuPopup>
-                    </Menu>
-                  </div>
-
-                  {origins.length > 1 || effectiveFilter !== "all" ? (
-                    <Menu>
-                      <MenuTrigger
-                        render={
-                          <Button
-                            size="compact"
-                            variant={effectiveFilter === "all" ? "ghost-muted" : "outline"}
-                          />
-                        }
-                        aria-label={`${gt`Filter by source`}: ${filterLabel}`}
-                        title={filterLabel}
-                      >
-                        <ListFilterIcon aria-hidden />
-                        <span className="hidden max-w-36 truncate @min-[36rem]/open-items:block">
-                          {filterLabel}
-                        </span>
-                        <ChevronDownIcon aria-hidden />
-                      </MenuTrigger>
-                      <MenuPopup align="end">
-                        <MenuRadioGroup value={effectiveFilter} onValueChange={changeSource}>
-                          <MenuRadioItem value="all" closeOnClick>{gt`All sources`}</MenuRadioItem>
-                          {origins.map((origin) => (
-                            <MenuRadioItem key={origin} value={origin} closeOnClick>
-                              <OpenItemSourceIcon source={origin === "t3" ? null : origin} />
-                              <span className="truncate">
-                                {origin === "t3" ? gt`T3 agent` : labels[origin]}
-                              </span>
-                            </MenuRadioItem>
-                          ))}
-                        </MenuRadioGroup>
-                      </MenuPopup>
-                    </Menu>
-                  ) : null}
-                  {selectedItem !== null ? (
-                    <div className="hidden border-s border-border ps-2 @min-[42rem]/open-items:block">
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={gt`Item details`}
-                        aria-pressed={!detailHidden}
-                        onClick={() => {
-                          setDetailHidden(!detailHidden);
-                          setDetailOpen(false);
-                          setSnoozeMenuTarget(null);
-                        }}
-                      >
-                        <PanelRightIcon aria-hidden />
-                      </Button>
-                    </div>
-                  ) : null}
+            <div
+              data-open-items-scroll-body=""
+              className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [@media(min-height:28rem)]:overflow-hidden"
+            >
+              {actions.canWrite && environmentId !== null ? (
+                <div hidden={!addOpen} className="shrink-0 border-b bg-muted/20 px-5 py-3">
+                  <OpenItemAddForm
+                    key={draftThreadId ?? "manual"}
+                    environmentId={environmentId}
+                    draftThreadId={draftThreadId}
+                    actions={actions}
+                  />
                 </div>
+              ) : null}
 
-                {actions.canWrite && environmentId !== null ? (
-                  <div hidden={!addOpen}>
-                    <OpenItemAddForm
-                      key={draftThreadId ?? "manual"}
-                      environmentId={environmentId}
-                      draftThreadId={draftThreadId}
-                      actions={actions}
-                    />
-                  </div>
-                ) : null}
+              {error !== null ? (
+                <div
+                  role="alert"
+                  className="shrink-0 border-b border-destructive/25 bg-error-surface px-5 py-2.5 text-destructive-foreground text-sm"
+                >
+                  {error}
+                </div>
+              ) : null}
 
-                {error !== null ? (
-                  <div
-                    role="alert"
-                    className="rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-destructive-foreground text-sm"
-                  >
-                    {error}
-                  </div>
-                ) : null}
-
-                {waitingThreads.length > 0 ? (
-                  <section
-                    aria-label={gt`Agents waiting`}
-                    className="grid grid-cols-1 gap-2 rounded-xl border border-warning/30 bg-warning/8 px-3.5 py-2.5"
-                  >
-                    <OpenItemsSectionHeader
-                      title={gt`Agents waiting`}
-                      count={waitingThreads.length}
-                      tone="urgent"
-                    />
-                    <ul className="grid grid-cols-1 gap-1.5">
-                      {waitingThreads.map(({ thread, reason }) => (
-                        <li
-                          key={`${thread.environmentId}:${thread.id}`}
-                          className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border/60 bg-background/60 px-3 py-1.5 text-xs"
-                        >
-                          <OpenItemThreadLink
-                            environmentId={thread.environmentId}
-                            threadId={thread.id}
-                            label={thread.title}
-                            className="min-w-0 flex-1 font-medium text-foreground text-sm"
-                          />
-                          <Badge size="sm" variant="error" className="shrink-0">
-                            {reason === "approval" ? (
-                              <ShieldAlertIcon aria-hidden />
-                            ) : (
-                              <HelpCircleIcon aria-hidden />
-                            )}
-                            {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
-                          </Badge>
-                          <span className="shrink-0 text-muted-foreground tabular-nums">
-                            {formatRelativeTimeLabel(thread.updatedAt, now.getTime())}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                ) : null}
-
-                {isPending && items.length === 0 ? (
-                  <div className="rounded-xl border border-border/60 bg-card/20 px-4 py-8 text-center text-muted-foreground text-sm">
+              {isPending && items.length === 0 ? (
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-3">
+                  {waitingSection}
+                  <div className="flex flex-1 items-center justify-center p-6 text-center text-muted-foreground text-sm">
                     {gt`Loading open items…`}
                   </div>
-                ) : isEmpty ? (
+                </div>
+              ) : isEmpty ? (
+                <div className="flex min-h-0 flex-1 items-center justify-center p-6">
                   <Empty>
                     <EmptyHeader>
                       <EmptyTitle>{gt`Nothing open right now.`}</EmptyTitle>
@@ -1331,67 +1334,88 @@ function OpenItemsBoard({
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
-                ) : (
-                  <div
-                    id={`open-items-panel-${activeTab}`}
-                    role="tabpanel"
-                    className="flex min-w-0 flex-1 flex-col"
-                    aria-labelledby={`open-items-tab-${activeTab}`}
-                  >
-                    <OpenItemsWorkbench
-                      tab={activeTab}
-                      sourceFilter={effectiveFilter}
-                      sourceFilterLabel={filterLabel ?? ""}
-                      detailHidden={detailHidden}
-                      needsYouByPriority={pagedNeedsYouByPriority}
-                      needsYouBandTotals={needsYouBandTotals}
-                      inProgressItems={inProgressPage.items}
-                      workStatusOf={workStatusOf}
-                      waitingItems={waitingPage.items}
-                      doneProjection={pagedDoneProjection}
-                      pagination={activePagination}
-                      onPageChange={handlePageChange}
-                      onJumpToBand={handleJumpToBand}
-                      snoozedItems={board.later}
-                      selectedItem={selectedItem}
-                      selectedKey={effectiveSelectedKey}
-                      selectedEnvironmentId={selectedEnvironmentId}
-                      selectedPriority={selectedPriorityInfo?.priority ?? null}
-                      selectedIsManualPriority={selectedPriorityInfo?.isManual ?? false}
-                      selectedDoneMeta={selectedDoneMeta}
-                      selectedWorkStatus={selectedWorkStatus}
-                      detailOpen={effectiveDetailOpen}
-                      collapsedBands={collapsedBands}
-                      onToggleBand={handleToggleBand}
-                      onSelect={handleSelectItem}
-                      onBackToList={handleBackToList}
-                      onSetPriority={handleSetPriority}
-                      onResetSourceFilter={() => changeSource("all")}
-                      now={now}
-                      actions={actions}
-                      edit={edit}
-                      setEdit={setEdit}
-                      snoozeMenuTarget={snoozeMenuTarget}
-                      onSnoozeMenuTargetChange={setSnoozeMenuTarget}
-                      detailContainerRef={detailContainerRef}
-                      resolveEnvironmentId={resolveEnvironmentId}
-                      onBeforeRemoveSelected={handleBeforeRemoveSelected}
-                      onAfterRemoveSelected={handleAfterRemoveSelected}
-                      registerRowButton={registerRowButton}
-                      onListKeyDown={handleListKeyDown}
-                      unseenBaselineByEnvironment={visitBaselineMap}
-                    />
-                    <div className="mt-auto hidden border-t border-border/60 pt-2 text-muted-foreground text-xs @min-[48rem]/open-items:block">
-                      {gt`Keys: ↑/↓ navigate · e done · s snooze · 1–3 priority`}
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </WorkspacePageContainer>
-        </div>
+                </div>
+              ) : (
+                <div
+                  id={`open-items-panel-${activeTab}`}
+                  role="tabpanel"
+                  className="flex min-w-0 flex-1 flex-col [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-hidden"
+                  aria-labelledby={`open-items-tab-${activeTab}`}
+                >
+                  <OpenItemsWorkbench
+                    tab={activeTab}
+                    sourceFilter={effectiveFilter}
+                    sourceFilterLabel={filterLabel ?? ""}
+                    detailHidden={detailHidden}
+                    needsYouByPriority={pagedNeedsYouByPriority}
+                    needsYouBandTotals={needsYouBandTotals}
+                    inProgressItems={inProgressPage.items}
+                    workStatusOf={workStatusOf}
+                    waitingItems={waitingPage.items}
+                    doneProjection={pagedDoneProjection}
+                    pagination={activePagination}
+                    onPageChange={handlePageChange}
+                    onJumpToBand={handleJumpToBand}
+                    snoozedItems={board.later}
+                    selectedItem={selectedItem}
+                    selectedKey={effectiveSelectedKey}
+                    selectedEnvironmentId={selectedEnvironmentId}
+                    selectedPriority={selectedPriorityInfo?.priority ?? null}
+                    selectedIsManualPriority={selectedPriorityInfo?.isManual ?? false}
+                    selectedDoneMeta={selectedDoneMeta}
+                    selectedWorkStatus={selectedWorkStatus}
+                    detailOpen={effectiveDetailOpen}
+                    collapsedBands={collapsedBands}
+                    onToggleBand={handleToggleBand}
+                    onSelect={handleSelectItem}
+                    onBackToList={handleBackToList}
+                    onSetPriority={handleSetPriority}
+                    onResetSourceFilter={() => changeSource("all")}
+                    now={now}
+                    actions={actions}
+                    edit={edit}
+                    setEdit={setEdit}
+                    snoozeMenuTarget={snoozeMenuTarget}
+                    onSnoozeMenuTargetChange={setSnoozeMenuTarget}
+                    detailContainerRef={detailContainerRef}
+                    resolveEnvironmentId={resolveEnvironmentId}
+                    onBeforeRemoveSelected={handleBeforeRemoveSelected}
+                    onAfterRemoveSelected={handleAfterRemoveSelected}
+                    registerRowButton={registerRowButton}
+                    onListKeyDown={handleListKeyDown}
+                    unseenBaselineByEnvironment={visitBaselineMap}
+                    waitingSection={waitingSection}
+                  />
+                  <footer className="hidden shrink-0 items-center gap-3.5 border-t px-5 py-2 text-muted-foreground text-xs @min-[48rem]/open-items:flex">
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>↑</Kbd>
+                      <Kbd>↓</Kbd>
+                      <span>{gt`Navigate`}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>e</Kbd>
+                      <span>{gt`Done`}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>s</Kbd>
+                      <span>{gt`Snooze`}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>1–3</Kbd>
+                      <span>{gt`Priority`}</span>
+                    </span>
+                    <span className="ms-auto inline-flex items-center gap-1">
+                      <Kbd>Esc</Kbd>
+                      <span>{gt`Close`}</span>
+                    </span>
+                  </footer>
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
-    </SidebarInset>
+    </AppRouteModal>
   );
 }
 
@@ -1549,11 +1573,7 @@ function OpenItemAddForm({
   };
 
   return (
-    <form
-      ref={form}
-      onSubmit={(event) => void submit(event)}
-      className="grid grid-cols-1 gap-2.5 rounded-xl border border-border/70 bg-card/45 p-3"
-    >
+    <form ref={form} onSubmit={(event) => void submit(event)} className="grid grid-cols-1 gap-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="min-w-48 flex-1">
           <Input

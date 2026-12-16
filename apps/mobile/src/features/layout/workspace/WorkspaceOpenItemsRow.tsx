@@ -29,6 +29,7 @@ export function WorkspaceOpenItemsRow() {
   return (
     <View className="overflow-hidden rounded-xl">
       <ListRow
+        icon="checkmark.circle"
         label={gt`Open items`}
         detail={environmentIds.length > 0 ? count.toLocaleString(locale) : gt`Unavailable`}
         onPress={() => navigation.dispatch(StackActions.push("OpenItemsSheet"))}

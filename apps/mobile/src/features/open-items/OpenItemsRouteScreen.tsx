@@ -75,7 +75,6 @@ const SOURCE_FILTERS = ["all", ...OpenItemsSourceKind.literals, "t3"] as const;
 type SourceFilter = ReturnType<typeof openItemSourceKey> | "all";
 
 type Variant = "page" | "sheet";
-
 function useOpenItemsActions() {
   const registry = use(RegistryContext);
   const ids = useAtomValue(openItemsEnvironmentIdsAtom);
@@ -91,17 +90,6 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
   if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
     Dialog.alert(title, String(squashAtomCommandFailure(result)));
   }
-}
-
-function SourceBadge({ source }: { readonly source: string }) {
-  return (
-    <Text
-      textRole="caption"
-      className="rounded-full bg-subtle px-2 py-0.5 font-t3-medium text-foreground-secondary"
-    >
-      {source}
-    </Text>
-  );
 }
 
 function WorkStatusBadge({ status }: { readonly status: OpenItemWorkStatus | null }) {
@@ -180,55 +168,53 @@ function OpenItemRow({
 
   return (
     <View>
-      <View className="flex-row flex-wrap items-center gap-2 px-4 pt-3">
-        <SourceBadge source={source} />
-        {inProgress ? <WorkStatusBadge status={workStatus} /> : null}
-        {linkHost !== null ? (
-          <Text textRole="caption" className="text-foreground-muted">
-            {linkHost}
-          </Text>
-        ) : null}
-        {needsReview ? (
-          <Text textRole="caption" className="text-warning-foreground">
-            {gt`Needs review`}
-          </Text>
-        ) : null}
-        <Text textRole="caption" className="text-foreground-muted">
-          <RelativeTime timestamp={item.createdAt} />
-        </Text>
-      </View>
       {onOpenThread === null ? (
         <ListRowLayout label={item.title} />
       ) : (
         <ListRow label={item.title} onPress={onOpenThread} />
       )}
+      <View className="flex-row flex-wrap items-center gap-x-2 gap-y-1 px-4 pb-1.5">
+        <Text textRole="caption" className="font-t3-medium text-foreground-secondary">
+          {source}
+        </Text>
+        {linkHost !== null ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            {linkHost}
+          </Text>
+        ) : null}
+        <Text textRole="caption" className="text-foreground-muted">
+          <RelativeTime timestamp={item.createdAt} />
+        </Text>
+        {inProgress ? <WorkStatusBadge status={workStatus} /> : null}
+        {needsReview ? (
+          <Text textRole="caption" className="font-t3-medium text-warning-foreground">
+            {gt`Needs review`}
+          </Text>
+        ) : null}
+        {dueLabel !== null ? (
+          <Text
+            textRole="caption"
+            className={
+              overdue
+                ? "rounded-full bg-danger/15 px-2 py-0.5 font-t3-medium text-danger-foreground"
+                : "text-foreground-muted"
+            }
+          >
+            {dueLabel}
+          </Text>
+        ) : null}
+        {snoozedUntilLabel !== null ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            {snoozedUntilLabel}
+          </Text>
+        ) : null}
+      </View>
       {item.source ? (
         <Text textRole="footnote" className="px-4 pb-2 text-foreground-muted">
           {item.source.excerpt}
         </Text>
       ) : null}
-      {dueLabel !== null || snoozedUntilLabel !== null ? (
-        <View className="flex-row flex-wrap items-center gap-2 px-4 pb-3">
-          {dueLabel !== null ? (
-            <Text
-              textRole="footnote"
-              className={
-                overdue
-                  ? "rounded-full bg-danger/15 px-2.5 py-1 text-danger-foreground"
-                  : "text-foreground-muted"
-              }
-            >
-              {dueLabel}
-            </Text>
-          ) : null}
-          {snoozedUntilLabel !== null ? (
-            <Text textRole="footnote" className="text-foreground-muted">
-              {snoozedUntilLabel}
-            </Text>
-          ) : null}
-        </View>
-      ) : null}
-      <View className="flex-row flex-wrap gap-2 px-4 pb-3">
+      <View className="flex-row flex-wrap items-center gap-1.5 px-4 pb-3">
         {canUpdate ? (
           <>
             <Button
@@ -246,7 +232,13 @@ function OpenItemRow({
                 onPress={() => onUpdate({ snoozedUntil: null })}
               />
             ) : (
-              <Button size="compact" label={gt`Snooze`} disabled={busy} onPress={snooze} />
+              <Button
+                size="compact"
+                tone="text"
+                label={gt`Snooze`}
+                disabled={busy}
+                onPress={snooze}
+              />
             )}
             {!done && snoozedUntilLabel === null && !inProgress ? (
               <Button
@@ -294,15 +286,6 @@ function OpenItemRow({
             onPress={onOpenWorkThread}
           />
         ) : null}
-        {canDismiss ? (
-          <Button
-            size="compact"
-            tone="text"
-            label={gt({ context: "button, remove an open item from the list" })`Dismiss`}
-            disabled={busy}
-            onPress={onDismiss}
-          />
-        ) : null}
         {sourceUrl !== null ? (
           <Button
             size="compact"
@@ -314,6 +297,15 @@ function OpenItemRow({
                 if (isCurrent()) Dialog.alert(gt`Could not open link`, sourceUrl);
               });
             }}
+          />
+        ) : null}
+        {canDismiss ? (
+          <Button
+            size="compact"
+            tone="text"
+            label={gt({ context: "button, remove an open item from the list" })`Dismiss`}
+            disabled={busy}
+            onPress={onDismiss}
           />
         ) : null}
       </View>
@@ -674,16 +666,16 @@ function OpenItemsList({ variant }: { readonly variant: Variant }) {
                 onPress={() => setFilter(value)}
               />
             ))}
+            {Array.from(customLabels, ([key, label]) => (
+              <Chip
+                key={key}
+                size="small"
+                label={label}
+                selected={filter === key}
+                onPress={() => setFilter(key)}
+              />
+            ))}
           </View>
-          {Array.from(customLabels, ([key, label]) => (
-            <Chip
-              key={key}
-              size="small"
-              label={label}
-              selected={filter === key}
-              onPress={() => setFilter(key)}
-            />
-          ))}
         </ScrollView>
       ) : null}
       {waiting.length > 0 ? (
