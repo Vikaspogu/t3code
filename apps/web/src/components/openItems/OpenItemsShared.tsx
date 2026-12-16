@@ -48,14 +48,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import {
-  type CSSProperties,
-  type Dispatch,
-  type ReactNode,
-  type RefObject,
-  type SetStateAction,
-  useState,
-} from "react";
+import { type Dispatch, type ReactNode, type SetStateAction, useState } from "react";
 
 import { cn } from "~/lib/utils";
 
@@ -81,6 +74,7 @@ import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -92,15 +86,6 @@ import {
 const NO_TASKS: ReadonlyArray<ScheduledTask> = [];
 
 export type OpenItemActions = ReturnType<typeof useOpenItemActions>;
-
-export const OPEN_ITEM_SOURCE_COLORS: Record<OpenItemsSourceKind | "custom", string> = {
-  outlook: "#3b82f6",
-  slack: "#a855f7",
-  jira: "#14b8a6",
-  github: "#64748b",
-  gitlab: "#f97316",
-  custom: "currentColor",
-};
 
 type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
 
@@ -258,30 +243,6 @@ export function OpenItemWorkStatusBadge({
   );
 }
 
-const OPEN_ITEM_T3_AGENT_COLOR = "#8b5cf6";
-
-export function OpenItemSourceBadge({
-  source,
-  label,
-}: {
-  readonly source: OpenItemsSourceKind | "custom" | null;
-  readonly label: string | null;
-}) {
-  const gt = useGT();
-  const color = source === null ? OPEN_ITEM_T3_AGENT_COLOR : OPEN_ITEM_SOURCE_COLORS[source];
-  return (
-    <Badge
-      size="sm"
-      variant="label"
-      className="shrink-0"
-      style={{ "--label": color } as CSSProperties}
-    >
-      <OpenItemSourceIcon source={source} />
-      {label ?? gt`T3 agent`}
-    </Badge>
-  );
-}
-
 export function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; readonly now: Date }) {
   const gt = useGT();
   const state = openItemDueState(item, now);
@@ -414,47 +375,39 @@ export function OpenItemThreadLink({
 }
 
 export function OpenItemSnoozeMenu({
-  itemId,
   environmentId,
-  actions,
   open,
   onOpenChange,
-  size = "compact",
-  variant = "warning-outline",
-  onSnoozeRequested,
-  onSnoozeSettled,
+  iconOnly = false,
+  onSnooze,
 }: {
-  readonly itemId: OpenItem["id"];
   readonly environmentId: EnvironmentId | null;
-  readonly actions: OpenItemActions;
-  readonly open?: boolean;
-  readonly onOpenChange?: (open: boolean) => void;
-  readonly size?: "compact" | "xs" | "micro";
-  readonly variant?: "ghost-muted" | "outline" | "warning-outline";
-  readonly onSnoozeRequested?: (() => number | undefined) | undefined;
-  readonly onSnoozeSettled?: ((ok: boolean, token?: number) => void) | undefined;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly iconOnly?: boolean;
+  readonly onSnooze: (snoozedUntil: string) => void;
 }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const [internalOpen, setInternalOpen] = useState(false);
-  const isOpen = open ?? internalOpen;
-  const handleOpenChange = (next: boolean) => {
-    if (onOpenChange) {
-      onOpenChange(next);
-    } else {
-      setInternalOpen(next);
-    }
-  };
   const snoozePresets =
-    isOpen && environmentId !== null
+    open && environmentId !== null
       ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
         resolveSnoozePresets(new Date(), timestampFormat, environmentId)
       : [];
   return (
-    <Menu open={isOpen} onOpenChange={handleOpenChange}>
-      <MenuTrigger render={<Button size={size} variant={variant} />}>
+    <Menu open={open} onOpenChange={onOpenChange}>
+      <MenuTrigger
+        render={
+          <Button
+            size={iconOnly ? "icon-xs" : "compact"}
+            variant={iconOnly ? "ghost-muted" : "outline"}
+          />
+        }
+        aria-label={gt`Snooze`}
+        title={gt`Snooze`}
+      >
         <ClockIcon aria-hidden />
-        {gt`Snooze`}
+        {iconOnly ? null : gt`Snooze`}
       </MenuTrigger>
       <MenuPopup align="end">
         {snoozePresets.map((preset) => (
@@ -468,14 +421,7 @@ export function OpenItemSnoozeMenu({
                 timestampFormat,
                 environmentId,
               );
-              if (picked) {
-                const token = onSnoozeRequested?.();
-                void actions
-                  .update({ id: itemId, snoozedUntil: picked.snoozedUntil })
-                  .then((ok) => {
-                    onSnoozeSettled?.(ok, token);
-                  });
-              }
+              if (picked) onSnooze(picked.snoozedUntil);
             }}
           >
             {preset.label}
@@ -515,8 +461,7 @@ interface OpenItemsSourceHealthProps {
   readonly heading?: "h2" | "h3";
   readonly layout?: "page" | "popover";
   readonly onNavigate?: () => void;
-  readonly headingRef?: RefObject<HTMLHeadingElement | null>;
-  readonly compactCard?: boolean;
+  readonly headerAlert?: string | null;
   readonly now?: Date;
 }
 
@@ -541,8 +486,7 @@ function OpenItemsSourceHealthBody({
   heading = "h3",
   layout = "page",
   onNavigate,
-  headingRef,
-  compactCard = false,
+  headerAlert,
   now,
 }: OpenItemsSourceHealthProps & { readonly now: Date }) {
   const gt = useGT();
@@ -685,21 +629,18 @@ function OpenItemsSourceHealthBody({
           : { environmentId: envId, taskId },
     });
   };
-  return (
+  const content = (
     <section
       aria-label={gt`Sources`}
       className={cn(
         "grid grid-cols-1 gap-2.5",
-        compactCard
-          ? "rounded-xl border border-border/65 bg-card/35 p-3.5"
-          : cn("border-t border-border/60", layout === "popover" ? "pt-3" : "pt-5"),
+        headerAlert === undefined &&
+          (layout === "popover"
+            ? "border-t border-border/60 pt-3"
+            : "border-t border-border/60 pt-5"),
       )}
     >
-      <Heading
-        ref={headingRef}
-        tabIndex={headingRef ? -1 : undefined}
-        className="flex items-center gap-2 font-medium text-muted-foreground text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
+      <Heading className="flex items-center gap-2 font-medium text-muted-foreground text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         <RadioIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span>{gt`Sources`}</span>
         {entries.length > 0 ? (
@@ -870,6 +811,42 @@ function OpenItemsSourceHealthBody({
         </ul>
       )}
     </section>
+  );
+  if (headerAlert === undefined) return content;
+
+  const failed =
+    entries.some(({ task }) => task.lastRunStatus === "failed") ||
+    targetEnvironmentIds.some((id) => {
+      const state = slackSocketByEnvironment?.get(id)?.state;
+      return state === "error" || state === "auth_failed";
+    });
+  const alert = headerAlert ?? (failed ? gt`Failed` : null);
+  const task = entries.length === 1 ? entries[0]?.task : null;
+  const status =
+    alert ??
+    (entries.some(({ task }) => !task.enabled)
+      ? gt`Paused`
+      : entries.some(({ task }) => task.lastRunStatus === "running")
+        ? gt`Running`
+        : task?.lastRunAt
+          ? gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`
+          : gt`Sources`);
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button size="compact" variant={alert ? "ghost-warning" : "ghost-muted"} />}
+        aria-label={status === gt`Sources` ? status : `${gt`Sources`}: ${status}`}
+        title={status}
+      >
+        {alert ? <TriangleAlertIcon aria-hidden /> : <RadioIcon aria-hidden />}
+        <span className="hidden max-w-56 truncate @min-[36rem]/header:inline">{status}</span>
+        <ChevronDownIcon aria-hidden />
+      </PopoverTrigger>
+      <PopoverPopup align="end" width="lg" aria-label={gt`Sources`}>
+        {content}
+      </PopoverPopup>
+    </Popover>
   );
 }
 

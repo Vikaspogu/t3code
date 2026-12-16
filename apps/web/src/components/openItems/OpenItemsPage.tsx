@@ -19,17 +19,15 @@ import { Schema } from "effect";
 import {
   ArrowRightIcon,
   BarChart3Icon,
-  CheckCircle2Icon,
+  ChevronDownIcon,
   CheckIcon,
   ClockIcon,
   CopyIcon,
   HelpCircleIcon,
-  HourglassIcon,
-  InboxIcon,
-  PlayCircleIcon,
+  ListFilterIcon,
+  PanelRightIcon,
   PlusIcon,
   ShieldAlertIcon,
-  TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
@@ -62,6 +60,8 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
+import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { SidebarInset } from "../ui/sidebar";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -266,10 +266,15 @@ function OpenItemsBoard({
     if (draftThreadId !== null) setAddOpen(true);
   }
 
-  const sourcesHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const [detailHidden, setDetailHidden] = useState(false);
   const detailContainerRef = useRef<HTMLDivElement | null>(null);
   const rowButtonsRef = useRef(new Map<string, HTMLButtonElement>());
   const tabButtonsRef = useRef<Partial<Record<OpenItemsTab, HTMLButtonElement | null>>>({});
+  const statusMenuRef = useRef<HTMLButtonElement | null>(null);
+  const visibleTabControl = (tab: OpenItemsTab) =>
+    statusMenuRef.current?.getClientRects().length
+      ? statusMenuRef.current
+      : tabButtonsRef.current[tab];
   const removalTokenRef = useRef(0);
   const pendingRemovalsRef = useRef(
     new Map<
@@ -592,7 +597,7 @@ function OpenItemsBoard({
           return;
         }
       }
-      tabButtonsRef.current[activeTab]?.focus();
+      visibleTabControl(activeTab)?.focus();
     });
   };
 
@@ -601,6 +606,7 @@ function OpenItemsBoard({
     navigationVersionRef.current += 1;
     setSelectedKey(key);
     setDetailOpen(openDetail);
+    if (openDetail) setDetailHidden(false);
     setSnoozeMenuTarget(null);
     setRemovalIntent(null);
     if (openDetail) {
@@ -989,12 +995,23 @@ function OpenItemsBoard({
     }
   };
 
-  const scrollToSources = () => {
-    const heading = sourcesHeadingRef.current;
-    if (heading === null) return;
-    heading.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    heading.focus({ preventScroll: true });
+  const changeSource = (value: OpenItemsSourceFilter) => {
+    pendingRemovalsRef.current.clear();
+    navigationVersionRef.current += 1;
+    clearUrlTab();
+    setSourceFilter(value);
+    setPage(1);
+    setSelectedKey(null);
+    setDetailOpen(false);
+    setSnoozeMenuTarget(null);
+    setRemovalIntent(null);
   };
+  const filterLabel =
+    effectiveFilter === "all"
+      ? gt`All sources`
+      : effectiveFilter === "t3"
+        ? gt`T3 agent`
+        : labels[effectiveFilter];
 
   const sourceAlertLabel = (() => {
     if (failingSources.length === 0) return null;
@@ -1016,6 +1033,26 @@ function OpenItemsBoard({
     waiting: { label: gt`Waiting on others`, count: board.waiting.length },
     done: { label: gt`Done`, count: doneProjection.entries.length },
   };
+  const renderTabLabel = (tab: OpenItemsTab, isMenuTrigger = false) => {
+    const showAttention = inProgressHasAttention && (isMenuTrigger || tab === "in-progress");
+    return (
+      <>
+        {showAttention ? (
+          <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
+        ) : null}
+        <span className="truncate">{tabLabels[tab].label}</span>
+        <Badge size="sm" variant="secondary">
+          <span className="tabular-nums">{tabLabels[tab].count}</span>
+        </Badge>
+        {showAttention ? (
+          <span className="sr-only">
+            {tab !== "in-progress" ? `${gt`In progress`}: ` : null}
+            {gt`Needs attention`}
+          </span>
+        ) : null}
+      </>
+    );
+  };
 
   return (
     <SidebarInset
@@ -1023,7 +1060,10 @@ function OpenItemsBoard({
       className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
     >
       <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-        <WorkspacePageHeader electron={isElectron} className="relative bg-background">
+        <WorkspacePageHeader
+          electron={isElectron}
+          className="@container/header relative bg-background"
+        >
           <WorkspaceBreadcrumb ariaLabel={gt`Open items breadcrumb`}>
             <WorkspaceBreadcrumbItem current>
               <h1 className="truncate">
@@ -1031,12 +1071,57 @@ function OpenItemsBoard({
               </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
+          {enabled && !unavailable ? (
+            <div className="ms-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+              {items.length > 0 || transitions.length > 0 ? (
+                <OpenItemsWeekSummary
+                  items={items}
+                  now={now}
+                  onViewDone={() => {
+                    setSourceFilter("all");
+                    selectTab("done");
+                    requestAnimationFrame(() => {
+                      const doneTab = visibleTabControl("done");
+                      if (!doneTab) return;
+                      doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                      doneTab.focus();
+                    });
+                  }}
+                />
+              ) : null}
+              <OpenItemsSourceHealth
+                environmentId={environmentId}
+                environmentIds={scopeEnvironmentIds}
+                sourceHealth={sourceHealth}
+                sourceHealthByEnvironment={sourceHealthByEnvironment}
+                slackSocketByEnvironment={slackSocketByEnvironment}
+                heading="h2"
+                headerAlert={sourceAlertLabel}
+                now={sourceHealthNow}
+              />
+              {actions.canWrite && environmentId !== null ? (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="outline"
+                  aria-label={addOpen ? gt`Close` : gt`Add item`}
+                  aria-expanded={addOpen}
+                  onClick={() => setAddOpen((open) => !open)}
+                >
+                  {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
+                  <span className="hidden @min-[22rem]/header:inline">
+                    {addOpen ? gt`Close` : gt`Add item`}
+                  </span>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </WorkspacePageHeader>
 
         <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
           <WorkspacePageContainer
             width="expanded"
-            className="@container/open-items min-h-full gap-4"
+            className="@container/open-items min-h-full gap-3 pt-1 pb-2"
           >
             {unavailable ? (
               <Empty>
@@ -1066,54 +1151,15 @@ function OpenItemsBoard({
               </Empty>
             ) : (
               <>
-                <div className="grid min-w-0 grid-cols-1 gap-4 @min-[42rem]/open-items:grid-cols-2 @min-[42rem]/open-items:items-stretch">
-                  {items.length > 0 || transitions.length > 0 ? (
-                    <OpenItemsWeekSummary
-                      items={items}
-                      now={now}
-                      onViewDone={() => {
-                        setSourceFilter("all");
-                        selectTab("done");
-                        requestAnimationFrame(() => {
-                          const doneTab = tabButtonsRef.current.done;
-                          if (!doneTab) return;
-                          doneTab.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                          doneTab.focus();
-                        });
-                      }}
-                    />
-                  ) : null}
-
-                  <div
-                    className={
-                      items.length === 0 && transitions.length === 0
-                        ? "@min-[42rem]/open-items:col-span-2"
-                        : undefined
-                    }
-                  >
-                    <OpenItemsSourceHealth
-                      environmentId={environmentId}
-                      environmentIds={scopeEnvironmentIds}
-                      sourceHealth={sourceHealth}
-                      sourceHealthByEnvironment={sourceHealthByEnvironment}
-                      slackSocketByEnvironment={slackSocketByEnvironment}
-                      heading="h2"
-                      headingRef={sourcesHeadingRef}
-                      compactCard
-                      now={sourceHealthNow}
-                    />
-                  </div>
-                </div>
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2 border-b border-border">
                   <div
                     role="tablist"
                     aria-label={gt`Item status`}
                     onKeyDown={handleTabListKeyDown}
-                    className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-border/70 bg-card/45 p-1"
+                    className="hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto @min-[42rem]/open-items:flex"
                   >
                     {TAB_ORDER.map((tabId) => {
                       const selected = activeTab === tabId;
-                      const meta = tabLabels[tabId];
                       return (
                         <button
                           key={tabId}
@@ -1128,89 +1174,89 @@ function OpenItemsBoard({
                           tabIndex={selected ? 0 : -1}
                           onClick={() => selectTab(tabId)}
                           className={cn(
-                            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 font-medium text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                            "inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                             selected
-                              ? "bg-background text-foreground shadow-xs dark:bg-accent"
-                              : "text-muted-foreground hover:text-foreground",
+                              ? "border-primary font-medium text-foreground"
+                              : "border-transparent text-muted-foreground hover:text-foreground",
                           )}
                         >
-                          {tabId === "needs-you" ? (
-                            <InboxIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : tabId === "in-progress" ? (
-                            <PlayCircleIcon
-                              aria-hidden
-                              className={cn(
-                                "size-3.5 shrink-0",
-                                inProgressHasAttention
-                                  ? "text-warning-foreground"
-                                  : meta.count > 0
-                                    ? "text-info-foreground"
-                                    : undefined,
-                              )}
-                            />
-                          ) : tabId === "waiting" ? (
-                            <HourglassIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : (
-                            <CheckCircle2Icon aria-hidden className="size-3.5 shrink-0" />
-                          )}
-                          {tabId === "in-progress" && inProgressHasAttention ? (
-                            <span
-                              aria-hidden
-                              className="size-1.5 shrink-0 rounded-full bg-warning"
-                            />
-                          ) : null}
-                          <span>{meta.label}</span>
-                          <Badge
-                            size="sm"
-                            variant={
-                              tabId === "needs-you" && meta.count > 0
-                                ? "error"
-                                : tabId === "in-progress" && inProgressHasAttention
-                                  ? "warning"
-                                  : tabId === "in-progress" && meta.count > 0
-                                    ? "info"
-                                    : tabId === "waiting" && meta.count > 0
-                                      ? "warning"
-                                      : tabId === "done" && meta.count > 0
-                                        ? "success"
-                                        : selected
-                                          ? "secondary"
-                                          : "outline"
-                            }
-                          >
-                            <span className="tabular-nums">{meta.count}</span>
-                          </Badge>
+                          {renderTabLabel(tabId)}
                         </button>
                       );
                     })}
                   </div>
-
-                  <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
-                    {sourceAlertLabel !== null ? (
-                      <Button
-                        type="button"
-                        size="compact"
-                        variant="warning-outline"
-                        onClick={scrollToSources}
+                  <div className="me-auto flex h-10 min-w-0 items-center @min-[42rem]/open-items:hidden">
+                    <Menu>
+                      <MenuTrigger
+                        ref={statusMenuRef}
+                        render={<Button size="compact" variant="ghost" />}
                       >
-                        <TriangleAlertIcon aria-hidden />
-                        <span className="truncate">{sourceAlertLabel}</span>
-                      </Button>
-                    ) : null}
-
-                    {actions.canWrite && environmentId !== null ? (
-                      <Button
-                        type="button"
-                        size="compact"
-                        variant={addOpen ? "outline" : "default"}
-                        aria-expanded={addOpen}
-                        onClick={() => setAddOpen((open) => !open)}
-                      >
-                        {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
-                        {addOpen ? gt`Close` : gt`Add item`}
-                      </Button>
-                    ) : null}
+                        <span className="sr-only">{gt`Item status`}: </span>
+                        {renderTabLabel(activeTab, true)}
+                        <ChevronDownIcon aria-hidden />
+                      </MenuTrigger>
+                      <MenuPopup align="start">
+                        <MenuRadioGroup value={activeTab} onValueChange={selectTab}>
+                          {TAB_ORDER.map((tabId) => (
+                            <MenuRadioItem key={tabId} value={tabId} closeOnClick>
+                              {renderTabLabel(tabId)}
+                            </MenuRadioItem>
+                          ))}
+                        </MenuRadioGroup>
+                      </MenuPopup>
+                    </Menu>
                   </div>
+
+                  {origins.length > 1 || effectiveFilter !== "all" ? (
+                    <Menu>
+                      <MenuTrigger
+                        render={
+                          <Button
+                            size="compact"
+                            variant={effectiveFilter === "all" ? "ghost-muted" : "outline"}
+                          />
+                        }
+                        aria-label={`${gt`Filter by source`}: ${filterLabel}`}
+                        title={filterLabel}
+                      >
+                        <ListFilterIcon aria-hidden />
+                        <span className="hidden max-w-36 truncate @min-[36rem]/open-items:block">
+                          {filterLabel}
+                        </span>
+                        <ChevronDownIcon aria-hidden />
+                      </MenuTrigger>
+                      <MenuPopup align="end">
+                        <MenuRadioGroup value={effectiveFilter} onValueChange={changeSource}>
+                          <MenuRadioItem value="all" closeOnClick>{gt`All sources`}</MenuRadioItem>
+                          {origins.map((origin) => (
+                            <MenuRadioItem key={origin} value={origin} closeOnClick>
+                              <OpenItemSourceIcon source={origin === "t3" ? null : origin} />
+                              <span className="truncate">
+                                {origin === "t3" ? gt`T3 agent` : labels[origin]}
+                              </span>
+                            </MenuRadioItem>
+                          ))}
+                        </MenuRadioGroup>
+                      </MenuPopup>
+                    </Menu>
+                  ) : null}
+                  {selectedItem !== null ? (
+                    <div className="hidden border-s border-border ps-2 @min-[42rem]/open-items:block">
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={gt`Item details`}
+                        aria-pressed={!detailHidden}
+                        onClick={() => {
+                          setDetailHidden(!detailHidden);
+                          setDetailOpen(false);
+                          setSnoozeMenuTarget(null);
+                        }}
+                      >
+                        <PanelRightIcon aria-hidden />
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
 
                 {actions.canWrite && environmentId !== null ? (
@@ -1221,42 +1267,6 @@ function OpenItemsBoard({
                       draftThreadId={draftThreadId}
                       actions={actions}
                     />
-                  </div>
-                ) : null}
-
-                {origins.length > 1 || effectiveFilter !== "all" ? (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="text-muted-foreground text-xs">{gt`Filter`}</span>
-                    <ToggleGroup
-                      aria-label={gt`Filter by source`}
-                      variant="segmented"
-                      value={[effectiveFilter]}
-                      onValueChange={(next) => {
-                        const value = next[0] as OpenItemsSourceFilter | undefined;
-                        pendingRemovalsRef.current.clear();
-                        navigationVersionRef.current += 1;
-                        clearUrlTab();
-                        setSourceFilter(value ?? "all");
-                        setPage(1);
-                        setSelectedKey(null);
-                        setDetailOpen(false);
-                        setRemovalIntent(null);
-                      }}
-                    >
-                      <Toggle value="all">{gt`All`}</Toggle>
-                      {origins.map((origin) => (
-                        <Toggle key={origin} value={origin}>
-                          <OpenItemSourceIcon
-                            source={origin === "t3" ? null : origin}
-                            className="size-3 shrink-0"
-                          />
-                          {origin === "t3" ? gt`T3 agent` : labels[origin]}
-                        </Toggle>
-                      ))}
-                    </ToggleGroup>
-                    <span className="ml-auto hidden text-muted-foreground/80 text-xs @min-[48rem]/open-items:inline">
-                      {gt`Keys: ↑/↓ navigate · e done · s snooze · 1–3 priority`}
-                    </span>
                   </div>
                 ) : null}
 
@@ -1325,14 +1335,14 @@ function OpenItemsBoard({
                   <div
                     id={`open-items-panel-${activeTab}`}
                     role="tabpanel"
+                    className="flex min-w-0 flex-1 flex-col"
                     aria-labelledby={`open-items-tab-${activeTab}`}
                   >
                     <OpenItemsWorkbench
                       tab={activeTab}
                       sourceFilter={effectiveFilter}
-                      sourceFilterLabel={
-                        effectiveFilter === "t3" ? gt`T3 agent` : (labels[effectiveFilter] ?? "")
-                      }
+                      sourceFilterLabel={filterLabel ?? ""}
+                      detailHidden={detailHidden}
                       needsYouByPriority={pagedNeedsYouByPriority}
                       needsYouBandTotals={needsYouBandTotals}
                       inProgressItems={inProgressPage.items}
@@ -1356,15 +1366,7 @@ function OpenItemsBoard({
                       onSelect={handleSelectItem}
                       onBackToList={handleBackToList}
                       onSetPriority={handleSetPriority}
-                      onResetSourceFilter={() => {
-                        pendingRemovalsRef.current.clear();
-                        navigationVersionRef.current += 1;
-                        setSourceFilter("all");
-                        setPage(1);
-                        setSelectedKey(null);
-                        setDetailOpen(false);
-                        setRemovalIntent(null);
-                      }}
+                      onResetSourceFilter={() => changeSource("all")}
                       now={now}
                       actions={actions}
                       edit={edit}
@@ -1379,6 +1381,9 @@ function OpenItemsBoard({
                       onListKeyDown={handleListKeyDown}
                       unseenBaselineByEnvironment={visitBaselineMap}
                     />
+                    <div className="mt-auto hidden border-t border-border/60 pt-2 text-muted-foreground text-xs @min-[48rem]/open-items:block">
+                      {gt`Keys: ↑/↓ navigate · e done · s snooze · 1–3 priority`}
+                    </div>
                   </div>
                 )}
               </>
@@ -1428,105 +1433,65 @@ function OpenItemsWeekSummary({
   const longestList = week.openLongest.map((item) => item.title).join(", ");
 
   return (
-    <section
-      aria-label={gt`Last 7 days`}
-      className="flex h-full flex-col gap-3 rounded-xl border border-border/65 bg-card/35 p-3.5"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
-          <BarChart3Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <span>{gt`Last 7 days`}</span>
-        </h2>
-        <Button size="xs" variant="outline" onClick={() => copyToClipboard(markdown, undefined)}>
-          {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
-          {isCopied ? gt`Copied` : gt`Copy as Markdown`}
-        </Button>
-      </div>
-      <dl className="grid grid-cols-3 gap-2">
-        {tiles.map((tile) => {
-          const active = tile.items.length > 0;
-          return (
-            <div
-              key={tile.key}
-              className={cn(
-                "grid gap-1 rounded-lg border px-2.5 py-2 transition-colors",
-                tile.key === "needs-me" && active
-                  ? "border-destructive/25 bg-destructive/6"
-                  : tile.key === "closed" && active
-                    ? "border-success/25 bg-success/6"
-                    : tile.key === "waiting" && active
-                      ? "border-warning/25 bg-warning/6"
-                      : "border-border/60 bg-background/60",
-              )}
+    <Popover>
+      <PopoverTrigger
+        render={<Button size="compact" variant="ghost-muted" />}
+        title={gt`Last 7 days`}
+      >
+        <BarChart3Icon aria-hidden />
+        <span className="sr-only @min-[42rem]/header:not-sr-only">{gt`${{ count: week.closed.length }} closed in 7 days`}</span>
+      </PopoverTrigger>
+      <PopoverPopup width="lg" align="end" aria-label={gt`Last 7 days`}>
+        <section aria-label={gt`Last 7 days`} className="flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 font-medium text-muted-foreground text-xs">
+              <BarChart3Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>{gt`Last 7 days`}</span>
+            </h2>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => copyToClipboard(markdown, undefined)}
             >
-              <dt className="flex items-center gap-1 truncate font-medium text-2xs text-muted-foreground">
-                {tile.key === "closed" ? (
-                  <CheckCircle2Icon
-                    aria-hidden
-                    className={cn(
-                      "size-3 shrink-0",
-                      active ? "text-success-foreground" : "text-muted-foreground/70",
-                    )}
-                  />
-                ) : tile.key === "needs-me" ? (
-                  <InboxIcon
-                    aria-hidden
-                    className={cn(
-                      "size-3 shrink-0",
-                      active ? "text-destructive-foreground" : "text-muted-foreground/70",
-                    )}
-                  />
-                ) : (
-                  <HourglassIcon
-                    aria-hidden
-                    className={cn(
-                      "size-3 shrink-0",
-                      active ? "text-warning-foreground" : "text-muted-foreground/70",
-                    )}
-                  />
-                )}
-                <span className="truncate">{tile.label}</span>
-              </dt>
-              <dd
-                className={cn(
-                  "font-semibold text-xl tabular-nums tracking-tight",
-                  tile.key === "needs-me" && active
-                    ? "text-destructive-foreground"
-                    : tile.key === "closed" && active
-                      ? "text-success-foreground"
-                      : tile.key === "waiting" && active
-                        ? "text-warning-foreground"
-                        : "text-foreground",
-                )}
+              {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+              {isCopied ? gt`Copied` : gt`Copy as Markdown`}
+            </Button>
+          </div>
+          <dl className="grid gap-1.5 text-sm">
+            {tiles.map((tile) => (
+              <div key={tile.key} className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{tile.label}</dt>
+                <dd className="font-medium tabular-nums">{tile.items.length}</dd>
+              </div>
+            ))}
+          </dl>
+          {week.openLongest.length > 0 ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <p className="flex items-center gap-1.5 truncate rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
+                    <ClockIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{gt`Open the longest: ${{ items: longestList }}`}</span>
+                  </p>
+                }
+              />
+              <TooltipPopup>{longestList}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {week.closed.length > 0 ? (
+            <div className="mt-auto flex items-center justify-end">
+              <PopoverClose
+                render={<Button size="xs" variant="ghost-muted" />}
+                onClick={onViewDone}
               >
-                {tile.items.length}
-              </dd>
+                {gt`View in Done`}
+                <ArrowRightIcon aria-hidden />
+              </PopoverClose>
             </div>
-          );
-        })}
-      </dl>
-      {week.openLongest.length > 0 ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <p className="flex items-center gap-1.5 truncate rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground text-xs">
-                <ClockIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-                <span className="truncate">{gt`Open the longest: ${{ items: longestList }}`}</span>
-              </p>
-            }
-          />
-          <TooltipPopup>{longestList}</TooltipPopup>
-        </Tooltip>
-      ) : null}
-      {week.closed.length > 0 ? (
-        <div className="mt-auto flex items-center justify-end">
-          <Button size="xs" variant="ghost-muted" onClick={onViewDone}>
-            {gt`View in Done`}
-            <ArrowRightIcon aria-hidden />
-          </Button>
-        </div>
-      ) : null}
-    </section>
+          ) : null}
+        </section>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
