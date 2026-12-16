@@ -165,7 +165,7 @@ export function OpenItemDetailPane({
   return (
     <aside
       aria-label={gt`Item details`}
-      className="@container/detail grid min-w-0 grid-cols-1 content-start gap-3 px-1 py-4 @min-[42rem]/open-items:ps-5"
+      className="@container/detail grid min-w-0 grid-cols-1 content-start gap-3.5 px-5 py-4"
     >
       {onBack ? (
         <div className="@min-[42rem]/open-items:hidden">

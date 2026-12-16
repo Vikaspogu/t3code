@@ -16,7 +16,15 @@ import {
   XIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { type Dispatch, type RefObject, type SetStateAction, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { cn } from "~/lib/utils";
 
@@ -51,6 +59,12 @@ export type OpenItemsTab = "needs-you" | "in-progress" | "waiting" | "done";
 export type OpenItemSnoozeMenuTarget =
   | { readonly kind: "detail" }
   | { readonly kind: "row"; readonly key: string };
+function resetScrollContainer(element: HTMLElement | null) {
+  if (!element) return;
+  element.scrollTop = 0;
+  const sharedBody = element.closest<HTMLElement>("[data-open-items-scroll-body]");
+  if (sharedBody) sharedBody.scrollTop = 0;
+}
 
 export function OpenItemsWorkbench({
   tab,
@@ -94,6 +108,7 @@ export function OpenItemsWorkbench({
   registerRowButton,
   onListKeyDown,
   unseenBaselineByEnvironment,
+  waitingSection,
 }: {
   readonly tab: OpenItemsTab;
   readonly sourceFilter: OpenItemsSourceFilter;
@@ -136,6 +151,7 @@ export function OpenItemsWorkbench({
   readonly registerRowButton: (key: string, element: HTMLButtonElement | null) => void;
   readonly onListKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
   readonly unseenBaselineByEnvironment?: Readonly<Record<string, number>>;
+  readonly waitingSection?: ReactNode;
 }) {
   const gt = useGT();
   const [snoozedOpen, setSnoozedOpen] = useState(false);
@@ -143,6 +159,29 @@ export function OpenItemsWorkbench({
   const [expandedActivityIds, setExpandedActivityIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const detailScrollRef = useRef<HTMLDivElement | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reset detail scroll container to top when selected item changes
+  useEffect(() => {
+    if (selectedKey !== null) {
+      resetScrollContainer(detailScrollRef.current);
+    }
+  }, [selectedKey]);
+  const queueScrollRef = useRef<HTMLDivElement | null>(null);
+  const focusQueueAfterPageChangeRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reset queue scroll container to top when switching tab, source filter, or page
+  useEffect(() => {
+    if (tab && sourceFilter && pagination.page >= 0) {
+      resetScrollContainer(queueScrollRef.current);
+      if (focusQueueAfterPageChangeRef.current) {
+        focusQueueAfterPageChangeRef.current = false;
+        const firstRow =
+          queueScrollRef.current?.querySelector<HTMLElement>(
+            'button[data-open-item-row][aria-current="true"]',
+          ) ?? queueScrollRef.current?.querySelector<HTMLElement>("button[data-open-item-row]");
+        firstRow?.focus();
+      }
+    }
+  }, [tab, sourceFilter, pagination.page]);
   const bandRefs = useRef<Partial<Record<OpenItemPriority, HTMLElement | null>>>({});
 
   const bandLabels: Record<OpenItemPriority, string> = {
@@ -232,22 +271,23 @@ export function OpenItemsWorkbench({
         key={key}
         data-open-item-key={key}
         className={cn(
-          "group flex min-w-0 items-center gap-2 rounded-lg px-2.5 transition-colors",
-          isSelected ? "bg-accent" : "hover:bg-accent/50",
+          "group flex min-w-0 items-center gap-1.5 rounded-md px-2 transition-colors",
+          isSelected ? "bg-accent" : "hover:bg-accent/60",
         )}
       >
         <button
           ref={(element) => registerRowButton(key, element)}
           type="button"
+          data-open-item-row=""
           aria-current={isSelected ? "true" : undefined}
           onClick={() => onSelect(key, true)}
-          className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] gap-x-2.5 gap-y-0.5 rounded-md py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="grid min-w-0 flex-1 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <OpenItemSourceIcon
             source={sourceKind}
             className={cn(
               "row-span-2 mt-0.5 size-4",
-              isSelected ? "text-primary" : "text-muted-foreground",
+              isSelected ? "text-foreground" : "text-muted-foreground",
             )}
           />
           <span className="flex min-w-0 items-center gap-1.5">
@@ -256,8 +296,12 @@ export function OpenItemsWorkbench({
             ) : null}
             <span
               className={cn(
-                "min-w-0 flex-1 truncate font-medium text-sm leading-snug",
-                isDone ? "text-muted-foreground line-through" : "text-foreground",
+                "min-w-0 flex-1 truncate text-sm leading-snug",
+                isDone
+                  ? "text-muted-foreground line-through"
+                  : isSelected
+                    ? "font-medium text-foreground"
+                    : "text-foreground",
               )}
             >
               {item.title}
@@ -268,7 +312,7 @@ export function OpenItemsWorkbench({
               </Badge>
             ) : null}
           </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate">{sourceLabel}</span>
             {rowWorkStatus !== null ? <OpenItemWorkStatusBadge status={rowWorkStatus} /> : null}
             {item.direction === "maybe" && !isDone ? (
@@ -284,7 +328,7 @@ export function OpenItemsWorkbench({
                 {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
               </Badge>
             ) : null}
-            <span className="ms-auto tabular-nums">
+            <span className="ms-auto whitespace-nowrap tabular-nums">
               {isDone && doneEntry
                 ? doneEntry.closedBy === "agent"
                   ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
@@ -369,7 +413,7 @@ export function OpenItemsWorkbench({
   return (
     <div
       className={cn(
-        "grid min-w-0 flex-1 grid-cols-1",
+        "grid min-w-0 flex-1 grid-cols-1 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-hidden",
         !detailHidden &&
           selectedItem !== null &&
           "@min-[42rem]/open-items:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]",
@@ -377,14 +421,15 @@ export function OpenItemsWorkbench({
       onKeyDown={onListKeyDown}
     >
       <div
+        ref={queueScrollRef}
         className={cn(
-          "min-w-0 pb-3",
-          !detailHidden && selectedItem !== null && "@min-[42rem]/open-items:pe-4",
+          "min-w-0 px-3 py-2.5 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-y-auto",
           detailOpen && "hidden @min-[42rem]/open-items:block",
         )}
       >
+        {waitingSection}
         {tab === "needs-you" && pagination.totalPages > 1 && jumpableBands.length > 1 ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <div className="mb-1 flex flex-wrap items-center gap-1 px-2 text-xs">
             <span className="text-muted-foreground">{gt`Jump:`}</span>
             {jumpableBands.map((band) => {
               return (
@@ -431,7 +476,7 @@ export function OpenItemsWorkbench({
                     type="button"
                     aria-expanded={!collapsed}
                     onClick={() => onToggleBand(band)}
-                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-2 text-left text-muted-foreground text-xs hover:text-foreground"
+                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-medium text-2xs text-muted-foreground hover:text-foreground"
                   >
                     {collapsed ? (
                       <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
@@ -580,7 +625,10 @@ export function OpenItemsWorkbench({
                 size="xs"
                 variant="outline"
                 disabled={pagination.page <= 1}
-                onClick={() => onPageChange(pagination.page - 1)}
+                onClick={() => {
+                  focusQueueAfterPageChangeRef.current = true;
+                  onPageChange(pagination.page - 1);
+                }}
               >
                 <ChevronLeftIcon aria-hidden />
                 {gt`Previous`}
@@ -593,7 +641,10 @@ export function OpenItemsWorkbench({
                 size="xs"
                 variant="outline"
                 disabled={pagination.page >= pagination.totalPages}
-                onClick={() => onPageChange(pagination.page + 1)}
+                onClick={() => {
+                  focusQueueAfterPageChangeRef.current = true;
+                  onPageChange(pagination.page + 1);
+                }}
               >
                 {gt`Next`}
                 <ChevronRightIcon aria-hidden />
@@ -631,16 +682,13 @@ export function OpenItemsWorkbench({
       </div>
       {!detailHidden && selectedItem !== null ? (
         <div
+          ref={detailScrollRef}
           className={cn(
-            "min-w-0 @min-[42rem]/open-items:border-s @min-[42rem]/open-items:border-border",
+            "min-w-0 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-y-auto @min-[42rem]/open-items:border-s @min-[42rem]/open-items:border-border",
             !detailOpen && "hidden @min-[42rem]/open-items:block",
           )}
         >
-          <div
-            ref={detailContainerRef}
-            data-open-item-detail-key={selectedKey ?? ""}
-            className="@min-[42rem]/open-items:sticky @min-[42rem]/open-items:top-0"
-          >
+          <div ref={detailContainerRef} data-open-item-detail-key={selectedKey ?? ""}>
             <OpenItemDetailPane
               item={selectedItem}
               itemKey={selectedKey}
