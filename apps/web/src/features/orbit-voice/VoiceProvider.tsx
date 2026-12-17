@@ -47,8 +47,8 @@ export function VoiceProvider({
   children: ReactNode;
   showFallback?: boolean;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const start = useAtomCommand(voiceCommands.start, { reportFailure: false });
   const submit = useAtomCommand(voiceCommands.submit, { reportFailure: false });
   const end = useAtomCommand(voiceCommands.end, { reportFailure: false });
@@ -141,7 +141,7 @@ export function VoiceProvider({
             <AudioLinesIcon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />
             <div className="min-w-0">
               <p role="status" className="text-sm font-medium">
-                {voiceCallStatus(view, messages)}
+                {m(voiceCallStatus(view))}
               </p>
               {view.target ? (
                 <Link

@@ -1,4 +1,3 @@
-// @effect-diagnostics processEnvInEffect:off
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";

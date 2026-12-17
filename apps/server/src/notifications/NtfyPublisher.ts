@@ -3,7 +3,7 @@ import {
   type AgentAwarenessState,
   type SubagentRequestAwareness,
   projectThreadAwarenessV2,
-  subagentAwaitsUser,
+  subagentUserWait,
 } from "@t3tools/shared/agentAwareness";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
@@ -20,6 +20,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { makeForegroundWorkTracker } from "../orchestration-v2/foregroundWork.ts";
 import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -184,7 +185,9 @@ export const make = Effect.gen(function* () {
       .getAgentAwarenessSnapshot(threadId)
       .pipe(Effect.map((snapshot) => snapshot.threads[0] ?? null));
   const waitingRequest = (thread: AgentAwarenessThread | null) =>
-    thread !== null && thread.archivedAt === null && subagentAwaitsUser(thread)
+    thread !== null &&
+    thread.archivedAt === null &&
+    thread.pendingRuntimeRequest?.id === subagentUserWait(thread)?.id
       ? (thread.pendingRuntimeRequest ?? undefined)
       : undefined;
   const findTopLevelThreadId = Effect.fnUntraced(function* (child: AgentAwarenessThread) {
@@ -491,6 +494,7 @@ export const make = Effect.gen(function* () {
 
   const worker = yield* makeAgentAwarenessPublishWorker(evaluate);
   enqueue = worker.enqueue;
+  const isForegroundItem = makeForegroundWorkTracker();
   yield* forkParked(
     Stream.runForEach(threads.streamDomainEvents, (event) => {
       if (event.type === "thread.snoozed") {
@@ -511,7 +515,9 @@ export const make = Effect.gen(function* () {
                 : event.occurredAt,
           });
       }
-      return shouldPublishAgentAwarenessEvent(event) ? enqueue(event.threadId) : Effect.void;
+      return shouldPublishAgentAwarenessEvent(event, isForegroundItem(event))
+        ? enqueue(event.threadId)
+        : Effect.void;
     }),
   );
   const catchUp = Effect.gen(function* () {

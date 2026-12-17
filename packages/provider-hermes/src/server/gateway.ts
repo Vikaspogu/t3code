@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalJsonInEffect:off globalFetch:off globalTimers:off globalTimersInEffect:off processEnvInEffect:off
+// oxlint-disable effecttsgo/node-builtin-import -- The synchronous Hermes SQLite store uses native filesystem, path and crypto operations.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -202,6 +202,7 @@ export class HermesGateway {
     let timer: ReturnType<typeof setTimeout>;
     const body = await Promise.race([
       (async () => {
+        // oxlint-disable-next-line effecttsgo/global-fetch -- Fetch supports the multipart upload and its abort signal.
         const response = await fetch(url, {
           method: "POST",
           headers: { "X-Hermes-Session-Token": this.token },
@@ -218,6 +219,7 @@ export class HermesGateway {
         return (await response.json()) as { ticket?: unknown };
       })(),
       new Promise<never>((_resolve, reject) => {
+        // oxlint-disable-next-line effecttsgo/global-timers -- Abort the fetch if the upload deadline wins the race.
         timer = setTimeout(() => {
           controller.abort();
           reject(new Error("Hermes ticket exchange timed out"));
@@ -251,6 +253,7 @@ export class HermesGateway {
       });
       this.socket = socket;
       let settled = false;
+      // oxlint-disable-next-line effecttsgo/global-timers -- Bound the WebSocket handshake independently of the caller.
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -458,6 +461,7 @@ export class HermesGateway {
         clearTimeout(pending.timer);
         pending.resume(Effect.fail(failure(method, cause)));
       };
+      // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- The timer belongs to the WebSocket callback and is cleared on every settlement.
       const timer = setTimeout(() => {
         fail("Hermes RPC timed out");
         this.disconnect(socket, failure("socket", "Gateway connection closed after RPC timeout"));
@@ -465,6 +469,7 @@ export class HermesGateway {
       }, 30_000);
       this.pending.set(id, { resume, timer });
       try {
+        // oxlint-disable-next-line effecttsgo/global-json-in-effect -- The catch below handles serialization failures together with socket failures.
         socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }), (error) => {
           if (error) fail(error);
         });

@@ -14,15 +14,15 @@ export function VoiceComposerButton({
   readonly target: ScopedThreadRef;
   readonly providerInstanceId: ProviderInstanceId | null | undefined;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const navigation = useNavigation();
   const voice = useVoiceCall(target, providerInstanceId ?? undefined);
   if (voice.unavailable !== null) return null;
   const active = voice.view.state === "starting" || voice.view.state === "connected";
   return (
     <Pressable
-      accessibilityLabel={active ? voiceCallStatus(voice.view, messages) : gt`Start voice call`}
+      accessibilityLabel={active ? m(voiceCallStatus(voice.view)) : gt`Start voice call`}
       accessibilityRole="button"
       hitSlop={8}
       onPress={() =>

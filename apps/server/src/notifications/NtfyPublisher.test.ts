@@ -1,10 +1,10 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Generate actual P-256 receiver keys for Web Push encryption.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Generate actual P-256 receiver keys for Web Push encryption.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Test the real OS permission and symlink checks.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Test the real OS permission and symlink checks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Keep the real filesystem fixture independent of the token-file stub.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Keep the real filesystem fixture independent of the token-file stub.
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { assert, describe, it, vi } from "@effect/vitest";
@@ -147,6 +147,9 @@ const setup = Effect.fnUntraced(function* (
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
     awaitActiveSteerDelivery: unused,
+    hasUnreadSteer: unused,
+    steerQueuedRun: unused,
+    streamDomainEventsFrom: () => Stream.empty,
     findAppOwnedTaskThreadId: unused,
     getShellSnapshot: unused,
     getAgentAwarenessSnapshot: (threadId) =>
@@ -292,6 +295,7 @@ const setup = Effect.fnUntraced(function* (
     Effect.provideService(ProjectService.ProjectService, {
       create: unused,
       bootstrap: unused,
+      finishClone: unused,
       update: unused,
       delete: unused,
       getByWorkspaceRoot: unused,

@@ -1,4 +1,3 @@
-// @effect-diagnostics processEnvInEffect:off
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
@@ -62,10 +61,10 @@ it.layer(layerTest)("HermesDriver", (it) => {
 
   it.effect("does not inherit process Hermes secrets for an instance endpoint", () =>
     Effect.gen(function* () {
-      process.env.HERMES_SESSION_TOKEN = "global-secret";
-      process.env.HERMES_GATEWAY_URL = "ws://global.test/api/ws";
-      process.env.HERMES_STATE_DIR = "/external/global-hermes";
-      process.env.HERMES_ALLOW_CLEARTEXT = "1";
+      vi.stubEnv("HERMES_SESSION_TOKEN", "global-secret");
+      vi.stubEnv("HERMES_GATEWAY_URL", "ws://global.test/api/ws");
+      vi.stubEnv("HERMES_STATE_DIR", "/external/global-hermes");
+      vi.stubEnv("HERMES_ALLOW_CLEARTEXT", "1");
       try {
         const config = {
           ...HermesDriver.defaultConfig(),
@@ -88,10 +87,7 @@ it.layer(layerTest)("HermesDriver", (it) => {
         expect(snapshot.status).toBe("warning");
         expect(snapshot.message).toContain("Set the Hermes token");
       } finally {
-        delete process.env.HERMES_SESSION_TOKEN;
-        delete process.env.HERMES_GATEWAY_URL;
-        delete process.env.HERMES_STATE_DIR;
-        delete process.env.HERMES_ALLOW_CLEARTEXT;
+        vi.unstubAllEnvs();
       }
     }),
   );

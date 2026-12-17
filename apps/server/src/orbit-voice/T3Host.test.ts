@@ -51,8 +51,8 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as T3Host from "./T3Host.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -79,20 +79,20 @@ const makeFixture = (
     const fixtureDriver = options.driver ?? driver;
     const fixtureInstanceId = options.instanceId ?? instanceId;
     const cwd = yield* checkpointWorkspace("orbit-voice-host");
-    const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+    const started = yield* Deferred.make<ProviderAdapter.ProviderAdapterTurnInput>();
     const release = yield* Deferred.make<void>();
     const interrupted = yield* Ref.make(0);
-    const steered = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2SteerInput>();
-    const eventsReady = yield* Deferred.make<Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>>();
-    const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+    const steered = yield* Deferred.make<ProviderAdapter.ProviderAdapterSteerInput>();
+    const eventsReady = yield* Deferred.make<Queue.Queue<ProviderAdapter.ProviderAdapterEvent>>();
+    const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId: fixtureInstanceId,
       driver: fixtureDriver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: (session) =>
         Effect.gen(function* () {
           const runtimeScope = yield* Scope.Scope;
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           yield* Deferred.succeed(eventsReady, events);
           const now = yield* DateTime.now;
           return {
@@ -106,7 +106,7 @@ const makeFixture = (
               status: "ready",
               cwd,
               model: session.modelSelection.model,
-              capabilities: CodexProviderCapabilitiesV2,
+              capabilities: CodexProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,
@@ -602,25 +602,12 @@ it.live.each(["approval_request", "user_input_request", "secret_request"] as con
       const current = yield* setup.threads.getThreadProjection(threadId);
       assert.strictEqual(current.runs.length, 1);
       assert.notStrictEqual(current.runs[0]!.activeAttemptId, setup.turn.attemptId);
-      if (kind === "secret_request") {
-        // Upstream restart_active now cancels pending secret requests; re-insert the stale
-        // superseded-attempt item as waiting so we still prove T3Host ignores it.
-        assert.strictEqual(
-          current.turnItems.find((item) => item.id === card.id)?.status,
-          "cancelled",
-        );
-        yield* setup.writeItem(card);
-        const reseeded = yield* setup.threads.getThreadProjection(threadId);
-        assert.strictEqual(
-          reseeded.turnItems.find((item) => item.id === card.id)?.status,
-          "waiting",
-        );
-      } else {
-        assert.strictEqual(
-          current.turnItems.find((item) => item.id === card.id)?.status,
-          "waiting",
-        );
-      }
+      assert.strictEqual(
+        current.turnItems.find((item) => item.id === card.id)?.status,
+        kind === "secret_request" ? "cancelled" : "waiting",
+      );
+      // Restart cancels secrets; replay a late event to exercise the stale-attempt filter.
+      if (kind === "secret_request") yield* setup.writeItem(card);
       const observed = yield* setup.observe();
       assert.strictEqual((yield* observed.read).state, "working");
       assert.strictEqual(observed.reads.length, 3);

@@ -26,7 +26,7 @@ const calls: unknown[] = [];
 function makeLayer(options?: {
   readonly providerThread?: Partial<OrchestrationV2ProviderThread> | null;
   readonly live?: boolean;
-  readonly hermesPlugins?: ProviderAdapter.ProviderAdapterV2HermesPlugins;
+  readonly hermesPlugins?: ProviderAdapter.ProviderAdapterHermesPlugins;
 }) {
   const providerThread =
     options?.providerThread === null
@@ -53,7 +53,7 @@ function makeLayer(options?: {
                 : Option.some(
                     (options?.hermesPlugins
                       ? { hermesPlugins: options.hermesPlugins }
-                      : {}) as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+                      : {}) as ProviderAdapter.ProviderAdapterSessionRuntime,
                   ),
             ),
         }),
@@ -140,7 +140,7 @@ describe("HermesPluginRequests", () => {
   it.effect("maps adapter failures to stable request errors", () =>
     Effect.gen(function* () {
       const check = (
-        failure: ProviderAdapter.ProviderAdapterV2Error,
+        failure: ProviderAdapter.ProviderAdapterError,
         expected: HermesPluginRequestError["reason"],
       ) =>
         Effect.gen(function* () {

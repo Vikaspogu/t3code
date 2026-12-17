@@ -334,6 +334,7 @@ it("shows trigger text only for directly bound T3 tasks in the row's environment
     schedule: { type: "interval", everyMs: 60_000 },
     projectId: project().id,
     threadId,
+    sendMode: "queue",
     workspaceStrategy: { type: "root" },
     modelSelection: { instanceId: alpha, model: "m" },
     runtimeMode: "full-access",

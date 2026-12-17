@@ -10,7 +10,7 @@ import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tab
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { OpenItemsBadgeContext } from "./OpenItemsBadgeProvider";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
-import { useFloatingWorkspaceTabs } from "./useSystemWorkspaceTabBar";
+import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 
@@ -23,6 +23,7 @@ const NativeSidebarTabBar = requireNativeView<
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
+    composeLabel: string;
     compact?: boolean;
     onSelectionChange: (event: NativeSyntheticEvent<{ tab: string }>) => void;
     onCompose: () => void;
@@ -51,7 +52,10 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const compose = useWorkspaceCompose();
   // Floating tabs carry compose beside them, and keep its room when it's gone so the tabs hold still.
   const compact = useFloatingWorkspaceTabs();
-  const onCompose = compact ? compose?.onPress : undefined;
+  // A split view keeps compose in its sidebar, beside the tabs, and never in the detail column.
+  const sidebarPicker = useSidebarWorkspaceTabs() === "picker";
+  const sidebarCompose = sidebarPicker || (deviceType === "pad" && layout.usesSplitView);
+  const onCompose = compact || sidebarCompose ? compose?.onPress : undefined;
   const dockWidth = Math.max(
     DOCK.minWidth,
     tabs.length * DOCK.tab + DOCK.compose + DOCK.left + DOCK.right,
@@ -91,6 +95,7 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         selectedColor={colors["--color-primary"]}
         appearance={colorScheme}
         showsCompose={onCompose !== undefined}
+        composeLabel={compose?.label ?? ""}
         compact={compact}
         onCompose={() => onCompose?.()}
         onSelectionChange={({ nativeEvent }) => {
@@ -102,8 +107,12 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
           position: "absolute",
           bottom: 0,
           left: compact ? DOCK.left : 0,
-          maxWidth: layout.variant === "medium" ? dockWidth : undefined,
-          right: compact ? DOCK.right + (onCompose ? 0 : DOCK.compose) : 0,
+          maxWidth: layout.variant === "medium" && !sidebarCompose ? dockWidth : undefined,
+          right: compact
+            ? DOCK.right + (onCompose ? 0 : DOCK.compose)
+            : sidebarCompose && !onCompose
+              ? 74
+              : 0,
           height: 128,
         }}
       />

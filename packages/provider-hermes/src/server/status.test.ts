@@ -1,4 +1,3 @@
-// @effect-diagnostics processEnvInEffect:off
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

@@ -7,10 +7,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerSettings from "../serverSettings.ts";
-import {
-  hermesReservedRestartCandidate,
-  hermesRestartRecoveryCandidate,
-} from "./HermesRestartRecovery.ts";
+import { hermesRestartRecoveryCandidate } from "./HermesRestartRecovery.ts";
+import { hermesReservedRestartCandidate } from "./HermesReservedRestart.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";

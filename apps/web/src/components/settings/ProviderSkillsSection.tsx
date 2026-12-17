@@ -1,7 +1,6 @@
 "use client";
 
-import { T, msg, useGT, useMessages, plural, part, type Msg } from "gt-react";
-
+import { T, msg, part, plural, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 import {
   providerSupportsSkillToggle,
@@ -29,13 +28,13 @@ interface ProviderSkillsSectionProps {
   readonly readOnly?: boolean | undefined;
 }
 
-const SOURCE_LABELS: Record<string, string | Msg> = {
-  app: msg({ context: "skill source" })`App`,
-  repo: msg({ context: "skill source" })`Repo`,
-  project: msg({ context: "skill source" })`Project`,
-  personal: msg({ context: "skill source" })`Personal`,
-  system: msg({ context: "skill source" })`System`,
-  other: msg({ context: "skill source" })`Other`,
+const SOURCE_LABELS: Record<string, string> = {
+  app: msg("App"),
+  repo: msg("Repo"),
+  project: msg("Project"),
+  personal: msg("Personal"),
+  system: msg("System"),
+  other: msg("Other"),
 };
 
 function snapshotSortKey(snapshot: ServerProviderWorkspaceSnapshot): number {
@@ -55,11 +54,9 @@ function SkillRow({
   readonly onToggle: (enabled: boolean) => void;
 }) {
   const gt = useGT();
-  const messages = useMessages();
+  const m = useMessages();
   const sourceKind = resolveProviderSkillSourceKind(skill);
-  const sourceLabel = messages(
-    SOURCE_LABELS[sourceKind] ?? msg({ context: "skill source" })`Other`,
-  );
+  const sourceLabel = m(SOURCE_LABELS[sourceKind] ?? msg("Other"));
   const title = skill.displayName ?? skill.name;
   return (
     <div className="flex items-start justify-between gap-3 py-2">
@@ -87,7 +84,7 @@ function SkillRow({
           </Tooltip>
         ) : null}
         <Switch
-          aria-label={gt`Enable ${{ name: skill.name }}`}
+          aria-label={gt`Enable ${{ skill: skill.name }}`}
           checked={skill.enabled}
           disabled={!canToggle || pending}
           onCheckedChange={onToggle}
@@ -182,7 +179,7 @@ export function ProviderSkillsSection({
             ? driverKind === null
               ? gt`Unknown provider driver.`
               : gt`T3 Code does not add instructions to this provider's turns.`
-            : gt`${plural({ count: instructions.length }, { one: part`${{ count: instructions.length }} instruction block T3 adds on top of the provider's own system prompt.`, other: part`${{ count: instructions.length }} instruction blocks T3 adds on top of the provider's own system prompt.` })}`}
+            : gt`${plural({ count: instructions.length }, { one: part`${{ count: instructions.length }} instruction block`, other: part`${{ count: instructions.length }} instruction blocks` })} T3 adds on top of the provider's own system prompt.`}
         </p>
         {instructionsExpanded ? (
           <div className="mt-2 space-y-3">

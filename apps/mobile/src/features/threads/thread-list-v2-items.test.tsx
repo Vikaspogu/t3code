@@ -11,6 +11,9 @@ vi.hoisted(() => {
   vi.stubGlobal("__DEV__", false);
 });
 
+vi.mock("../../components/ui/useControlTheme", () => ({
+  useControlTheme: () => ({ colorScheme: "light" }),
+}));
 vi.mock("expo", () => ({ requireNativeModule: () => ({}) }));
 vi.mock("expo-crypto", () => ({ digestStringAsync: vi.fn() }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
@@ -109,6 +112,7 @@ vi.mock("../../state/thread-order", async () => {
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    staleThreadRowEnvironmentIdsAtom: Atom.make(new Set()),
     threadEnvironment: Object.assign(vi.fn(), { pendingSyncAtom: () => Atom.make(new Set()) }),
   };
 });
@@ -149,18 +153,18 @@ vi.mock("../../components/ui/RowPressable", () => ({
     </button>
   ),
 }));
-vi.mock("./thread-list-v2-row-appearance", () => ({
-  THREAD_LIST_V2_MONO_FONT: "monospace",
-  THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME: "row-content",
-  THREAD_LIST_V2_ROW_DIVIDERS: false,
+vi.mock("./thread-list-row-appearance", () => ({
+  THREAD_LIST_MONO_FONT: "monospace",
+  THREAD_LIST_ROW_CONTENT_CLASS_NAME: "row-content",
+  THREAD_LIST_ROW_DIVIDERS: false,
   selectedThreadRowColors: {
     foregroundClassName: "selected-foreground",
     mutedForegroundClassName: "selected-muted",
     iconTintClassName: "selected-icon",
     mutedIconTintClassName: "selected-muted-icon",
   },
-  getThreadListV2NewBranchMenuTitle: () => "New branch",
-  getThreadListV2RowAppearance: () => ({}),
+  getThreadListNewBranchMenuTitle: () => "New branch",
+  getThreadListRowAppearance: () => ({}),
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => testHarness.openScratch,
@@ -247,14 +251,14 @@ import { environmentServerConfigsAtom } from "../../state/server";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import {
   ThreadConversationFilters,
-  ThreadListV2HermesHomeHeader,
+  ThreadListHermesHomeHeader,
   useThreadConversationFilters,
 } from "./ThreadConversationFilters";
 import {
-  ThreadListV2PendingRow,
-  ThreadListV2PinnedShelfHeader,
-  ThreadListV2Row,
-} from "./thread-list-v2-items";
+  ThreadListPendingRow,
+  ThreadListPinnedShelfHeader,
+  ThreadListRow,
+} from "./thread-list-items";
 
 function mount(node: ReactNode) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -274,7 +278,7 @@ function mount(node: ReactNode) {
 it("renders the enabled pinned header with accessible counts and horizontal summary scrolling", () => {
   const onToggle = vi.fn();
   const screen = mount(
-    <ThreadListV2PinnedShelfHeader
+    <ThreadListPinnedShelfHeader
       count={5}
       pane="sidebar"
       expanded={false}
@@ -331,7 +335,7 @@ it("renders the enabled pinned header with accessible counts and horizontal summ
     act(() => button.click());
     expect(onToggle).toHaveBeenCalledOnce();
     screen.render(
-      <ThreadListV2PinnedShelfHeader
+      <ThreadListPinnedShelfHeader
         count={5}
         expanded={false}
         hiddenCount={3}
@@ -342,7 +346,7 @@ it("renders the enabled pinned header with accessible counts and horizontal summ
     expect(button.getAttribute("aria-label")).toBe("5 pinned threads, 3 of 5 hidden");
     expect(screen.container.querySelector("[data-horizontal='true']")?.textContent).toContain("+3");
     screen.render(
-      <ThreadListV2PinnedShelfHeader
+      <ThreadListPinnedShelfHeader
         count={5}
         expanded
         hiddenCount={0}
@@ -383,7 +387,7 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
     },
   });
   const onSelectThread = vi.fn();
-  const props: ComponentProps<typeof ThreadListV2Row> = {
+  const props: ComponentProps<typeof ThreadListRow> = {
     thread,
     variant: "card",
     pinned: true,
@@ -425,7 +429,7 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
     onSwipeableWillOpen: vi.fn(),
     onSwipeableClose: vi.fn(),
   };
-  const screen = mount(<ThreadListV2Row {...props} compactPinnedPreview preserveFailedStatus />);
+  const screen = mount(<ThreadListRow {...props} compactPinnedPreview preserveFailedStatus />);
   try {
     const button = screen.container.querySelector("button")!;
     expect(button.textContent).toContain("Failed");
@@ -439,7 +443,7 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
       title: "Approve deploy",
       hasPendingApprovals: true,
     });
-    screen.render(<ThreadListV2Row {...props} thread={approvalThread} compactPinnedPreview />);
+    screen.render(<ThreadListRow {...props} thread={approvalThread} compactPinnedPreview />);
     expect(screen.container.querySelector("button")?.textContent).toContain("approval needed");
 
     expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
@@ -448,13 +452,13 @@ it("keeps Failed visible on a visited selected preview and opens it on tap", () 
       enabled: false,
     });
     mockRunningTerminalIds = ["default", "term-2"];
-    screen.render(<ThreadListV2Row {...props} variant="slim" preserveFailedStatus={false} />);
+    screen.render(<ThreadListRow {...props} variant="slim" preserveFailedStatus={false} />);
     expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
       environmentId: null,
       threadId: null,
       enabled: false,
     });
-    screen.render(<ThreadListV2Row {...props} preserveFailedStatus={false} />);
+    screen.render(<ThreadListRow {...props} preserveFailedStatus={false} />);
     expect(mockUseThreadRunningTerminalIds).toHaveBeenLastCalledWith({
       environmentId: approvalThread.environmentId,
       threadId: thread.id,
@@ -615,10 +619,10 @@ it("renders the collapsible Hermes home header with counts and toggles collapse"
   const instanceId = ProviderInstanceId.make("hermes-1");
   const homeKey = JSON.stringify([environmentId, instanceId]);
   const screen = mount(
-    <ThreadListV2HermesHomeHeader
+    <ThreadListHermesHomeHeader
       item={{
-        type: "v2-hermes-home",
-        key: `v2-hermes-home:${homeKey}`,
+        type: "list-hermes-home",
+        key: `list-hermes-home:${homeKey}`,
         homeKey,
         home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
         collapsed: false,
@@ -645,10 +649,10 @@ it("renders the collapsible Hermes home header with counts and toggles collapse"
     act(() => buttons[0]!.click());
     expect(onToggle).toHaveBeenCalledWith(homeKey);
     screen.render(
-      <ThreadListV2HermesHomeHeader
+      <ThreadListHermesHomeHeader
         item={{
-          type: "v2-hermes-home",
-          key: `v2-hermes-home:${homeKey}`,
+          type: "list-hermes-home",
+          key: `list-hermes-home:${homeKey}`,
           homeKey,
           home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
           collapsed: true,
@@ -717,10 +721,10 @@ it("alerts Could not open draft when the Hermes + button fails to open Scratch",
       ]) as never,
     );
     return (
-      <ThreadListV2HermesHomeHeader
+      <ThreadListHermesHomeHeader
         item={{
-          type: "v2-hermes-home",
-          key: `v2-hermes-home:${homeKey}`,
+          type: "list-hermes-home",
+          key: `list-hermes-home:${homeKey}`,
           homeKey,
           home: { environmentId, instanceId, displayName: "Hermes", enabled: true },
           collapsed: false,
@@ -759,7 +763,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     id: ThreadId.make("hermes-thread"),
     title: "Powell Landscaping and Lawn Care",
   });
-  const baseProps: ComponentProps<typeof ThreadListV2Row> = {
+  const baseProps: ComponentProps<typeof ThreadListRow> = {
     thread,
     variant: "card",
     pinned: false,
@@ -821,7 +825,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     onSwipeableWillOpen: vi.fn(),
     onSwipeableClose: vi.fn(),
   };
-  const screen = mount(<ThreadListV2Row {...baseProps} />);
+  const screen = mount(<ThreadListRow {...baseProps} />);
   try {
     expect(screen.container.textContent).toContain("Powell Landscaping and Lawn Care");
     expect(screen.container.textContent).not.toContain("No project");
@@ -842,7 +846,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       ],
     });
     screen.render(
-      <ThreadListV2Row
+      <ThreadListRow
         {...baseProps}
         thread={handedOffHermesThread}
         providers={[
@@ -864,7 +868,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     expect(screen.container.querySelector('[data-testid="earlier-provider-icon"]')).not.toBeNull();
     expect(screen.container.querySelector('[data-testid="provider-instance-icon"]')).toBeNull();
 
-    screen.render(<ThreadListV2Row {...baseProps} hermesHome={false} />);
+    screen.render(<ThreadListRow {...baseProps} hermesHome={false} />);
     expect(screen.container.textContent).toContain("No project");
     expect(screen.container.querySelector('[data-testid="project-favicon"]')).not.toBeNull();
     expect(screen.container.querySelector('[data-testid="provider-instance-icon"]')).not.toBeNull();
@@ -893,7 +897,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     });
     mockRunningTerminalIds = ["default", "term-2", "term-3"];
     screen.render(
-      <ThreadListV2Row
+      <ThreadListRow
         {...baseProps}
         thread={failedProjectThread}
         hermesHome={false}
@@ -922,7 +926,7 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       MOBILE_DEFAULT_STORED_LAYOUT,
     );
     screen.render(
-      <ThreadListV2Row
+      <ThreadListRow
         {...baseProps}
         thread={failedProjectThread}
         rowLayout={customTopTitleLayout}
@@ -959,8 +963,9 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
       },
     };
     screen.render(
-      <ThreadListV2PendingRow
+      <ThreadListPendingRow
         pendingTask={pendingTask}
+        rowLayout={baseProps.rowLayout}
         project={baseProps.project!}
         projectIconFallbacks={undefined}
         environmentLabel={null}
@@ -976,8 +981,9 @@ it("omits scratch project and provider icons inside Hermes home sections and fol
     expect(screen.container.querySelector('[data-testid="project-favicon"]')).toBeNull();
 
     screen.render(
-      <ThreadListV2PendingRow
+      <ThreadListPendingRow
         pendingTask={pendingTask}
+        rowLayout={baseProps.rowLayout}
         project={baseProps.project!}
         projectIconFallbacks={undefined}
         environmentLabel={null}

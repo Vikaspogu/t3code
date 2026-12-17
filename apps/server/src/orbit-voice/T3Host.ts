@@ -111,20 +111,20 @@ const make = Effect.gen(function* () {
     const { thread } = yield* threads.getThreadRecords(threadId, []).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
           new OrbitVoiceError({
             code: "unavailable",
             message: "The coding thread is unavailable.",
           }),
       ),
     );
-    const project = yield* projects
-      .get(thread.projectId)
-      .pipe(
-        Effect.mapError(
-          () =>
-            new OrbitVoiceError({ code: "unavailable", message: "The project is unavailable." }),
-        ),
-      );
+    const project = yield* projects.get(thread.projectId).pipe(
+      Effect.mapError(
+        () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
+          new OrbitVoiceError({ code: "unavailable", message: "The project is unavailable." }),
+      ),
+    );
     const instance = yield* instances.getInstance(thread.modelSelection.instanceId);
     if (
       thread.archivedAt !== null ||
@@ -214,6 +214,7 @@ const make = Effect.gen(function* () {
     const active = yield* sessions.listActive().pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
           new OrbitVoiceError({
             code: "forbidden",
             message: "Voice access could not be verified.",
@@ -234,6 +235,7 @@ const make = Effect.gen(function* () {
     const projection = yield* threads.getProjectThreadRecords(target, ["runs"]).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
           new OrbitVoiceError({
             code: "unavailable",
             message: "The coding task is unavailable.",
@@ -269,6 +271,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "unavailable",
                 message: "The coding result is unavailable.",
@@ -351,6 +354,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "unavailable",
                 message: "The coding progress is unavailable.",
@@ -394,6 +398,7 @@ const make = Effect.gen(function* () {
       const rows = yield* outbox.listByCommandId(input.commandId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
             new OrbitVoiceError({
               code: "dispatch-failed",
               message: "The correction delivery receipt could not be read.",
@@ -432,6 +437,7 @@ const make = Effect.gen(function* () {
         const next = yield* outbox.get(original.id).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "dispatch-failed",
                 message: "The correction delivery receipt could not be read.",
@@ -486,6 +492,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "dispatch-failed",
                 message: "The coding receipt could not be read.",
@@ -529,6 +536,7 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "dispatch-failed",
                 message: "The correction could not be sent to that coding task.",
@@ -552,6 +560,7 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
             new OrbitVoiceError({
               code: "dispatch-failed",
               message: "The instruction could not be sent to the coding thread.",
@@ -567,6 +576,7 @@ const make = Effect.gen(function* () {
         const cursor = yield* threads.getThreadEventSequence(target.threadId).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
               new OrbitVoiceError({
                 code: "unavailable",
                 message: "The coding updates are unavailable.",
@@ -605,6 +615,7 @@ const make = Effect.gen(function* () {
     const projection = yield* threads.getProjectThreadRecords(target, ["runs", "messages"]).pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
           new OrbitVoiceError({
             code: "unavailable",
             message: "The coding task is unavailable.",
@@ -639,6 +650,7 @@ const make = Effect.gen(function* () {
       sessions.awaitInvalidation(sessionId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- the voice RPC forwards only the public code and message, never internal error details
             new OrbitVoiceError({
               code: "forbidden",
               message: "Voice access could not be verified.",

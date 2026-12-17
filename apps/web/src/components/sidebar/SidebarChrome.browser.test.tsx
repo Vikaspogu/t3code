@@ -72,7 +72,7 @@ it("places Scheduled tasks before Usage, navigates without search, and fits the 
   await using screen = await render(
     <div style={{ width: "16rem" }}>
       <SidebarProvider>
-        <SidebarChromeFooter />
+        <SidebarChromeFooter isElectron={true} />
       </SidebarProvider>
     </div>,
   );
@@ -100,7 +100,7 @@ it("omits Scheduled tasks when conversation organization is disabled", async () 
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarPinnedStatusEnabled: false });
   await using screen = await render(
     <SidebarProvider>
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={false} />
     </SidebarProvider>,
   );
   expect(screen.getByRole("button", { name: "Scheduled tasks", exact: true }).query()).toBeNull();
@@ -114,7 +114,7 @@ it("closes the mobile-web drawer before opening Scheduled tasks", async () => {
     <SidebarProvider>
       <SidebarTrigger />
       <MobileStateProbe />
-      <SidebarChromeFooter />
+      <SidebarChromeFooter isElectron={false} />
     </SidebarProvider>,
   );
   await userEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
@@ -127,7 +127,9 @@ it("keeps utility-page Back mode free of Scheduled tasks and Usage", async () =>
   enableOrganization();
   await using screen = await render(
     <SidebarProvider>
-      <SidebarChromeFooter />
+      <div style={{ width: "16rem" }}>
+        <SidebarChromeFooter isElectron={false} />
+      </div>
     </SidebarProvider>,
     { router: "/pull-requests" },
   );

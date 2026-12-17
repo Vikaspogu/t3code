@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/process-env-in-effect -- These tests exercise a fake subprocess and its environment on disk.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -748,7 +748,7 @@ describe("HermesAdapterV2 G1 lifecycle", () => {
             "X-Hermes-Session-Token": "secret",
           });
           expect(fetchMock.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal);
-          const pluginEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const pluginEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           yield* Deferred.await(pluginSubscribed);
           yield* Stream.runForEach(opened.events, (event) => Queue.offer(pluginEvents, event)).pipe(
             Effect.forkScoped,
@@ -1747,7 +1747,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
     cwd: string,
     run: number,
     text: string,
-  ): ProviderAdapter.ProviderAdapterV2TurnInput => ({
+  ): ProviderAdapter.ProviderAdapterTurnInput => ({
     appThread: {} as never,
     threadId,
     runId: RunId.make(`run-${run}`),
@@ -1772,7 +1772,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
   });
 
   const runSelectionTurn = (
-    selection: ProviderAdapter.ProviderAdapterV2TurnInput["modelSelection"],
+    selection: ProviderAdapter.ProviderAdapterTurnInput["modelSelection"],
     restartBeforeStart = false,
   ) =>
     Effect.scoped(
@@ -1903,8 +1903,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
           interactionMode: "default",
         },
       });
-      const terminalQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-      const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const terminalQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+      const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       yield* Stream.runForEach(opened.events, (event) =>
         Effect.gen(function* () {
           observed.push(event);
@@ -1930,7 +1930,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             }),
           ),
         );
-      let terminal: ProviderAdapter.ProviderAdapterV2Event;
+      let terminal: ProviderAdapter.ProviderAdapterEvent;
       while (true) {
         const event = yield* Queue.take(terminalQueue);
         if (event.type === "turn.terminal") {
@@ -2255,8 +2255,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const terminalQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+        const terminalQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) =>
           Effect.gen(function* () {
             observed.push(event);
@@ -2426,7 +2426,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
         const beforeSubmit = state.submissions.length;
         const midTurn = turnInput(providerThread, cwd, 5, "disconnect after admission");
         yield* opened.startTurn(midTurn);
-        let streamed: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "message.updated" }>;
+        let streamed: Extract<ProviderAdapter.ProviderAdapterEvent, { type: "message.updated" }>;
         while (true) {
           const event = yield* Queue.take(terminalQueue);
           if (event.type === "message.updated" && event.message.streaming) {
@@ -2495,8 +2495,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-        const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
         yield* Stream.runForEach(opened.events, (event) =>
           Effect.gen(function* () {
             observed.push(event);
@@ -2505,7 +2505,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
         ).pipe(Effect.forkScoped);
         yield* opened.startTurn(turnInput(providerThread, cwd, 1, "do not replace admission"));
         let terminal:
-          | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+          | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
           | undefined;
         while (!terminal) {
           const event = yield* Queue.take(events);
@@ -2682,15 +2682,15 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) =>
           Effect.gen(function* () {
             observed.push(event);
             yield* Queue.offer(events, event);
           }),
         ).pipe(Effect.forkScoped);
-        const next = (type: ProviderAdapter.ProviderAdapterV2Event["type"]) =>
+        const next = (type: ProviderAdapter.ProviderAdapterEvent["type"]) =>
           Effect.gen(function* () {
             while (true) {
               const event = yield* Queue.take(events);
@@ -2879,7 +2879,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
         };
         yield* opened.startTurn(turnInput(providerThread, cwd, 5, "settlement failure"));
         let settlement:
-          | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "runtime_request.updated" }>
+          | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "runtime_request.updated" }>
           | undefined;
         while (!settlement) {
           const event = yield* next("runtime_request.updated");
@@ -2976,7 +2976,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             modelSelection,
             runtimePolicy,
           });
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
             Effect.forkScoped,
           );
@@ -3035,8 +3035,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
           runtimeMode: "full-access",
           interactionMode: "default",
         } as const;
-        let originalInput!: ProviderAdapter.ProviderAdapterV2TurnInput;
-        let previousSession!: ProviderAdapter.ProviderAdapterV2SessionRuntime["providerSession"];
+        let originalInput!: ProviderAdapter.ProviderAdapterTurnInput;
+        let previousSession!: ProviderAdapter.ProviderAdapterSessionRuntime["providerSession"];
         let originalRequestId: OrchestrationV2RuntimeRequest["id"] | null = null;
 
         yield* Effect.scoped(
@@ -3058,7 +3058,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
               modelSelection,
               runtimePolicy,
             });
-            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
             yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
               Effect.forkScoped,
             );
@@ -3122,8 +3122,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
               modelSelection,
               runtimePolicy,
             });
-            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-            const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+            const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
             yield* Stream.runForEach(opened.events, (event) =>
               Effect.gen(function* () {
                 observed.push(event);
@@ -3217,7 +3217,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
                 ...run,
                 messageId: message.messageId,
               });
-              let terminal: ProviderAdapter.ProviderAdapterV2Event | undefined;
+              let terminal: ProviderAdapter.ProviderAdapterEvent | undefined;
               while (terminal === undefined) {
                 const event = yield* Queue.take(events);
                 if (event.type === "turn.terminal") terminal = event;
@@ -3339,7 +3339,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
           Effect.forkScoped,
         );
@@ -3433,7 +3433,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
           Effect.forkScoped,
         );
@@ -3578,8 +3578,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) =>
           Effect.gen(function* () {
             observed.push(event);
@@ -3594,7 +3594,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
         state.prompt = { kind: "approval", promptId: "approval-journal" };
         yield* opened.startTurn(turnInput(providerThread, cwd, 1, "journal failure"));
         let terminal:
-          | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+          | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
           | undefined;
         while (!terminal) {
           const event = yield* Queue.take(events);
@@ -3651,8 +3651,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
               interactionMode: "default",
             },
           });
-          const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           yield* Stream.runForEach(opened.events, (event) =>
             Effect.gen(function* () {
               observed.push(event);
@@ -3667,7 +3667,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
           yield* opened.startTurn(turnInput(providerThread, cwd, 1, "reject bad prompt"));
           if (mode === "ambiguous") state.sockets.at(-1)!.close();
           let terminal:
-            | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+            | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
             | undefined;
           while (!terminal) {
             const event = yield* Queue.take(events);
@@ -3719,8 +3719,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
               interactionMode: "default",
             },
           });
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-          const observed: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          const observed: Array<ProviderAdapter.ProviderAdapterEvent> = [];
           yield* Stream.runForEach(opened.events, (event) =>
             Effect.gen(function* () {
               observed.push(event);
@@ -3916,7 +3916,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
               interactionMode: "default",
             },
           });
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
             Effect.forkScoped,
           );
@@ -3951,7 +3951,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
           }
           state.sockets.at(-1)!.close();
           let terminal:
-            | Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+            | Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>
             | undefined;
           while (!terminal) {
             const event = yield* Queue.take(events);
@@ -4305,7 +4305,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             interactionMode: "default",
           },
         });
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
           Effect.forkScoped,
         );
@@ -4325,7 +4325,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             ],
           },
         });
-        let terminal: ProviderAdapter.ProviderAdapterV2Event | undefined;
+        let terminal: ProviderAdapter.ProviderAdapterEvent | undefined;
         while (terminal?.type !== "turn.terminal") terminal = yield* Queue.take(events);
         expect(terminal.status).toBe("completed");
         expect(

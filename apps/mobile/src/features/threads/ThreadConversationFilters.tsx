@@ -10,7 +10,7 @@ import { Pressable, useWindowDimensions, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { SHELF_DOT_CLASS_NAME, SHELF_DOT_LABEL } from "./thread-list-v2-items";
+import { SHELF_DOT_CLASS_NAME, SHELF_DOT_LABEL } from "./thread-list-items";
 import * as Dialog from "../../components/ui/Dialog";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { cn } from "../../lib/cn";
@@ -27,10 +27,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { createNewTaskDraft, waitForComposerDraftsLoaded } from "../../state/use-composer-drafts";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import {
-  resolveThreadListV2HermesHomes,
-  type ThreadListV2HermesHomeListItem,
-  type ThreadListV2Layout,
-} from "./threadListV2";
+  resolveThreadListHermesHomes,
+  type ThreadListHermesHomeListItem,
+  type ThreadListLayout,
+} from "./threadList";
 
 const HERMES_UNREAD_DOT_LABEL = ({ countLabel }: { readonly countLabel: string }) =>
   msg`${{ countLabel }}, unread`;
@@ -49,7 +49,7 @@ const conversationEnvironmentsAtom = Atom.make((get) => {
   for (const id of environmentIds) {
     if (get(environmentShell.statusAtom(id)) === "live") liveEnvironmentIds.add(id);
   }
-  const homes = resolveThreadListV2HermesHomes({
+  const homes = resolveThreadListHermesHomes({
     configs,
     providersByEnvironmentId: get(threadListEnvironmentsAtom)?.providersByEnvironmentId,
     environmentIds,
@@ -113,7 +113,7 @@ export function useThreadConversationFilters(
 
 export function ThreadConversationFilters(props: {
   readonly controller: NonNullable<ReturnType<typeof useThreadConversationFilters>>;
-  readonly counts: NonNullable<ThreadListV2Layout["conversationCounts"]>;
+  readonly counts: NonNullable<ThreadListLayout["conversationCounts"]>;
   readonly environments?: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -286,8 +286,8 @@ export function ThreadConversationFilters(props: {
   );
 }
 
-export const ThreadListV2HermesHomeHeader = memo(function ThreadListV2HermesHomeHeader(props: {
-  readonly item: ThreadListV2HermesHomeListItem;
+export const ThreadListHermesHomeHeader = memo(function ThreadListHermesHomeHeader(props: {
+  readonly item: ThreadListHermesHomeListItem;
   readonly pane?: "screen" | "sidebar";
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- Tests exercise local calendar boundaries.
+// oxlint-disable effecttsgo/global-date -- Assert against the runtime’s local calendar and time zone.
 import { EnvironmentId, OpenItemId, type OpenItem } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 

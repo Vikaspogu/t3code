@@ -16,9 +16,10 @@ export function useVoiceAvailability(
   providerInstanceId: ProviderInstanceId | undefined,
 ): string | null {
   const gt = useGT();
-  const messages = useMessages();
+  const m = useMessages();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(target.environmentId));
   const permitted = useAtomValue(voiceCommands.start.permissionAtom(target.environmentId));
   if (!isMobileVoiceSupported()) return gt`Voice needs an app build with the WebRTC module.`;
-  return voiceUnavailableReason({ providers, providerInstanceId, permitted }, messages);
+  const reason = voiceUnavailableReason({ providers, providerInstanceId, permitted });
+  return reason === null ? null : m(reason);
 }

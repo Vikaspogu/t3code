@@ -1,9 +1,9 @@
-// @effect-diagnostics globalJsonInEffect:off -- Native payload budgets use the exact serialized UTF-8 bytes.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Validate the P-256 point and hash the exact registration tuple.
+// oxlint-disable effecttsgo/global-json-in-effect -- Native payload budgets use the exact serialized UTF-8 bytes.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Validate the P-256 point and hash the exact registration tuple.
 import * as NodeCrypto from "node:crypto";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem lacks O_NOFOLLOW and O_NONBLOCK.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect FileSystem lacks O_NOFOLLOW and O_NONBLOCK.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Verify file type, mode and owner on the descriptor we read.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Verify file type, mode and owner on the descriptor we read.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as Effect from "effect/Effect";

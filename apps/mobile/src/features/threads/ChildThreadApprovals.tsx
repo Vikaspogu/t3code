@@ -68,6 +68,7 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
         <AppText className="text-warning-foreground">{gt`Provider unavailable`}</AppText>
       ) : null}
       <PendingApprovalCard
+        environmentId={entry.thread.environmentId}
         canOperateThread={canRespond && !unavailable}
         approval={entry.approval}
         respondingApprovalId={responding ? entry.approval.requestId : null}

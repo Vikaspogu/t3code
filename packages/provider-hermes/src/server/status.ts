@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Check the configured path without accessing the filesystem.
 import * as NodePath from "node:path";
 import { buildServerProvider } from "@t3tools/provider-core/server/snapshotProbe";
 import * as Cause from "effect/Cause";

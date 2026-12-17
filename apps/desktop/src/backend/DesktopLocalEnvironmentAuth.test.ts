@@ -41,7 +41,7 @@ const config = {
 };
 
 describe("DesktopLocalEnvironmentAuth", () => {
-  it.effect("exchanges the desktop bootstrap credential only once", () =>
+  it.effect("shares a bootstrap exchange until the desktop session expires", () =>
     Effect.gen(function* () {
       const requestCount = yield* Ref.make(0);
       const waiting = yield* Deferred.make<void>();
@@ -86,7 +86,7 @@ describe("DesktopLocalEnvironmentAuth", () => {
         Layer.provide(Layer.mergeAll(layerPool, layerHttpClient, NodeCrypto.layerMac)),
       );
 
-      const [first, second] = yield* Effect.gen(function* () {
+      yield* Effect.gen(function* () {
         const auth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
         const blocked = yield* Effect.all(
           [auth.getBearerToken.pipe(Effect.flip), auth.getBearerToken.pipe(Effect.flip)],
@@ -105,12 +105,15 @@ describe("DesktopLocalEnvironmentAuth", () => {
         yield* TestClock.adjust(Duration.seconds(16));
         assert.strictEqual(yield* Ref.get(requestCount), 0);
         yield* Deferred.succeed(ready, true);
-        return yield* Fiber.join(tokens);
-      }).pipe(Effect.provide(layerTest));
+        const [first, second] = yield* Fiber.join(tokens);
+        assert.strictEqual(first, "desktop-bearer-token");
+        assert.strictEqual(second, "desktop-bearer-token");
+        assert.strictEqual(yield* Ref.get(requestCount), 1);
 
-      assert.strictEqual(first, "desktop-bearer-token");
-      assert.strictEqual(second, "desktop-bearer-token");
-      assert.strictEqual(yield* Ref.get(requestCount), 1);
+        yield* TestClock.adjust(Duration.hours(1));
+        assert.strictEqual(yield* auth.getBearerToken, "desktop-bearer-token");
+        assert.strictEqual(yield* Ref.get(requestCount), 2);
+      }).pipe(Effect.provide(layerTest));
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

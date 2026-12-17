@@ -38,7 +38,7 @@ import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
 } from "@t3tools/provider-core/server/failure";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -47,12 +47,12 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const driver = ProviderDriverKind.make("hermes");
 const instanceId = ProviderInstanceId.make("hermes-restart-test");
 const selection = { instanceId, model: "hermes-test" } as const;
-const capabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilitiesV2;
+const capabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 
 interface PendingArtifacts {
   readonly node: OrchestrationV2ExecutionNode;
@@ -103,10 +103,10 @@ function makeRecoveryAdapter(
     getCapabilities: () => Effect.succeed(capabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" } as const),
     openSession: (
-      sessionInput: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      sessionInput: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ): Effect.Effect<
-      ProviderAdapter.ProviderAdapterV2SessionRuntime,
-      ProviderAdapter.ProviderAdapterV2Error,
+      ProviderAdapter.ProviderAdapterSessionRuntime,
+      ProviderAdapter.ProviderAdapterError,
       Scope.Scope
     > =>
       Effect.gen(function* () {
@@ -119,7 +119,7 @@ function makeRecoveryAdapter(
           });
         }
         const ids = yield* IdAllocator.IdAllocatorV2;
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         yield* Scope.Scope;
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
@@ -136,8 +136,8 @@ function makeRecoveryAdapter(
         };
         const emitPending = (
           input:
-            | ProviderAdapter.ProviderAdapterV2TurnInput
-            | ProviderAdapter.ProviderAdapterV2ResumeTurnInput,
+            | ProviderAdapter.ProviderAdapterTurnInput
+            | ProviderAdapter.ProviderAdapterResumeTurnInput,
           providerTurnId: ProviderTurnId,
           originalRequestId?: PendingArtifacts["request"]["id"],
         ) =>
@@ -254,14 +254,14 @@ function makeRecoveryAdapter(
             ),
           );
 
-        const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+        const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId,
           driver,
           providerSessionId: sessionInput.providerSessionId,
           canResumeAfterRestart: true,
           providerSession,
           events: Stream.fromQueue(events),
-          ensureThread: (threadInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput) =>
+          ensureThread: (threadInput: ProviderAdapter.ProviderAdapterEnsureThreadInput) =>
             DateTime.now.pipe(
               Effect.map((createdAt): OrchestrationV2ProviderThread => ({
                 id: ProviderThreadId.make(`provider-thread:${threadInput.threadId}`),
@@ -287,7 +287,7 @@ function makeRecoveryAdapter(
             ),
           resumeThread: ({ providerThread }: { providerThread: OrchestrationV2ProviderThread }) =>
             Effect.succeed(providerThread),
-          startTurn: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+          startTurn: (input: ProviderAdapter.ProviderAdapterTurnInput) =>
             Effect.gen(function* () {
               yield* Ref.update(state, (current) => ({
                 ...current,
@@ -365,7 +365,7 @@ function makeRecoveryAdapter(
               }
               yield* emitPending(input, ProviderTurnId.make(`provider-turn:${input.attemptId}`));
             }).pipe(Effect.asVoid),
-          resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+          resumeTurn: (input: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
             Effect.gen(function* () {
               yield* Ref.update(state, (current) => ({
                 ...current,
@@ -462,8 +462,11 @@ function makeRecoveryAdapter(
           forkThread: () => Effect.die("unused forkThread"),
         };
         return runtime;
-      }).pipe(Effect.provide(IdAllocator.layer), Effect.orDie),
-  } satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+      }).pipe(
+        Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom))),
+        Effect.orDie,
+      ),
+  } satisfies ProviderAdapter.ProviderAdapter["Service"];
 }
 
 it.live.each([
@@ -871,22 +874,31 @@ it.live("releases a delegated parent after a Hermes lost-prompt terminal failure
 
       const releasedParent = yield* waitForProjection(parentThreadId, (projection) => {
         const currentTask = projection.subagents.find((candidate) => candidate.id === task.id);
-        return currentTask?.status === "failed";
+        const delivery = projection.runs.find((run) => run.id === originalRun.id)
+          ?.delegatedCompletion?.delivery;
+        const wakeMessage = projection.messages.find(
+          (message) => message.id === delivery?.messageId,
+        );
+        const wakeRun = projection.runs.find((run) => run.id === wakeMessage?.runId);
+        return (
+          currentTask?.status === "failed" && wakeRun !== undefined && wakeRun.status !== "queued"
+        );
       });
-      assert.equal(
-        releasedParent.runs.find((run) => run.id === originalRun.id)?.status,
-        "completed",
-      );
+      const sourceRun = releasedParent.runs.find((run) => run.id === originalRun.id);
+      assert.equal(sourceRun?.status, "completed");
       assert.equal(
         releasedParent.subagents.find((candidate) => candidate.id === task.id)?.status,
         "failed",
       );
-      const completionWake = releasedParent.runs.find(
-        (run) => run.delegatedCompletion !== undefined,
-      )!;
-      assert.deepEqual(completionWake.delegatedCompletion?.delivery?.taskIds, [task.id]);
-      assert.notEqual(completionWake.status, "queued");
-      assert.isTrue(completionWake.queueHeld !== true);
+      const delivery = sourceRun?.delegatedCompletion?.delivery;
+      assert.deepEqual(delivery?.taskIds, [task.id]);
+      const wakeMessage = releasedParent.messages.find(
+        (message) => message.id === delivery?.messageId,
+      );
+      const completionWake = releasedParent.runs.find((run) => run.id === wakeMessage?.runId);
+      assert.isDefined(completionWake);
+      assert.notEqual(completionWake?.status, "queued");
+      assert.isTrue(completionWake?.queueHeld !== true);
     }).pipe(
       Effect.provide(
         ProviderReplayHarness.layerWithRegistry(
@@ -896,6 +908,7 @@ it.live("releases a delegated parent after a Hermes lost-prompt terminal failure
             databaseLayer,
             recoverOnStartup: true,
             continueThreadsAfterServerUpdate: true,
+            settings: { providerInstances: { [instanceId]: { driver, enabled: true } } },
           },
         ),
       ),

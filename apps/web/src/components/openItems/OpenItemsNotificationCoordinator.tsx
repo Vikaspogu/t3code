@@ -2,7 +2,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { openItemsEnvironmentIds } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
-import { msg } from "gt-react";
+import { getMessages, mSource, msg } from "gt-react";
 import { InboxIcon } from "lucide-react";
 
 import {
@@ -12,7 +12,6 @@ import {
   subscribeClientSettings,
   subscribeClientSettingsHydration,
 } from "../../hooks/useSettings";
-import { m } from "../../i18n/messages";
 import { isWindowsPlatform } from "../../lib/utils";
 import {
   readOpenItemsLastSeenAt,
@@ -123,9 +122,12 @@ export function startOpenItemsNotifications(
     void router.navigate({ to: "/open-items" });
   };
 
-  const flushBatch = () => {
+  let stopped = false;
+  const flushBatch = async () => {
     batchTimer = null;
     if (pendingBatch.size === 0) return;
+    const m = await getMessages().catch(() => mSource);
+    if (stopped || pendingBatch.size === 0) return;
     const candidates = [...pendingBatch.values()];
     pendingBatch.clear();
 
@@ -221,11 +223,11 @@ export function startOpenItemsNotifications(
       pendingBatch.set(key, { key, environmentId, item });
     }
     if (batchDelayMs <= 0) {
-      flushBatch();
+      void flushBatch();
       return;
     }
     if (batchTimer === null) {
-      batchTimer = setTimeout(flushBatch, batchDelayMs);
+      batchTimer = setTimeout(() => void flushBatch(), batchDelayMs);
     }
   };
 
@@ -385,6 +387,7 @@ export function startOpenItemsNotifications(
   });
 
   return () => {
+    stopped = true;
     clearPendingBatch();
     closeAllPresented();
     unsubscribePaired();
