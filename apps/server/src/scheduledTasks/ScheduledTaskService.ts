@@ -1351,12 +1351,19 @@ export const layer = Layer.effect(
           RETURNING task_id
         `.pipe(Effect.map((rows) => rows.length > 0));
       // Each wait is bounded, so a message can wait in the queue or a turn for any length of
-      // time. A newer run of the task replaces this watch, and a deleted task ends it.
+      // time. A newer run of the task replaces this watch, and a deleted task ends it. Open
+      // items claims a run still holds keep it watched even without a pending outcome (a failed
+      // read-back, an interrupted send, or a restart), so a stopped turn frees them.
       while (true) {
         const [stillThisRun] = yield* sql`
           SELECT 1 AS present FROM scheduled_tasks
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
             AND pending_outcome_message_id = ${messageId}
+          UNION ALL
+          SELECT 1 AS present FROM open_item_source_health
+          WHERE task_id = ${taskId} AND dispatch_run_id = ${messageId}
+            AND finalized_run_id IS NOT dispatch_run_id
+          LIMIT 1
         `;
         if (stillThisRun === undefined) return;
         const afterSequence = yield* threadManagement.getThreadEventSequence(threadId);

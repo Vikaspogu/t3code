@@ -633,6 +633,8 @@ describe("Working shelf (beta)", () => {
         section: "pinned",
         pinnedOrder: ["a1", "p1"],
         activeOrder: [],
+        group: null,
+        rows: ["a1", "p1"],
       });
     });
     describe("thread groups", () => {

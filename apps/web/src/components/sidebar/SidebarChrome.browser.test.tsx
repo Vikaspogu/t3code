@@ -127,7 +127,9 @@ it("keeps utility-page Back mode free of Scheduled tasks and Usage", async () =>
   enableOrganization();
   await using screen = await render(
     <SidebarProvider>
-      <SidebarChromeFooter isElectron={false} />
+      <div style={{ width: "16rem" }}>
+        <SidebarChromeFooter isElectron={false} />
+      </div>
     </SidebarProvider>,
     { router: "/pull-requests" },
   );

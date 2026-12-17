@@ -313,7 +313,11 @@ describe("sidebar render isolation", () => {
 
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarProjectSortOrder: "manual" });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarPinnedStatusEnabled: false,
+      sidebarProjectSortOrder: "manual",
+    });
 
     const previousScopeKeys = useUiStateStore.getState().sidebarProjectScopeKeys;
     useUiStateStore.getState().setSidebarProjectScopeKeys([]);
@@ -1504,6 +1508,9 @@ describe("sidebar thread group collapse", () => {
     }
     window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
     window.localStorage.setItem("t3code:sidebar:snoozed-expanded", "true");
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarPinnedStatusEnabled: false });
 
     const proj = project("t3code");
     const group = { id: "shared-group", name: "Shared Group" };

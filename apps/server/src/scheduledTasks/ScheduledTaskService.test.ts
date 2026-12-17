@@ -2514,6 +2514,8 @@ it.effect.each([
               ),
             getThreadRecords: () =>
               Effect.map(Ref.get(sent), (id) => ({ messages: [{ id }] }) as never),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
             getProjectThreadRecords: () =>
               Effect.map(
                 Ref.get(sent),
@@ -3126,10 +3128,17 @@ it.effect("a paused one-time task run by hand before its time is kept", () =>
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) => Ref.set(sent, input.messageId).pipe(Effect.as({} as never)),
             getThreadShell: () => Effect.succeed(threadShell(projectId)),
+            getThreadEventSequence: () => Effect.succeed(0),
+            streamStoredEventsFrom: () => Stream.never,
             getProjectThreadRecords: () =>
               Effect.map(
                 Ref.get(sent),
-                (userMessageId) => ({ runs: [{ ...run, userMessageId }] }) as never,
+                (userMessageId) =>
+                  ({
+                    runs: [{ ...run, userMessageId }],
+                    messages: [{ id: userMessageId, runId: run.id }],
+                    turnItems: [],
+                  }) as never,
               ),
             waitForThread: (input) =>
               Deferred.await(ended).pipe(

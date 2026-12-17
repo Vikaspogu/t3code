@@ -123,7 +123,7 @@ const serverConfigsAtom = Atom.make<
 const openItemsAtom = Atom.family((_id: EnvironmentId) =>
   Atom.make<AsyncResult.AsyncResult<{ readonly items: ReadonlyArray<OpenItem> }, unknown>>(
     AsyncResult.initial(),
-  ),
+  ).pipe(Atom.keepAlive),
 );
 
 class TestNotification extends EventTarget {
@@ -311,7 +311,7 @@ describe("startOpenItemsNotifications", () => {
     expect(watched()).toEqual([]);
   });
 
-  it("drops queued, visible and late notices when the device switches lists or disconnects", () => {
+  it("drops queued, visible and late notices when the device switches lists or disconnects", async () => {
     using _timers = fakeTimers();
     using _notif = stubGlobal("Notification", TestNotification);
     const remote = EnvironmentId.make("remote");
@@ -331,7 +331,7 @@ describe("startOpenItemsNotifications", () => {
     state.inApp = true;
     for (const listener of state.settingsListeners) listener();
     expect(registry.ensureNode(openItemsAtom(ENV_PRIMARY)).listeners.has(lateResponse!)).toBe(true);
-    vi.advanceTimersByTime(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(state.toastAdd).toHaveBeenCalledTimes(1);
     const shouldPlay = state.sound.mock.calls[0]![1];
     expect(shouldPlay()).toBe(true);
@@ -344,24 +344,24 @@ describe("startOpenItemsNotifications", () => {
     lateResponse!();
     publish(ENV_PRIMARY, makeItem("late", "2026-12-03T10:03:00.000Z"));
     lateResponse!();
-    vi.advanceTimersByTime(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(state.toastAdd).toHaveBeenCalledTimes(1);
     expect(state.sound).toHaveBeenCalledTimes(1);
 
     state.hasFocus = false;
     publish(remote, makeItem("personal", "2026-12-03T10:04:00.000Z"));
-    vi.advanceTimersByTime(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(TestNotification.sent[0]?.options?.body).toBe("personal");
     publish(remote, makeItem("pending", "2026-12-03T10:05:00.000Z"));
     registry.set(connectedIdsAtom, [ENV_PRIMARY]);
-    vi.advanceTimersByTime(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
     expect(TestNotification.sent).toHaveLength(1);
     TestNotification.sent[0]?.dispatchEvent(new Event("click"));
     expect(state.navigate).not.toHaveBeenCalled();
   });
 
-  it("batches new needs-me arrivals into one in-app toast without notifying on baseline", () => {
+  it("batches new needs-me arrivals into one in-app toast without notifying on baseline", async () => {
     using _timers = fakeTimers();
     vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));
     using _notif = stubGlobal("Notification", TestNotification);
@@ -371,7 +371,7 @@ describe("startOpenItemsNotifications", () => {
     harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [existing] }));
 
     harness.start(500);
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(state.toastAdd).not.toHaveBeenCalled();
 
     const fresh1 = makeItem("fresh-1", "2026-12-03T10:01:00.000Z", { title: "Review CVE email" });
@@ -393,7 +393,7 @@ describe("startOpenItemsNotifications", () => {
     );
     expect(state.toastAdd).not.toHaveBeenCalled();
 
-    vi.advanceTimersByTime(500);
+    await vi.advanceTimersByTimeAsync(500);
     expect(state.toastAdd).toHaveBeenCalledTimes(1);
     const toastArg = state.toastAdd.mock.calls[0]?.[0] as {
       readonly title: string;
@@ -408,7 +408,7 @@ describe("startOpenItemsNotifications", () => {
     expect(state.toastClose).toHaveBeenCalledWith("toast-1");
   });
 
-  it("emits a desktop notification when backgrounded and closes it when marked seen", () => {
+  it("emits a desktop notification when backgrounded and closes it when marked seen", async () => {
     using _timers = fakeTimers();
     vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));
     using _notif = stubGlobal("Notification", TestNotification);
@@ -425,7 +425,7 @@ describe("startOpenItemsNotifications", () => {
       title: "PSIRT CVE advisory",
     });
     harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [cve] }));
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
 
     expect(state.toastAdd).not.toHaveBeenCalled();
     expect(TestNotification.sent).toHaveLength(1);
@@ -439,7 +439,7 @@ describe("startOpenItemsNotifications", () => {
     // A second notification closes when open items are marked seen.
     const second = makeItem("cve-2", "2026-12-03T10:06:00.000Z", { title: "Follow up on bug" });
     harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [cve, second] }));
-    vi.advanceTimersByTime(250);
+    await vi.advanceTimersByTimeAsync(250);
     expect(TestNotification.sent).toHaveLength(2);
     const remote = EnvironmentId.make("remote");
     harness.registry.set(
@@ -459,7 +459,7 @@ describe("startOpenItemsNotifications", () => {
     expect(TestNotification.sent[1]?.close).toHaveBeenCalledTimes(1);
   });
 
-  it("suppresses notifications while actively viewing /open-items", () => {
+  it("suppresses notifications while actively viewing /open-items", async () => {
     using _timers = fakeTimers();
     vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));
     using _notif = stubGlobal("Notification", TestNotification);
@@ -473,13 +473,13 @@ describe("startOpenItemsNotifications", () => {
       title: "Arrived while viewing",
     });
     harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [fresh] }));
-    vi.advanceTimersByTime(200);
+    await vi.advanceTimersByTimeAsync(200);
 
     expect(state.toastAdd).not.toHaveBeenCalled();
     expect(TestNotification.sent).toHaveLength(0);
   });
 
-  it("does not notify when an arriving open item is already in progress", () => {
+  it("does not notify when an arriving open item is already in progress", async () => {
     using _timers = fakeTimers();
     vi.setSystemTime(new Date("2026-12-03T10:00:00.000Z"));
     using harness = createHarness();
@@ -492,7 +492,7 @@ describe("startOpenItemsNotifications", () => {
       inProgressAt: "2026-12-03T10:05:00.000Z",
     });
     harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [active] }));
-    vi.advanceTimersByTime(200);
+    await vi.advanceTimersByTimeAsync(200);
 
     expect(state.toastAdd).not.toHaveBeenCalled();
   });

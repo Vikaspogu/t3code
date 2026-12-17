@@ -868,6 +868,9 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
                   ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                   ...(input.threadMode === undefined ? {} : { threadMode: input.threadMode }),
                   ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+                  ...(input.openItemsEnabled === undefined
+                    ? {}
+                    : { openItemsEnabled: input.openItemsEnabled }),
                   ...(input.workspaceStrategy === undefined
                     ? {}
                     : { workspaceStrategy: input.workspaceStrategy }),
