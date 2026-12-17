@@ -1832,11 +1832,9 @@ const make = Effect.gen(function* () {
             if (threadResult !== null) {
               const allThreadEntries = extractValidMessageEntries(threadResult.messages);
               const anchorTs = group.messageTs ?? group.threadTs;
-              const hasAnchor = allThreadEntries.some(([ts]) => ts === anchorTs);
-              const sinceAnchor = allThreadEntries.filter(
-                ([ts]) => compareSlackTs(ts, anchorTs) >= 0,
-              );
-              const relevantThread = hasAnchor ? sinceAnchor : allThreadEntries;
+              const anchorIndex = allThreadEntries.findIndex(([ts]) => ts === anchorTs);
+              // Include the exchange leading up to an acknowledgment without displacing newer replies.
+              const relevantThread = allThreadEntries.slice(Math.max(0, anchorIndex - 2));
               const slicedSinceAnchor = selectTrackedSlice(relevantThread, anchorTs, 8);
               const rootEntry = allThreadEntries[0];
               selectedEntries =
@@ -1845,8 +1843,8 @@ const make = Effect.gen(function* () {
                   : slicedSinceAnchor;
               complete =
                 threadResult.complete &&
-                hasAnchor &&
-                slicedSinceAnchor.length === relevantThread.length;
+                anchorIndex >= 0 &&
+                slicedSinceAnchor.length >= allThreadEntries.length - anchorIndex;
             }
           } else {
             const historyResult = yield* readHistoryOnce(group.channelId);

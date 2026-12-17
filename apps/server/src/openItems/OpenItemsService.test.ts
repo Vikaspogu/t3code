@@ -413,6 +413,92 @@ it.layer(layer)("OpenItemsService", (it) => {
     }),
   );
 
+  it.effect("repairs Slack context without moving the item or overwriting a manual title", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:thread-context");
+      const seed = yield* claimRun(scheduledTaskId, ["slack"]);
+      const url =
+        "https://acme.slack.com/archives/C123/p1712345679000100?thread_ts=1712345678.000100";
+      const proposal = {
+        title: "Follow up on #ops thread ('I’ll check')",
+        direction: "needs_me" as const,
+        source: "slack" as const,
+        conversationKey: "C123",
+        messageId: "1712345679.000100",
+        url,
+        excerpt: 'You posted in #ops thread: "I’ll check"',
+      };
+      yield* service.report({ scheduledTaskId, proposals: [proposal] }, seed.authorize);
+      yield* seed.release;
+      const current = service.subscribe().pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.map(([snapshot]) =>
+          snapshot!.items.find((item) => item.source?.scheduledTaskId === scheduledTaskId)!,
+        ),
+      );
+      const { id } = yield* current;
+      // Simulate a pre-upgrade item whose owner moved it but never renamed it.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE open_items SET source_json = json_remove(source_json, '$.titleEdited') WHERE id = ${id}`;
+      yield* service.update({ id, inProgress: true });
+      const item = yield* current;
+      const title = "Check weekend paging coverage";
+      const excerpt = "Ops needs weekend coverage. You agreed to check the rotation.";
+      const refresh = (runId: string, summary: string, slackReplyUrl = url) =>
+        Effect.gen(function* () {
+          const run = yield* claimRun(scheduledTaskId, ["slack"], runId);
+          yield* service.report(
+            {
+              scheduledTaskId,
+              proposals: [],
+              sources: [{ source: "slack", status: "ok" }],
+              checks: [
+                {
+                  itemId: id,
+                  result: "still_open",
+                  title,
+                  excerpt: summary,
+                  slackReplyUrl,
+                  evidence: "I’ll check",
+                },
+              ],
+            },
+            run.authorize,
+          );
+          return yield* current;
+        });
+      assert.deepStrictEqual(
+        yield* refresh("run:wrong", excerpt, url.replace("C123", "C456")),
+        item,
+      );
+      const repaired = yield* refresh("run:repair", excerpt);
+      assert.strictEqual(repaired.title, title);
+      assert.strictEqual(repaired.source?.excerpt, excerpt);
+      assert.strictEqual(repaired.inProgressAt, item.inProgressAt);
+      assert.strictEqual(repaired.direction, item.direction);
+      assert.strictEqual(repaired.source?.url, url);
+      assert.deepStrictEqual(yield* refresh("run:repeat", excerpt), repaired);
+      yield* service.update({ id, title: "My weekend task" });
+      const revised = "Ops needs Saturday coverage. You are checking the schedule.";
+      const refreshed = yield* refresh("run:manual", revised);
+      assert.strictEqual(refreshed.title, "My weekend task");
+      assert.strictEqual(refreshed.source?.excerpt, revised);
+      const nextUrl = url.replace("1712345679000100", "1712345681000100");
+      const latest = yield* refresh("run:new", excerpt, nextUrl);
+      assert.strictEqual(latest.source?.url, nextUrl);
+      assert.strictEqual(latest.source?.excerpt, excerpt);
+      assert.strictEqual(latest.inProgressAt, item.inProgressAt);
+      assert.strictEqual(latest.title, "My weekend task");
+      assert.deepStrictEqual(yield* refresh("run:stale", revised), latest);
+      yield* service.update({ id, snoozedUntil: "2099-01-01T00:00:00.000Z" });
+      const snoozed = yield* current;
+      assert.deepStrictEqual(yield* refresh("run:snoozed", revised, nextUrl), snoozed);
+      yield* service.delete({ id });
+    }),
+  );
+
   it.effect(
     "applies only fresh Slack thread evidence to the dispatched item and respects manual moves",
     () =>
@@ -470,7 +556,7 @@ it.layer(layer)("OpenItemsService", (it) => {
         const waiting = yield* current;
         assert.strictEqual(waiting.direction, "waiting_on_other");
         assert.isNull(waiting.inProgressAt);
-        assert.strictEqual(waiting.source?.excerpt, "Can you send logs?");
+        assert.strictEqual(waiting.source?.excerpt, proposal.excerpt);
         assert.strictEqual(waiting.title, proposal.title);
         yield* check("needs_me", "1712345681000100", "1712345600.000000");
         assert.deepStrictEqual(yield* current, waiting);
@@ -578,6 +664,7 @@ it.layer(layer)("OpenItemsService", (it) => {
       assert.strictEqual(item?.title, proposal.title);
       assert.deepStrictEqual(item?.source, {
         kind: "slack",
+        titleEdited: false,
         scheduledTaskId,
         conversationKey: proposal.conversationKey,
         messageId: proposal.messageId,

@@ -1620,7 +1620,19 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
     "buffers self bot_id and tracked-channel top-level replies and allows targeted slack-cli re-check on interval runs",
     () =>
       Effect.gen(function* () {
-        const fake = yield* makeFakeTransport();
+        const fake = yield* makeFakeTransport({
+          repliesResponses: {
+            "COPEN:1733700001.000100": [
+              {
+                user: "U_ALICE",
+                ts: "1733700001.000100",
+                text: "Which rotation applies on holidays?",
+              },
+              { user: "U_SELF", ts: "1733700004.000100", text: "Use the weekend schedule." },
+              { user: "B_JIRA", ts: "1733700005.000100", text: "Issue closed by Jira" },
+            ],
+          },
+        });
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           const socket = yield* OpenItemsSlackSocketService;
@@ -1806,7 +1818,10 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
           assert.isNotNull(livePrep);
           assert.isTrue("contextBlock" in livePrep);
           if ("contextBlock" in livePrep) {
-            const fullLivePrompt = `${basePrompt}${livePrep.contextBlock}`;
+            assert.isDefined(livePrep.enrichContextBlock);
+            const fullLivePrompt = `${basePrompt}${yield* livePrep.enrichContextBlock!}`;
+            assert.include(fullLivePrompt, "Which rotation applies on holidays?");
+            assert.include(fullLivePrompt, "Use the weekend schedule.");
             assert.include(fullLivePrompt, "Do NOT call slack-cli. Use ONLY");
             assert.notInclude(fullLivePrompt, "slack-cli conversation history");
             assert.notInclude(fullLivePrompt, "slack-cli thread replies");
