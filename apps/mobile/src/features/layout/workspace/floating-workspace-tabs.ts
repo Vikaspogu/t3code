@@ -1,17 +1,18 @@
 // Keep the native drawing inset out of the visible size and edge margins.
 export const FLOATING_TABS = { edge: 16, bottom: 6, gap: 12, shadow: 8 };
 
-export function floatingTabsBarWidth(paneWidth: number, leftInset: number) {
-  return paneWidth - (Math.max(leftInset, FLOATING_TABS.edge) - FLOATING_TABS.edge);
-}
-
-export function floatingTabsComposePosition(bottomInset: number, size: number, paneWidth?: number) {
+export function floatingTabsComposePosition(
+  bottomInset: number,
+  size: number,
+  paneWidth?: number,
+  edge = FLOATING_TABS.edge,
+) {
   const bottom = bottomInset + FLOATING_TABS.bottom;
   return paneWidth === undefined
-    ? ({ right: FLOATING_TABS.edge, bottom } as const)
+    ? ({ right: edge, bottom } as const)
     : ({
         left: 0,
-        width: Math.max(56, size, paneWidth - FLOATING_TABS.edge),
+        width: Math.max(56, size, paneWidth - edge),
         bottom,
       } as const);
 }
@@ -20,12 +21,22 @@ export function floatingTabsMetrics(
   count: number,
   scale: number,
   fabSize: number,
-  paneWidth?: number,
-  fillWidth = false,
+  {
+    paneWidth,
+    leftInset = 0,
+    fillWidth = false,
+  }: {
+    readonly paneWidth?: number | undefined;
+    readonly leftInset?: number;
+    readonly fillWidth?: boolean | undefined;
+  } = {},
 ) {
   const unit = Math.max(1, scale);
-  const spacing = 2 * FLOATING_TABS.edge + FLOATING_TABS.gap;
-  // Share width evenly when space is tight, retaining Android's 48dp touch target.
+  // Tighten the two margins and the compose gap before shrinking 48dp touch targets.
+  const spare = paneWidth === undefined ? Infinity : Math.max(0, paneWidth - (count + 1) * 48);
+  const edge = Math.min(FLOATING_TABS.edge, spare / 3, Math.max(0, (spare - leftInset) / 2));
+  const left = Math.max(leftInset, edge);
+  const spacing = left + edge + Math.min(FLOATING_TABS.gap, edge);
   const height =
     paneWidth === undefined
       ? fabSize
@@ -33,6 +44,8 @@ export function floatingTabsMetrics(
   const beside = spacing + height;
   const room = paneWidth === undefined ? count * 60 * unit : paneWidth - beside;
   return {
+    edge,
+    left,
     // Reserve the compose slot even while its button is hidden.
     pill: Math.max(0, fillWidth ? room : Math.min(count * 72 * unit, room)),
     height,

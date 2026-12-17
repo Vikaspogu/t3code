@@ -6,6 +6,7 @@ import {
 import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
+import { use } from "react";
 import {
   Keyboard,
   processColor,
@@ -31,11 +32,8 @@ import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useAndroidWorkspaceRoot } from "./AndroidWorkspaceTabsProvider";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
-import {
-  FLOATING_TABS,
-  floatingTabsBarWidth,
-  floatingTabsMetrics,
-} from "./floating-workspace-tabs";
+import { OpenItemsBadgeContext } from "./OpenItemsBadgeProvider";
+import { FLOATING_TABS, floatingTabsMetrics } from "./floating-workspace-tabs";
 
 // Matches RAIL_WIDTH in the native rail.
 export const ANDROID_WORKSPACE_RAIL_WIDTH = 72;
@@ -44,6 +42,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly rail: boolean;
   readonly floating: boolean;
   readonly tabs: readonly string[];
+  readonly openItemsBadge: string;
   readonly tabTitles: Readonly<Record<string, string>>;
   readonly expandedTabTitles: Readonly<Record<string, string>>;
   readonly newThreadTitle: string;
@@ -91,6 +90,7 @@ export function AndroidWorkspaceNavigation(props: {
   readonly onOverlayChange?: (overlay: boolean) => void;
 }) {
   const workspace = useWorkspaceTabs()!;
+  const openItemsBadge = use(OpenItemsBadgeContext);
   const gt = useGT();
   const m = useMessages();
   const order = useNavigationTabOrder();
@@ -117,9 +117,11 @@ export function AndroidWorkspaceNavigation(props: {
     hidden,
     rail ? 5 : 4,
   );
-  // FloatingWorkspaceTabs starts the bar at the left inset, so a cutout narrows the room.
-  const barWidth = floatingTabsBarWidth(props.paneWidth ?? window.width, insets.left);
-  const metrics = floatingTabsMetrics(tabs.length, scale, fabSize, barWidth, props.fillWidth);
+  const metrics = floatingTabsMetrics(tabs.length, scale, fabSize, {
+    paneWidth: props.paneWidth ?? window.width,
+    leftInset: insets.left,
+    fillWidth: props.fillWidth,
+  });
   if (!rail && keyboardVisible) return null;
 
   return (
@@ -130,7 +132,7 @@ export function AndroidWorkspaceNavigation(props: {
         rail
           ? { flex: 1 }
           : floating
-            ? undefined
+            ? { marginLeft: metrics.left }
             : { backgroundColor: containerColor, paddingBottom: insets.bottom }
       }
     >
@@ -138,6 +140,7 @@ export function AndroidWorkspaceNavigation(props: {
         rail={rail}
         floating={floating}
         tabs={tabs}
+        openItemsBadge={openItemsBadge ?? ""}
         tabTitles={Object.fromEntries(tabs.map((tab) => [tab, m(TAB_TITLES[tab])]))}
         expandedTabTitles={{ pullRequests: gt`Pull requests` }}
         newThreadTitle={gt`New thread`}
@@ -210,7 +213,7 @@ export function FloatingWorkspaceTabs(props: {
       pointerEvents="box-none"
       style={{
         position: "absolute",
-        left: Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.shadow,
+        left: -FLOATING_TABS.shadow,
         right: 0,
         bottom: insets.bottom + FLOATING_TABS.bottom - FLOATING_TABS.shadow,
         alignItems: "flex-start",

@@ -27,7 +27,6 @@ import {
   useRef,
   useState,
   type ComponentProps,
-  type ReactNode,
 } from "react";
 import {
   Platform,
@@ -155,7 +154,6 @@ interface HomeScreenProps {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly catalogState: WorkspaceState;
-  readonly listHeader?: ReactNode;
   readonly environments: ReadonlyArray<
     HomeListFilterMenuEnvironment & Pick<WorkspaceEnvironment, "connectionState">
   >;
@@ -939,11 +937,6 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          {props.listHeader ? (
-            <View className="px-4" style={{ paddingTop: emptyTopInset }}>
-              {props.listHeader}
-            </View>
-          ) : null}
           {conversationFilterBar ? (
             <>
               {listHeader}
@@ -958,7 +951,7 @@ export function HomeScreen(props: HomeScreenProps) {
             style={{
               paddingBottom:
                 Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
-              paddingTop: props.listHeader ? 0 : emptyTopInset,
+              paddingTop: emptyTopInset,
               paddingLeft: 32 + (contentSideInsets?.left ?? 0),
               paddingRight: 32 + (contentSideInsets?.right ?? 0),
             }}
@@ -1011,7 +1004,6 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListHeader = (
     <>
       {listHeader}
-      {props.listHeader}
       {conversationFilterBar}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
