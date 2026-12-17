@@ -13,7 +13,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 export const OpenItemsToolkit = Toolkit.make(
   Tool.make("t3_open_items_report", {
     description:
-      "Scheduled Open items only: report actionable CLI/MCP records, max 50 proposals per call. Last call only: sources and checks. Check listed items; don't propose them again. One item per Slack thread. For Slack changes quote the latest relevant reply and send slackReplyUrl preserving thread_ts.",
+      "Scheduled Open items only: max 50 proposals per call. Last call only: sources and checks for listed items. One item per Slack thread. Repair vague title/excerpt even if still_open. Quote the evidence and send slackReplyUrl with thread_ts.",
     parameters: OpenItemReportInput,
     success: OpenItemReportResult,
     failure: OrchestratorMcpFailure,

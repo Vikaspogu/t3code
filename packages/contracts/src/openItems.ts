@@ -210,8 +210,9 @@ export const OpenItemSlackSource = Schema.Struct({
   messageId: sourceText(320),
   /** Item revision from the last applied Slack check, distinct from a later user edit. */
   syncedAt: Schema.optionalKey(IsoDateTime),
+  titleEdited: Schema.optionalKey(Schema.Boolean),
   url: sourceText(2048),
-  /** A short plain-text quote from the reported message, never the full conversation. */
+  /** A short plain-text summary of the thread, not just its most recent reply. */
   excerpt: sourceText(280),
 });
 export type OpenItemSlackSource = typeof OpenItemSlackSource.Type;
@@ -423,10 +424,13 @@ export const OpenItemReportCheck = Schema.Struct({
     "waiting_on_other",
     "in_progress",
   ]),
-  /** The newer reply that changes the state of a tracked Slack thread. */
+  /** For Slack text repairs use the listed permalink; state changes need a newer reply. */
   slackReplyUrl: Schema.optionalKey(sourceText(2048)),
   /** A short quote from the reply, or evidence of resolution for other sources. */
   evidence: Schema.optionalKey(sourceText(500)),
+  /** Slack only: repair a vague title or refresh the summary without replacing it with evidence. */
+  title: Schema.optionalKey(OpenItemTitle),
+  excerpt: Schema.optionalKey(sourceText(280)),
 });
 export type OpenItemReportCheck = typeof OpenItemReportCheck.Type;
 

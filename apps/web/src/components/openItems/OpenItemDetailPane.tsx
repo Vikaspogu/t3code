@@ -108,6 +108,7 @@ export function OpenItemDetailPane({
         ? OPEN_ITEM_SOURCE_NAMES[item.source.kind]
         : null;
   const externalUrl = item.source?.url ?? null;
+  const hasSlackLink = item.source?.kind === "slack" && externalUrl !== null;
   const linkHost = openItemLinkHost(item);
   const externalExcerpt = item.source?.excerpt ?? null;
   const isDone = item.status === "done";
@@ -183,7 +184,7 @@ export function OpenItemDetailPane({
       ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
-        {externalUrl !== null ? (
+        {externalUrl !== null && !hasSlackLink ? (
           <InlineButton
             tone="muted"
             className="min-w-0 max-w-full"
@@ -382,10 +383,16 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {canWrite || (environmentId !== null && !isDone) ? (
+      {canWrite || hasSlackLink || (environmentId !== null && !isDone) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/60 pt-3 empty:hidden">
           {environmentId !== null && !isDone ? (
             <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
+          ) : null}
+          {hasSlackLink ? (
+            <Button type="button" size="compact" variant="outline" onClick={openExternal}>
+              {gt`Open Slack thread`}
+              <ExternalLinkIcon aria-hidden />
+            </Button>
           ) : null}
           {canWrite ? (
             isDone ? (

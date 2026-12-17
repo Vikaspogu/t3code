@@ -1217,7 +1217,7 @@ describe("OpenItemsPage", () => {
       source: {
         kind: "slack",
         scheduledTaskId: ScheduledTaskId.make("task-1"),
-        url: "https://example.slack.com/archives/C1/p1",
+        url: "https://example.slack.com/archives/C1/p1712345679000100?thread_ts=1712345678.000100&cid=C1",
         excerpt: "Please rotate it.",
         conversationKey: "C1:1",
         messageId: "1",
@@ -1232,7 +1232,9 @@ describe("OpenItemsPage", () => {
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
     const detail = screen.getByRole("complementary", { name: "Item details" });
-    await expect.element(detail.getByRole("button", { name: "Open in Slack" })).toBeVisible();
+    using open = vi.spyOn(window, "open").mockReturnValue(null);
+    await userEvent.click(detail.getByRole("button", { name: "Open Slack thread" }));
+    expect(open).toHaveBeenCalledWith(first.source?.url, "_blank", "noopener,noreferrer");
 
     await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
     const draft = screen.getByRole("dialog", { name: "Ask agent" });
