@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { canonicalSlackTs, SLACK_TS_SEGMENT, slackItemThreadTs } from "./slackThread.ts";
 
 const SLACK_SOCKET_SECRET_NAME = "open-items-slack-socket";
 const SLACK_API_BASE_URL = "https://slack.com/api";
@@ -225,8 +226,6 @@ export interface FilteredSlackEvent {
   readonly threadTs: string | null;
 }
 
-const SLACK_TS_SEGMENT = /^\d+\.\d+$/;
-
 export const canonicalSlackChannel = (value: string): string => {
   const parts = value.split(":");
   const trimmed =
@@ -257,31 +256,6 @@ const normalizeChannelType = (
   }
   return inferChannelType(channelId);
 };
-
-const extractThreadTsFromUrl = (rawUrl: string): string | null => {
-  try {
-    const parsed = new URL(rawUrl);
-    const threadTs = parsed.searchParams.get("thread_ts");
-    return threadTs && threadTs.length > 0 ? threadTs : null;
-  } catch {
-    return null;
-  }
-};
-
-// A reported child reply may carry its parent thread only in a composite `channel:thread_ts` key.
-export const slackItemThreadTs = (item: {
-  readonly url: string;
-  readonly conversationKey: string;
-}): string | null => {
-  const urlTs = extractThreadTsFromUrl(item.url);
-  if (urlTs !== null && SLACK_TS_SEGMENT.test(urlTs)) return urlTs;
-  const keyTs = item.conversationKey.split(":").at(-1);
-  return item.conversationKey.includes(":") && keyTs !== undefined && SLACK_TS_SEGMENT.test(keyTs)
-    ? keyTs
-    : null;
-};
-
-const canonicalSlackTs = (value: string) => value.replace(".", "");
 
 export function buildSlackPermalink(input: {
   readonly workspaceUrl: string;

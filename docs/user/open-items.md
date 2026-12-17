@@ -36,7 +36,9 @@ To catch mentions of Slack user groups you belong to, add `usergroups:read` to t
 
 For Jira, enter the HTTPS origin of your Jira site, such as `https://jira.example.com`. Outlook uses `outlook.office.com` or `outlook.office365.com`.
 
-T3 Code checks the source identifiers and any supplied link before adding an item. Disable or delete the task to stop adding items from that source. Items already on your list stay there until you close or dismiss them.
+T3 Code checks the source identifiers and any supplied link before adding an item. Each schedule tracks a Slack thread as one item. A later reply can move it to **Waiting on others**, **Needs you**, **In progress**, or **Done**. For example, if you ask for logs, the item waits for the other person. Unrelated comments don’t create more tasks.
+
+Disable or delete the task to stop checking its sources. This keeps the items already on your list.
 
 ## Work through the list
 
