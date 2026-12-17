@@ -24,10 +24,10 @@ import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
-  hermesReservedRestartCandidate,
   hermesRestartRecoveryCandidate,
   hermesResumeRefusalReason,
 } from "./HermesRestartRecovery.ts";
+import { hermesReservedRestartCandidate } from "./HermesReservedRestart.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   restartContinuationBlocked,
