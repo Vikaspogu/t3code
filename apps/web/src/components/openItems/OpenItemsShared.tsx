@@ -749,17 +749,10 @@ function OpenItemsSourceHealthBody({
                         {gt`Running`}
                       </Badge>
                     ) : null}
-                    {layout === "page" ? (
-                      <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
-                        {runScheduleText}
-                      </span>
-                    ) : null}
                   </div>
-                  {layout === "popover" ? (
-                    <span className="text-2xs text-muted-foreground tabular-nums">
-                      {runScheduleText}
-                    </span>
-                  ) : null}
+                  <span className="text-2xs text-muted-foreground tabular-nums">
+                    {runScheduleText}
+                  </span>
                 </div>
                 {task.lastRunStatus === "failed" ? (
                   <TaskFailureDiagnostics
@@ -770,7 +763,7 @@ function OpenItemsSourceHealthBody({
                     collapsible={layout === "page"}
                   />
                 ) : null}
-                <ul className="grid grid-cols-1 gap-1.5">
+                <ul className="divide-y divide-border/45 overflow-hidden rounded-md border border-border/50 bg-background/40">
                   {sources.map((source) => {
                     const key = `${envId}:${task.id}:${sourceKey(source)}`;
                     return (
@@ -960,15 +953,8 @@ function OpenItemSourceRow({
   return (
     <li
       className={cn(
-        "grid grid-cols-1 gap-1",
-        summary.state === "error"
-          ? cn(
-              "rounded-md border px-2.5 py-2",
-              isRateLimited
-                ? "border-warning/25 bg-warning/8"
-                : "border-destructive/25 bg-destructive/8",
-            )
-          : "px-1 py-0.5",
+        "grid grid-cols-1 gap-1 px-2.5 py-1.5",
+        summary.state === "error" && (isRateLimited ? "bg-warning/8" : "bg-destructive/8"),
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -1004,7 +990,7 @@ function OpenItemSourceRow({
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground tabular-nums">
+                  <span className="min-w-0 flex-1 truncate text-right text-muted-foreground tabular-nums">
                     {statusText}
                   </span>
                 }
@@ -1036,7 +1022,7 @@ function OpenItemSourceRow({
                 {gt`Live`}
               </Badge>
             ) : null}
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-right text-muted-foreground tabular-nums">
               {slackLiveConnected && summary.state === "pending"
                 ? gt`Listening for Slack events`
                 : statusText}

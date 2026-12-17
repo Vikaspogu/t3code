@@ -271,8 +271,8 @@ export function OpenItemsWorkbench({
         key={key}
         data-open-item-key={key}
         className={cn(
-          "group flex min-w-0 items-center gap-1.5 rounded-md px-2 transition-colors",
-          isSelected ? "bg-accent" : "hover:bg-accent/60",
+          "group relative flex min-w-0 items-center gap-1.5 px-2.5 transition-colors first:rounded-t-md last:rounded-b-md",
+          isSelected ? "rounded-md bg-accent" : "hover:rounded-md hover:bg-accent/60",
         )}
       >
         <button
@@ -281,7 +281,7 @@ export function OpenItemsWorkbench({
           data-open-item-row=""
           aria-current={isSelected ? "true" : undefined}
           onClick={() => onSelect(key, true)}
-          className="grid min-w-0 flex-1 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          className="grid min-w-0 flex-1 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md py-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <OpenItemSourceIcon
             source={sourceKind}
@@ -343,9 +343,9 @@ export function OpenItemsWorkbench({
         {canWrite ? (
           <div
             className={cn(
-              "flex shrink-0 items-center gap-1",
+              "flex shrink-0 items-center gap-1 pointer-fine:absolute pointer-fine:end-2 pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:rounded-md pointer-fine:border pointer-fine:border-border/60 pointer-fine:bg-popover pointer-fine:px-1 pointer-fine:py-0.5 pointer-fine:shadow-xs",
               !(snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key) &&
-                "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 pointer-fine:group-focus-within:opacity-100",
+                "pointer-fine:pointer-events-none pointer-fine:opacity-0 pointer-fine:group-hover:pointer-events-auto pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:pointer-events-auto pointer-fine:focus-within:opacity-100 pointer-fine:group-has-[:focus-visible]:pointer-events-auto pointer-fine:group-has-[:focus-visible]:opacity-100",
             )}
           >
             {isDone ? (
@@ -487,7 +487,7 @@ export function OpenItemsWorkbench({
                     <span className="tabular-nums">{needsYouBandTotals[band]}</span>
                   </button>
                   {!collapsed ? (
-                    <ul className="grid grid-cols-1">
+                    <ul className="divide-y divide-border/45">
                       {items.map((item) => renderOpenCompactRow(item))}
                     </ul>
                   ) : null}
@@ -496,7 +496,7 @@ export function OpenItemsWorkbench({
             })}
           </div>
         ) : tab === "in-progress" || tab === "waiting" ? (
-          <ul className="grid grid-cols-1">
+          <ul className="divide-y divide-border/45">
             {(tab === "in-progress" ? inProgressItems : waitingItems).map((item) =>
               renderOpenCompactRow(item),
             )}
@@ -504,7 +504,7 @@ export function OpenItemsWorkbench({
         ) : (
           <div className="grid grid-cols-1 gap-3">
             {doneProjection.entries.length > 0 ? (
-              <ul className="grid grid-cols-1">
+              <ul className="divide-y divide-border/45">
                 {doneProjection.entries.map((entry) => renderOpenCompactRow(entry.item, entry))}
               </ul>
             ) : null}
