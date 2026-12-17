@@ -1190,7 +1190,7 @@ function OpenItemsBoard({
                 role="tablist"
                 aria-label={gt`Item status`}
                 onKeyDown={handleTabListKeyDown}
-                className="hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto @min-[42rem]/open-items:flex"
+                className="-mb-px hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @min-[42rem]/open-items:flex"
               >
                 {TAB_ORDER.map((tabId) => {
                   const selected = activeTab === tabId;
@@ -1208,7 +1208,7 @@ function OpenItemsBoard({
                       tabIndex={selected ? 0 : -1}
                       onClick={() => selectTab(tabId)}
                       className={cn(
-                        "-mb-px inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                        "inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                         selected
                           ? "border-primary font-medium text-foreground"
                           : "border-transparent text-muted-foreground hover:text-foreground",
@@ -1233,7 +1233,9 @@ function OpenItemsBoard({
                     <MenuRadioGroup value={activeTab} onValueChange={selectTab}>
                       {TAB_ORDER.map((tabId) => (
                         <MenuRadioItem key={tabId} value={tabId} closeOnClick>
-                          {renderTabLabel(tabId)}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            {renderTabLabel(tabId)}
+                          </span>
                         </MenuRadioItem>
                       ))}
                     </MenuRadioGroup>
@@ -1264,9 +1266,11 @@ function OpenItemsBoard({
                       <MenuRadioItem value="all" closeOnClick>{gt`All sources`}</MenuRadioItem>
                       {origins.map((origin) => (
                         <MenuRadioItem key={origin} value={origin} closeOnClick>
-                          <OpenItemSourceIcon source={origin === "t3" ? null : origin} />
-                          <span className="truncate">
-                            {origin === "t3" ? gt`T3 agent` : labels[origin]}
+                          <span className="flex min-w-0 items-center gap-2">
+                            <OpenItemSourceIcon source={origin === "t3" ? null : origin} />
+                            <span className="truncate">
+                              {origin === "t3" ? gt`T3 agent` : labels[origin]}
+                            </span>
                           </span>
                         </MenuRadioItem>
                       ))}
@@ -1481,9 +1485,9 @@ function OpenItemsWeekSummary({
               {isCopied ? gt`Copied` : gt`Copy as Markdown`}
             </Button>
           </div>
-          <dl className="grid gap-1.5 text-sm">
+          <dl className="divide-y divide-border/50 rounded-lg border border-border/60 bg-card/30 text-sm">
             {tiles.map((tile) => (
-              <div key={tile.key} className="flex items-center justify-between gap-2">
+              <div key={tile.key} className="flex items-center justify-between gap-3 px-3 py-2">
                 <dt className="text-muted-foreground">{tile.label}</dt>
                 <dd className="font-medium tabular-nums">{tile.items.length}</dd>
               </div>
