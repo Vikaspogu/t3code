@@ -8,7 +8,6 @@ import { WorkspaceRootScreen } from "./WorkspaceRootScreen.android";
 import { WorkspaceTabsContext } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
-  floatingTabsBarWidth,
   floatingTabsComposePosition,
   floatingTabsMetrics,
 } from "./floating-workspace-tabs";
@@ -266,12 +265,24 @@ it("Back from the Pulls tab returns to Threads instead of leaving the app", asyn
   expect(opened).toEqual(["threads"]);
 });
 
+it("fits five 48dp tabs and Compose in a narrow pane, including a left cutout", () => {
+  for (const [width, inset, left] of [
+    [300, 0, 4],
+    [320, 24, 24],
+  ] as const) {
+    const metrics = floatingTabsMetrics(5, 1.25, 70, { paneWidth: width, leftInset: inset });
+    expect(metrics).toMatchObject({ left, edge: 4, pill: 240, height: 48 });
+    const compose = floatingTabsComposePosition(0, metrics.height, width, metrics.edge);
+    expect(compose.width).toBe(left + metrics.pill + 4 + metrics.height);
+    expect(floatingTabsComposePosition(0, metrics.height, undefined, metrics.edge).right).toBe(4);
+  }
+});
+
 it("aligns split-view floating compose FAB with listPaneWidth and avoids doubling bottomClearance when nested disabled", async () => {
   using _actEnvironment = setup(true, true, selected("usage"));
 
   const paneWidth = 300;
-  const expectedBarWidth = floatingTabsBarWidth(paneWidth, 0);
-  const expectedMetrics = floatingTabsMetrics(4, 1, 56, expectedBarWidth);
+  const expectedMetrics = floatingTabsMetrics(4, 1, 56, { paneWidth });
   const expectedPosition = floatingTabsComposePosition(24, expectedMetrics.height, paneWidth);
 
   let observedClearance: number | undefined;
@@ -338,8 +349,7 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
   mocks.keyboardShowing = true;
 
   const paneWidth = 300;
-  const expectedBarWidth = floatingTabsBarWidth(paneWidth, 0);
-  const expectedMetrics = floatingTabsMetrics(4, 1, 56, expectedBarWidth);
+  const expectedMetrics = floatingTabsMetrics(4, 1, 56, { paneWidth });
   const expectedClearance = 24 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedMetrics.height;
 
   let observedClearance: number | undefined;

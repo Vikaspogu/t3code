@@ -62,6 +62,9 @@ const preference = Atom.make<"loading" | "unavailable" | "setup" | { selection: 
   "loading",
 );
 const connected = Atom.make([personal]);
+const configs = Atom.make(
+  new Map([personal, work].map((id) => [id, { settings: { openItemsEnabled: true } }])),
+);
 const catalog = Atom.make({ isReady: true, entries: new Map([[personal, {}]]) });
 const opened = vi.fn(({ environmentId }: { environmentId: EnvironmentId }) =>
   Atom.make(AsyncResult.success({ items: [openItem(environmentId)] })),
@@ -87,14 +90,13 @@ vi.mock("../../state/preferences", () => ({
   storedMobilePreferencesAtom: Atom.make({}),
 }));
 vi.mock("../../state/server", () => ({
-  environmentServerConfigsAtom: Atom.make(
-    new Map([personal, work].map((id) => [id, { settings: { openItemsEnabled: true } }] as const)),
-  ),
+  environmentServerConfigsAtom: configs,
   serverEnvironment: { openItemsLive: opened },
 }));
 
 it("waits for the initial pin and never opens a second server unless explicitly selected", async () => {
-  const { openItemsAtom, openItemsEnvironmentIdsAtom } = await import("./open-items-state");
+  const { openItemsAtom, openItemsEnvironmentIdsAtom, openItemsEnabledAtom } =
+    await import("./open-items-state");
   const registry = AtomRegistry.make();
   const unmount = registry.mount(openItemsAtom);
   try {
@@ -113,11 +115,22 @@ it("waits for the initial pin and never opens a second server unless explicitly 
     expect(registry.get(openItemsEnvironmentIdsAtom)).toBe(first);
     expect(registry.get(openItemsAtom).items.map((item) => item.title)).toEqual([personal]);
     registry.set(connected, [work]);
+    expect(registry.get(openItemsEnabledAtom)).toBe(true);
     expect(registry.get(openItemsAtom).items).toEqual([]);
     expect(opened.mock.calls.map(([args]) => args.environmentId)).toEqual([personal]);
     registry.set(connected, [personal, work]);
     expect(registry.get(openItemsEnvironmentIdsAtom)).not.toBe(first);
+    const pendingConfig = new Map(registry.get(configs));
+    pendingConfig.delete(personal);
+    registry.set(configs, pendingConfig);
+    expect(registry.get(openItemsEnabledAtom)).toBe(false);
+    registry.set(
+      configs,
+      new Map(registry.get(configs)).set(personal, { settings: { openItemsEnabled: false } }),
+    );
+    expect(registry.get(openItemsEnabledAtom)).toBe(false);
     registry.set(preference, { selection: work });
+    expect(registry.get(openItemsEnabledAtom)).toBe(true);
     expect(registry.get(openItemsAtom).items.map((item) => item.title)).toEqual([work]);
   } finally {
     unmount();

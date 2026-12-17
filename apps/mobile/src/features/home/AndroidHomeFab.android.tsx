@@ -21,7 +21,6 @@ import {
 } from "../layout/workspace/WorkspaceTabsContext";
 import {
   FLOATING_TABS,
-  floatingTabsBarWidth,
   floatingTabsComposePosition,
   floatingTabsMetrics,
 } from "../layout/workspace/floating-workspace-tabs";
@@ -43,11 +42,13 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
   const { scale, fabSize } = useAndroidControlSizing();
   const enabledTabs = useEnabledNavigationTabs();
   const floatingWidth = props.paneWidth ?? layoutWidth;
-  const barWidth =
-    floatingWidth === null ? undefined : floatingTabsBarWidth(floatingWidth, insets.left);
-  const size = floatingTabsEnabled
-    ? floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize, barWidth).height
-    : fabSize;
+  const metrics = floatingTabsEnabled
+    ? floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize, {
+        paneWidth: floatingWidth ?? undefined,
+        leftInset: insets.left,
+      })
+    : null;
+  const size = metrics?.height ?? fabSize;
   const workspace = useWorkspaceTabControls();
   const keyboardVisible = useSoftKeyboardShowing();
   const scrollState = useRef({ anchor: 0, expanded: true });
@@ -122,8 +123,8 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
           onPress={props.onStartNewTask}
           className="absolute"
           style={
-            floatingTabsEnabled
-              ? floatingTabsComposePosition(insets.bottom, size, props.paneWidth)
+            metrics
+              ? floatingTabsComposePosition(insets.bottom, size, props.paneWidth, metrics.edge)
               : fabPosition
           }
         />
