@@ -18,7 +18,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 
-import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import {
   buildCodexInitializeParams,
   codexAppServerEnvironment,
@@ -71,7 +71,7 @@ export const nativeVoiceProtocolOptions = (
   return {
     logIncoming: true,
     logOutgoing: true,
-    // @effect-diagnostics-next-line effectFnOpportunity:off - Protocol packet logging shares the enclosing call span.
+    // oxlint-disable-next-line effecttsgo/effect-fn-opportunity -- Protocol packet logging shares the enclosing call span.
     logger: ({ direction, stage, payload }) => {
       if (stage !== "decoded" || !record(payload)) return Effect.void;
       const params = record(payload.params) ? payload.params : undefined;
@@ -267,9 +267,7 @@ export const openNativeVoice = Effect.fnUntraced(function* (
       if (route.turnId === turnId && current.status) yield* Deferred.succeed(route.done, undefined);
     }),
   ).pipe(
-    Effect.onExit((exit) =>
-      Exit.isFailure(exit) ? close("The Codex voice runtime stopped.") : Effect.void,
-    ),
+    Effect.onError(() => close("The Codex voice runtime stopped.")),
     Effect.forkIn(scope),
   );
   yield* Effect.yieldNow;

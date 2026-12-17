@@ -1,15 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import type { VoiceMediaStream, VoiceRpc } from "@t3tools/client-runtime/voice";
-import { createMobileVoicePlatform } from "@t3tools/client-runtime/voice/mobile";
 import { expect, it, vi } from "vite-plus/test";
-import { getVoiceController } from "./useVoiceCall";
-
-vi.mock("@t3tools/client-runtime/voice/mobile", () => ({
-  createMobileVoicePlatform: vi.fn(),
-}));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: vi.fn() }));
-vi.mock("./availability", () => ({ useVoiceAvailability: vi.fn() }));
-vi.mock("./commands", () => ({ voiceCommands: {} }));
+import { createVoiceControllerRegistry } from "./controllerRegistry";
 
 it("keeps a call shared when another control supplies a different RPC wrapper", async () => {
   let grantPermission!: (stream: VoiceMediaStream) => void;
@@ -17,13 +9,13 @@ it("keeps a call shared when another control supplies a different RPC wrapper", 
     grantPermission = resolve;
   });
   const track = { enabled: true, onended: null, stop: vi.fn() };
-  vi.mocked(createMobileVoicePlatform).mockReturnValue({
+  const getVoiceController = createVoiceControllerRegistry(() => ({
     microphone: () => permission,
     callId: () => "shared-call",
     peer: vi.fn(),
     audio: vi.fn(),
     remoteStream: vi.fn(),
-  });
+  }));
   const rpc = {
     start: vi.fn(),
     submit: vi.fn(),

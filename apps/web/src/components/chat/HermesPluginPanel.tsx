@@ -1,8 +1,7 @@
-import { msg } from "gt-react";
+import { msg, useMessages } from "gt-react";
 import { PuzzleIcon, RefreshCwIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
-import { m } from "../../i18n/messages";
 import { Button } from "../ui/button";
 import { useHermesPlugins } from "./useHermesPlugins";
 
@@ -21,6 +20,7 @@ export function HermesPluginPanel({
 }: {
   readonly hermesPlugins: ReturnType<typeof useHermesPlugins>;
 }) {
+  const m = useMessages();
   const [selectedName, setSelectedName] = useState("");
   const [rpcMethod, setRpcMethod] = useState("plugin.");
   const [paramsText, setParamsText] = useState("{}");

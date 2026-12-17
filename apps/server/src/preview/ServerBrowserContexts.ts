@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- Owns Playwright resources and their idle timer outside the Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
 import * as NodeFS from "node:fs";
@@ -6,7 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import type { Browser, BrowserContext, CDPSession } from "playwright-core";
+import type { Browser, BrowserContext, BrowserType, CDPSession } from "playwright-core";
 
 import { sandboxDisabled } from "./PreviewBrowserHost.ts";
 
@@ -27,20 +27,25 @@ const NVIDIA_EGL_BROWSER_ARGS = [
 const NVIDIA_DEVICE_NAME = /^nvidia\d+$/;
 const GPU_VERIFY_TIMEOUT_MS = 5_000;
 
-const canReadWrite = (filePath: string) =>
-  NodeFSP.access(filePath, NodeFS.constants.R_OK | NodeFS.constants.W_OK).then(
+interface BrowserFileSystem extends Pick<typeof NodeFSP, "mkdir" | "rm"> {
+  readonly access: (path: string, mode?: number) => Promise<void>;
+  readonly readdir: (path: string) => Promise<string[]>;
+}
+
+const canReadWrite = (fs: BrowserFileSystem, filePath: string) =>
+  fs.access(filePath, NodeFS.constants.R_OK | NodeFS.constants.W_OK).then(
     () => true,
     () => false,
   );
 
 // ponytail: probes Linux NVIDIA EGL only; extend to DRM/Mesa only if headless AMD/Intel hosts need hardware rasterization without matching software llvmpipe.
-const hasLinuxNvidiaDevice = async (platform: NodeJS.Platform) => {
-  if (platform !== "linux" || !(await canReadWrite("/dev/nvidiactl"))) return false;
-  const entries = await NodeFSP.readdir("/dev").catch(() => []);
+const hasLinuxNvidiaDevice = async (platform: NodeJS.Platform, fs: BrowserFileSystem) => {
+  if (platform !== "linux" || !(await canReadWrite(fs, "/dev/nvidiactl"))) return false;
+  const entries = await fs.readdir("/dev").catch(() => []);
   const accessible = await Promise.all(
     entries
       .filter((name) => NVIDIA_DEVICE_NAME.test(name))
-      .map((name) => canReadWrite(NodePath.join("/dev", name))),
+      .map((name) => canReadWrite(fs, NodePath.join("/dev", name))),
   );
   return accessible.some(Boolean);
 };
@@ -141,6 +146,8 @@ interface Options {
   /** Closes the shared browser once it has held no context for this long. */
   readonly idleBrowserMs?: number;
   readonly onContextClose?: (context: BrowserContext) => void;
+  readonly browserType?: Pick<BrowserType, "launch" | "launchPersistentContext">;
+  readonly fs?: BrowserFileSystem;
 }
 
 const UA_PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
@@ -221,9 +228,17 @@ export class ServerBrowserContexts {
     this.options = options;
   }
 
+  private chromium() {
+    return this.options.browserType ?? loadPlaywright().chromium;
+  }
+
+  private fs() {
+    return this.options.fs ?? NodeFSP;
+  }
+
   private async shouldUseGpu() {
     if (this.gpuDisabled) return false;
-    this.gpuAvailable ??= hasLinuxNvidiaDevice(this.options.chrome.platform);
+    this.gpuAvailable ??= hasLinuxNvidiaDevice(this.options.chrome.platform, this.fs());
     return (await this.gpuAvailable) && !this.gpuDisabled;
   }
 
@@ -315,10 +330,9 @@ export class ServerBrowserContexts {
 
   private sharedBrowser() {
     if (!this.browser) {
-      const launched = this.launchBrowser((options, executablePath) => {
-        const { chromium } = loadPlaywright();
-        return chromium.launch({ ...options, executablePath });
-      }).then((browser) => {
+      const launched = this.launchBrowser((options, executablePath) =>
+        this.chromium().launch({ ...options, executablePath }),
+      ).then((browser) => {
         browser.on("disconnected", () => {
           if (this.browser === launched) this.browser = undefined;
         });
@@ -375,7 +389,10 @@ export class ServerBrowserContexts {
     if (cached) return cached;
     const cleared = this.clearing.get(key)?.catch(constVoid) ?? Promise.resolve();
     const pending = cleared
-      .then(() => this.createContext(profileId, isolationKey))
+      .then(() => {
+        if (this.closing) throw new Error("The preview browser is closed.");
+        return this.createContext(profileId, isolationKey);
+      })
       .then(async (context) => {
         context.on("close", () => {
           if (this.contexts.get(key) === pending) this.contexts.delete(key);
@@ -405,10 +422,9 @@ export class ServerBrowserContexts {
       return this.sharedContext(contextOptions);
     }
     const directory = this.profileDirectory(profileId);
-    await NodeFSP.mkdir(directory, { recursive: true });
+    await this.fs().mkdir(directory, { recursive: true });
     const context = await this.launchBrowser((options, executablePath) => {
-      const { chromium } = loadPlaywright();
-      return chromium.launchPersistentContext(directory, {
+      return this.chromium().launchPersistentContext(directory, {
         ...options,
         ...contextOptions,
         executablePath,
@@ -463,7 +479,7 @@ export class ServerBrowserContexts {
         const context = await pending.catch(() => undefined);
         await context?.close();
       }
-      await NodeFSP.rm(this.profileDirectory(profileId), { recursive: true, force: true });
+      await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
     })();
     this.clearing.set(key, clearing);
     try {
@@ -480,9 +496,10 @@ export class ServerBrowserContexts {
 
   private async dispose() {
     clearTimeout(this.idleTimer);
-    await Promise.allSettled(
-      [...this.contexts.values()].map(async (pending) => (await pending).close()),
-    );
+    await Promise.allSettled([
+      ...this.clearing.values(),
+      ...[...this.contexts.values()].map(async (pending) => (await pending).close()),
+    ]);
     const browser = await this.browser?.catch(() => undefined);
     await browser?.close().catch(constVoid);
     this.contexts.clear();

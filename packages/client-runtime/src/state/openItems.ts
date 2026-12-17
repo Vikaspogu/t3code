@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off -- due dates and "done today" use the viewer's local calendar.
+// oxlint-disable effecttsgo/global-date -- These synchronous view helpers use the device’s local calendar.
 import {
   customOpenItemKey,
   type EnvironmentId,

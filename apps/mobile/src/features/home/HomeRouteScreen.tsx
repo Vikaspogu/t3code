@@ -1,8 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { useNavigation } from "@react-navigation/native";
-import { useAtomValue } from "@effect/atom-react";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
@@ -18,6 +18,7 @@ import {
 import { useThreadSearchHistory } from "./useThreadSearchHistory";
 
 import { useProjects } from "../../state/entities";
+import { threadListEnvironmentsAtom } from "../../state/presentation";
 import {
   searchThreadShellsAtom,
   steadyNavigationThreadShellsAtom,
@@ -138,7 +139,11 @@ export function HomeRouteScreen() {
   const pendingTasks = usePendingNewTasks(activeNewTask?.pendingKey ?? null);
   const { openPendingTask, confirmDeletePendingTask } =
     usePendingTaskListActions(selectThreadRoute);
-  const environments = homeListFilterEnvironments(workspaceEnvironments);
+  const machines = useAtomValue(
+    threadListEnvironmentsAtom,
+    (state) => state.machineByEnvironmentId,
+  );
+  const environments = homeListFilterEnvironments(workspaceEnvironments, machines);
   const availableEnvironmentIds = useMemo(
     () => new Set(environments.map((environment) => environment.environmentId)),
     [environments],

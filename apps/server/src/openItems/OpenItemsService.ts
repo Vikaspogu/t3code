@@ -674,7 +674,7 @@ const make = Effect.gen(function* () {
           : sql`
               UPDATE open_item_work SET revoked_at = ${createdAt}
               WHERE item_id = ${item.id} AND revoked_at IS NULL
-            `,
+            `.pipe(Effect.asVoid),
       ),
       Effect.mapError(failWith("Could not record the item history.", item.id)),
     );
@@ -1033,10 +1033,12 @@ const make = Effect.gen(function* () {
         itemId: id,
       });
     }
-    const workspaceStrategy = yield* launches.resolveClientWorkspaceStrategy({
-      projectId,
-      workspaceStrategy: draft.projectId === null ? { type: "root" } : draft.workspaceStrategy,
-    });
+    const workspaceStrategy = yield* launches
+      .resolveClientWorkspaceStrategy({
+        projectId,
+        workspaceStrategy: draft.projectId === null ? { type: "root" } : draft.workspaceStrategy,
+      })
+      .pipe(Effect.mapError(failWith("Could not use that workspace.", id)));
     yield* launches
       .checkWorktreeBase({ projectId, workspaceStrategy })
       .pipe(Effect.mapError(failWith("Could not use that workspace.", id)));
@@ -2103,7 +2105,9 @@ Check only the sources listed above and skip every other source. Send proposals 
 
   const requireSlackSocket = () =>
     Effect.fromOption(slackSocket).pipe(
-      Effect.mapError(() => new OpenItemError({ message: "Slack Socket Mode is not available." })),
+      Effect.mapError(
+        (cause) => new OpenItemError({ message: "Slack Socket Mode is not available.", cause }),
+      ),
     );
 
   const configureSlackSocket = Effect.fn("OpenItemsService.configureSlackSocket")(function* (

@@ -43,11 +43,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 it("launches a scoped Hermes draft on its selected instance instead of the machine default", async () => {
   const instanceId = ProviderInstanceId.make("cluster-assistant");
   const pausedInstanceId = ProviderInstanceId.make("paused-cluster-assistant");

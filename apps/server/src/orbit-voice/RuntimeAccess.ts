@@ -97,9 +97,7 @@ const make = () => {
           );
           return yield* restore(Fiber.await(fiber)).pipe(
             Effect.flatten,
-            Effect.onExit((result) =>
-              Exit.isFailure(result) ? Scope.close(child, Exit.void) : Effect.void,
-            ),
+            Effect.onError(() => Scope.close(child, Exit.void)),
           );
         }),
       ),

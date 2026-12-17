@@ -26,8 +26,8 @@ export function VoiceSheet({
   readonly target: ScopedThreadRef;
   readonly providerInstanceId: ProviderInstanceId | undefined;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const { controller, view, unavailable } = useVoiceCall(target, providerInstanceId);
   const active = view.state === "starting" || view.state === "connected";
   const snapshot = view.snapshot;
@@ -40,7 +40,7 @@ export function VoiceSheet({
   const completedSeconds = task ? voiceTaskCompletedSeconds(task) : null;
   const notice = view.message ?? (active ? snapshot?.message : null);
   const status =
-    view.state === "idle" && unavailable ? gt`Voice unavailable` : voiceCallStatus(view, messages);
+    view.state === "idle" && unavailable ? gt`Voice unavailable` : m(voiceCallStatus(view));
   const title = snapshot?.threadTitle || gt`This thread`;
 
   return (
@@ -117,12 +117,14 @@ export function VoiceSheet({
               </Text>
               {pendingCount > 1 ? (
                 <Text className="shrink-0 text-xs text-foreground-tertiary">
-                  {gt`+${{ count: pendingCount - 1 }} queued`}
+                  <T>
+                    +<Var>{pendingCount - 1}</Var> queued
+                  </T>
                 </Text>
               ) : null}
             </View>
             <Text className="text-xs text-foreground-tertiary">
-              {voiceTaskStatusLabel(task.state, messages)}
+              {m(voiceTaskStatusLabel(task.state))}
             </Text>
             {task.state === "working" || task.state === "waiting" ? (
               <Text className="text-xs text-foreground-secondary">

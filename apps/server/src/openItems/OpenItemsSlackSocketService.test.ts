@@ -607,11 +607,9 @@ describe("OpenItemsSlackSocketService", () => {
           ws.emitMessage({ type: "hello" });
 
           // Wait until status transitions to connected.
-          yield* Effect.gen(function* () {
-            while ((yield* svc.getStatus()).state !== "connected") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* svc.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
 
           const dmEnvelope = {
             envelope_id: "env-1",
@@ -697,22 +695,18 @@ describe("OpenItemsSlackSocketService", () => {
         yield* svc.configure({ appToken: "xapp-1-ok", userToken: "xoxp-ok" });
         const ws1 = yield* Queue.take(fake.socketOpened);
         ws1.emitMessage({ type: "hello" });
-        yield* Effect.gen(function* () {
-          while ((yield* svc.getStatus()).state !== "connected") {
-            yield* Queue.take(statusChanged);
-          }
-        });
+        while ((yield* svc.getStatus()).state !== "connected") {
+          yield* Queue.take(statusChanged);
+        }
 
         ws1.emitMessage({ type: "disconnect", reason: "refresh_requested" });
         yield* TestClock.adjust(Duration.millis(1_100));
         const ws2 = yield* Queue.take(fake.socketOpened);
         assert.notStrictEqual(ws1.url, ws2.url);
         ws2.emitMessage({ type: "hello" });
-        yield* Effect.gen(function* () {
-          while ((yield* svc.getStatus()).state !== "connected") {
-            yield* Queue.take(statusChanged);
-          }
-        });
+        while ((yield* svc.getStatus()).state !== "connected") {
+          yield* Queue.take(statusChanged);
+        }
         const status = yield* svc.getStatus();
         assert.strictEqual(status.state, "connected");
         assert.isNull(status.lastError);
@@ -762,11 +756,9 @@ describe("OpenItemsSlackSocketService", () => {
           ws1.emitMessage({ type: "disconnect" });
 
           yield* TestClock.adjust(Duration.millis(1_100));
-          yield* Effect.gen(function* () {
-            while ((yield* svc.getStatus()).state !== "auth_failed") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* svc.getStatus()).state !== "auth_failed") {
+            yield* Queue.take(statusChanged);
+          }
           const status = yield* svc.getStatus();
           assert.strictEqual(status.state, "auth_failed");
           assert.include(status.lastError ?? "", "token_revoked");
@@ -839,11 +831,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
 
           const ws = yield* Queue.take(fake.socketOpened);
           ws.emitMessage({ type: "hello" });
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).state !== "connected") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
 
           // S1: OpenItemListResult wire schema preserves slackSocket in list() and subscribe().
           const firstSnapshot = yield* openItems.subscribe().pipe(Stream.runHead);
@@ -902,11 +892,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
               },
             },
           });
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).pendingEventsCount < 1) {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).pendingEventsCount < 1) {
+            yield* Queue.take(statusChanged);
+          }
 
           // S8: Self reply in that same thread before debounce fires is kept against the buffered mention.
           ws.emitMessage({
@@ -927,11 +915,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
               },
             },
           });
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).pendingEventsCount < 2) {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).pendingEventsCount < 2) {
+            yield* Queue.take(statusChanged);
+          }
 
           // prepareRun injects both buffered events (mention + self reply) and forbids slack-cli.
           const prep1 = yield* openItems.prepareRun({
@@ -1096,11 +1082,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
           ws.emitMessage({ type: "hello" });
           ws.emitMessage({ type: "disconnect" });
           yield* TestClock.adjust(Duration.millis(1_100));
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).state !== "auth_failed") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).state !== "auth_failed") {
+            yield* Queue.take(statusChanged);
+          }
 
           // S6/S9: Slack-only prepareRun returns slack_unavailable (never falls back to slack-cli or fake ok).
           const slackOnly = yield* openItems.prepareRun({
@@ -1170,11 +1154,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
           });
           const ws = yield* Queue.take(fake.socketOpened);
           ws.emitMessage({ type: "hello" });
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).state !== "connected") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
 
           // S18: Seed 120 events with 500-char messages (~75K chars total > 48K budget).
           const longText = "a".repeat(500);
@@ -1251,11 +1233,9 @@ describe("OpenItemsService + Slack Socket Mode integration", () => {
           });
           const ws = yield* Queue.take(fake.socketOpened);
           ws.emitMessage({ type: "hello" });
-          yield* Effect.gen(function* () {
-            while ((yield* socket.getStatus()).state !== "connected") {
-              yield* Queue.take(statusChanged);
-            }
-          });
+          while ((yield* socket.getStatus()).state !== "connected") {
+            yield* Queue.take(statusChanged);
+          }
 
           // S15: Seed an 8-day-old event directly; getStatus() prunes it even before any task report.
           const expiredIso = DateTime.formatIso(

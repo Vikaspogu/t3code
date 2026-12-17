@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node hashing independently computes the worker authentication fixture digest.
+// oxlint-disable effecttsgo/node-builtin-import -- Node hashing independently computes the worker authentication fixture digest.
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

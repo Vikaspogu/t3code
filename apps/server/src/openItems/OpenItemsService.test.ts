@@ -180,7 +180,11 @@ it.layer(layer)("OpenItemsService", (it) => {
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService, {
           resolveClientWorkspaceStrategy: ({ workspaceStrategy }) =>
-            Effect.succeed(workspaceStrategy),
+            Effect.succeed(
+              workspaceStrategy.type === "worktree"
+                ? { ...workspaceStrategy, baseRef: workspaceStrategy.baseRef ?? "HEAD" }
+                : workspaceStrategy,
+            ),
           checkWorktreeBase: () => Effect.void,
           launch: (request) =>
             Effect.suspend(() => {
@@ -2182,7 +2186,11 @@ it.layer(layer)("OpenItemsService", (it) => {
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService, {
           resolveClientWorkspaceStrategy: ({ workspaceStrategy }) =>
-            Effect.succeed(workspaceStrategy),
+            Effect.succeed(
+              workspaceStrategy.type === "worktree"
+                ? { ...workspaceStrategy, baseRef: workspaceStrategy.baseRef ?? "HEAD" }
+                : workspaceStrategy,
+            ),
           checkWorktreeBase: () => Effect.void,
           launch: (request, checkBeforeCommit) =>
             Effect.gen(function* () {

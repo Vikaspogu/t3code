@@ -24,7 +24,7 @@ import { RuntimeAccess } from "../orbit-voice/RuntimeAccess.ts";
 import {
   CODEX_DRIVER_KIND,
   makeCodexAppServerSpawnCommand,
-} from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+} from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import {
   buildCodexInitializeParams,

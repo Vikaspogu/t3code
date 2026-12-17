@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The fixture shares a real HTTP listener with ws.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The fixture shares a real HTTP listener with ws.
 import * as NodeHttp from "node:http";
 import * as NodeModule from "node:module";
 import { assert, it } from "@effect/vitest";
@@ -20,7 +20,7 @@ import { HermesSessionStore, makeHermesAdapterV2 } from "@t3tools/provider-herme
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as Registry from "./ProviderAdapterRegistry.ts";
-import * as Harness from "./testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../testkit/ProviderReplayHarness.ts";
 
 const require = NodeModule.createRequire(
   new URL("../../../../packages/provider-hermes/package.json", import.meta.url),

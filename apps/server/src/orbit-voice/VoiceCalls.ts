@@ -370,9 +370,7 @@ const make = Effect.gen(function* () {
                 }),
               ),
           }),
-          Effect.onExit((exit) =>
-            Exit.isFailure(exit) ? close(call, "error", "Voice could not connect.") : Effect.void,
-          ),
+          Effect.onError(() => close(call, "error", "Voice could not connect.")),
         );
       if (!active(call))
         return yield* new OrbitVoiceError({
@@ -411,6 +409,7 @@ const make = Effect.gen(function* () {
       yield* decodeSubmission(input).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- the decode cause contains the submitted voice transcript
             new OrbitVoiceError({
               code: "invalid-input",
               message: "The recognized request is empty or too long.",

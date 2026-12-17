@@ -22,8 +22,8 @@ export function VoiceCallBar({
   readonly providerInstanceId: ProviderInstanceId | undefined;
   readonly onOpenSheet: () => void;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const { controller, view } = useVoiceCall(target, providerInstanceId);
   if (view.state !== "starting" && view.state !== "connected") return null;
 
@@ -63,7 +63,7 @@ export function VoiceCallBar({
         </Text>
       ) : (
         <Text numberOfLines={1} className="shrink-1 text-xs text-foreground-secondary">
-          {latestCaption?.text ?? voiceCallStatus(view, messages)}
+          {latestCaption?.text ?? m(voiceCallStatus(view))}
         </Text>
       )}
       <View className="flex-1" />

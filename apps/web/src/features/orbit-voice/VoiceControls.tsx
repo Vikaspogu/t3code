@@ -74,12 +74,12 @@ function BoundVoiceButton({
   onOpen: () => void;
   voice: NonNullable<React.ContextType<typeof VoiceContext>>;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const unavailable = useVoiceAvailability(target);
   const active = voice.view.state === "starting" || voice.view.state === "connected";
   const label = active
-    ? gt`Voice call controls, ${{ status: voiceCallStatus(voice.view, messages).toLowerCase() }}`
+    ? gt`Voice call controls, ${{ status: m(voiceCallStatus(voice.view)).toLowerCase() }}`
     : unavailable
       ? gt`Voice unavailable`
       : gt`Start voice call`;
@@ -242,8 +242,8 @@ function BoundVoicePanel({
   target: ScopedThreadRef;
   voice: NonNullable<React.ContextType<typeof VoiceContext>>;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const unavailable = useVoiceAvailability(target);
   const { controller, view } = voice;
   const active = view.state === "starting" || view.state === "connected";
@@ -260,11 +260,11 @@ function BoundVoicePanel({
     (task) => task.state === "queued" || task.state === "working" || task.state === "waiting",
   );
   const task = selectVoiceTask(tasks);
-  const taskStatus = task ? voiceTaskStatusLabel(task.state, messages) : null;
+  const taskStatus = task ? m(voiceTaskStatusLabel(task.state)) : null;
   const completedDurationSeconds = task ? voiceTaskCompletedSeconds(task) : null;
   const notice = view.message ?? (active ? view.snapshot?.message : null);
   const status =
-    view.state === "idle" && unavailable ? gt`Voice unavailable` : voiceCallStatus(view, messages);
+    view.state === "idle" && unavailable ? gt`Voice unavailable` : m(voiceCallStatus(view));
 
   return (
     <ThreadDetailsSection headingId="orbit-voice-heading" title={gt`Voice`} separated={false}>
@@ -504,8 +504,8 @@ function BoundVoiceCallBar({
   onOpen: () => void;
   voice: NonNullable<React.ContextType<typeof VoiceContext>>;
 }) {
-  const messages = useMessages();
   const gt = useGT();
+  const m = useMessages();
   const { controller, view } = voice;
   const active = view.state === "starting" || view.state === "connected";
   const sameThread =
@@ -535,7 +535,7 @@ function BoundVoiceCallBar({
           role="status"
           className={cn("shrink-0 font-medium", view.activity !== null && "live-tool-shine")}
         >
-          {voiceCallStatus(view, messages)}
+          {m(voiceCallStatus(view))}
         </span>
         {working ? (
           <span className="flex shrink-0 items-center gap-1 tabular-nums text-muted-foreground">

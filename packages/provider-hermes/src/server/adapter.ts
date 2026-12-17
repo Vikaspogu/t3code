@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off processEnvInEffect:off
+// oxlint-disable effecttsgo/node-builtin-import -- The adapter owns the Hermes subprocess, its environment, and its files.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
@@ -13,7 +13,7 @@ import {
   type OrchestrationV2TurnItem,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { isProviderNativeImageAttachment } from "@t3tools/provider-core/server/attachmentPrompt";
@@ -45,7 +45,7 @@ import {
 } from "./gateway.ts";
 
 export const HERMES_PROVIDER = ProviderDriverKind.make("hermes");
-const AcpCapabilities = structuredClone(AcpProviderCapabilitiesV2);
+const AcpCapabilities = structuredClone(AcpProviderCapabilities);
 const HermesProviderCapabilitiesV2 = {
   ...AcpCapabilities,
   sessions: { ...AcpCapabilities.sessions, supportsProviderSwitchingViaHandoff: false },
@@ -122,7 +122,7 @@ export const advanceHermesReplayCursor = (
 ) =>
   current?.epoch === incoming.epoch && incoming.sequence <= current.sequence ? current : incoming;
 const restartRecoveryPending = "gateway_restart_recovery_pending";
-const protocolError = (detail: string, cause?: unknown): ProviderAdapter.ProviderAdapterV2Error =>
+const protocolError = (detail: string, cause?: unknown): ProviderAdapter.ProviderAdapterError =>
   new ProviderAdapter.ProviderAdapterProtocolError({
     driver: HERMES_PROVIDER,
     detail,
@@ -183,7 +183,7 @@ const resumedSessionIdOf = (value: unknown, expectedEpoch: number): string => {
 };
 
 interface ActiveHermesTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly authorityEpoch: number;
   readonly instanceId: string;
   readonly sessionId: string;
@@ -203,7 +203,7 @@ interface ActiveHermesTurn {
     | ((
         method: string,
         params: Record<string, unknown>,
-      ) => Effect.Effect<unknown, ProviderAdapter.ProviderAdapterV2Error>)
+      ) => Effect.Effect<unknown, ProviderAdapter.ProviderAdapterError>)
     | null;
   readonly submission: {
     readonly session_id: string;
@@ -242,25 +242,25 @@ const customSelectionUnavailable =
   "Hermes model and reasoning changes are unavailable in T3. Use the configured Hermes profile defaults.";
 
 const isProfileSelection = (
-  selection: ProviderAdapter.ProviderAdapterV2TurnInput["modelSelection"],
+  selection: ProviderAdapter.ProviderAdapterTurnInput["modelSelection"],
 ) =>
   selection.model === "default" &&
   (selection.options ?? []).every((option) => option.value === "default");
 
 export const makeHermesAdapterV2 = (input: {
-  readonly instanceId: ProviderAdapter.ProviderAdapterV2["Service"]["instanceId"];
+  readonly instanceId: ProviderAdapter.ProviderAdapter["Service"]["instanceId"];
   readonly settings?: HermesSettingsValue;
   readonly environment?: NodeJS.ProcessEnv;
   // HermesDriver opts in; direct adapter consumers keep the conservative default.
   readonly enableTextTurns?: boolean;
   readonly resolveAttachmentPath?: (
-    attachment: ProviderAdapter.ProviderAdapterV2TurnMessage["attachments"][number],
+    attachment: ProviderAdapter.ProviderAdapterTurnMessage["attachments"][number],
   ) => string | null;
-}): ProviderAdapter.ProviderAdapterV2["Service"] => {
+}): ProviderAdapter.ProviderAdapter["Service"] => {
   const settings = { ...DEFAULT_SETTINGS, ...input.settings };
   const textTurnsEnabled = input.enableTextTurns === true;
   const environment = input.environment ?? process.env;
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: input.instanceId,
     driver: HERMES_PROVIDER,
     getCapabilities: Effect.fn("HermesAdapterV2.getCapabilities")(function () {
@@ -276,7 +276,7 @@ export const makeHermesAdapterV2 = (input: {
       );
     }),
     openSession: Effect.fn("HermesAdapterV2.openSession")(function* (
-      openInput: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      openInput: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
       const cwd = openInput.runtimePolicy.cwd;
       const endpoint = settings.endpoint;
@@ -347,12 +347,12 @@ export const makeHermesAdapterV2 = (input: {
 
       const scope = yield* Scope.Scope;
       const output = yield* Effect.acquireRelease(
-        Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>(),
+        Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>(),
         (queue) => Queue.shutdown(queue),
       );
       const activeTurns = new Map<string, ActiveHermesTurn>();
       const ordinaryLostTurns = new Set<string>();
-      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
         Queue.offer(output, event).pipe(Effect.asVoid);
       const settledPrompts = new Map<string, ActiveHermesPrompt>();
 
@@ -1188,12 +1188,10 @@ export const makeHermesAdapterV2 = (input: {
             try: () => decodeTextTurnReceipt(matches[0]),
             catch: (cause) => protocolError("Invalid Hermes pending admission", cause),
           });
-          if (
-            !(
-              (receipt.status === "started" && receipt.execution_generation !== null) ||
-              (receipt.status === "queued" && receipt.execution_generation === null)
-            )
-          ) {
+          if (!(
+            (receipt.status === "started" && receipt.execution_generation !== null) ||
+            (receipt.status === "queued" && receipt.execution_generation === null)
+          )) {
             return yield* protocolError(
               "Hermes pending admission is not recoverable; refusing to resubmit",
             );
@@ -1488,7 +1486,7 @@ export const makeHermesAdapterV2 = (input: {
       });
 
       const reconcileDiscardedBeforeReservation = Effect.fnUntraced(function* (
-        turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+        turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         stored: HermesThreadRecord,
         reservationCause: unknown,
       ) {
@@ -1593,7 +1591,7 @@ export const makeHermesAdapterV2 = (input: {
         });
       });
       const readHermesImage = Effect.fnUntraced(function* (
-        attachment?: ProviderAdapter.ProviderAdapterV2TurnMessage["attachments"][number],
+        attachment?: ProviderAdapter.ProviderAdapterTurnMessage["attachments"][number],
       ) {
         if (!attachment) return undefined;
         if (!isProviderNativeImageAttachment(attachment)) {
@@ -2001,7 +1999,7 @@ export const makeHermesAdapterV2 = (input: {
         }
         return { request, sessionId };
       });
-      const hermesPlugins: ProviderAdapter.ProviderAdapterV2HermesPlugins = {
+      const hermesPlugins: ProviderAdapter.ProviderAdapterHermesPlugins = {
         listTools: Effect.fn("HermesAdapterV2.listPluginTools")(function* ({ providerThread }) {
           if (!settings.pluginsEnabled) {
             return yield* protocolError("Hermes plugins are disabled");
@@ -2036,7 +2034,7 @@ export const makeHermesAdapterV2 = (input: {
           });
         }),
       };
-      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: input.instanceId,
         driver: HERMES_PROVIDER,
         providerSessionId: openInput.providerSessionId,
@@ -2057,7 +2055,7 @@ export const makeHermesAdapterV2 = (input: {
         events: Stream.fromQueue(output),
         hermesPlugins,
         ensureThread: Effect.fn("HermesAdapterV2.ensureThread")(function* (
-          ensureInput: ProviderAdapter.ProviderAdapterV2EnsureThreadInput,
+          ensureInput: ProviderAdapter.ProviderAdapterEnsureThreadInput,
         ) {
           const threadId = ensureInput.existingProviderThread?.appThreadId ?? ensureInput.threadId;
           const providerThreadId =
@@ -2171,7 +2169,7 @@ export const makeHermesAdapterV2 = (input: {
         resumeThread: Effect.fn("HermesAdapterV2.resumeThread")(function* (resumeInput: {
           readonly providerThread: OrchestrationV2ProviderThread;
           readonly threadId?: Parameters<
-            ProviderAdapter.ProviderAdapterV2SessionRuntime["resumeThread"]
+            ProviderAdapter.ProviderAdapterSessionRuntime["resumeThread"]
           >[0]["threadId"];
         }) {
           const { providerThread, threadId } = resumeInput;
@@ -2365,7 +2363,7 @@ export const makeHermesAdapterV2 = (input: {
             instanceId: stored.instanceId,
           };
           activeTurns.set(turnInput.threadId, turn);
-          const admitted = yield* Deferred.make<void, ProviderAdapter.ProviderAdapterV2Error>();
+          const admitted = yield* Deferred.make<void, ProviderAdapter.ProviderAdapterError>();
           const program = Effect.scoped(
             Effect.gen(function* () {
               const connection = yield* gateway.connection.pipe(
@@ -2386,7 +2384,7 @@ export const makeHermesAdapterV2 = (input: {
                 );
               }
               let attached = yield* attach(turn, connection, stored);
-              const promptEvents: ProviderAdapter.ProviderAdapterV2Event[] = [];
+              const promptEvents: ProviderAdapter.ProviderAdapterEvent[] = [];
               const bufferPromptEvent: typeof emit = (event) =>
                 Effect.sync(() => {
                   promptEvents.push(event);
@@ -2481,7 +2479,7 @@ export const makeHermesAdapterV2 = (input: {
                 : Deferred.fail(admitted, cause).pipe(Effect.asVoid),
             ),
             Effect.ensuring(
-              Effect.gen(function* () {
+              Effect.sync(() => {
                 if (activeTurns.get(turnInput.threadId) === turn) {
                   activeTurns.delete(turnInput.threadId);
                 }
@@ -2493,7 +2491,7 @@ export const makeHermesAdapterV2 = (input: {
         }),
         ...(textTurnsEnabled
           ? {
-              resumeTurn: (resumeInput: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+              resumeTurn: (resumeInput: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
                 runtime.startTurn(ProviderAdapter.resumeTurnInput(resumeInput)),
             }
           : {}),
@@ -2542,7 +2540,7 @@ export const makeHermesAdapterV2 = (input: {
           // The handle acknowledges Stop. Only the monitor can project terminal settlement.
         }),
         respondToRuntimeRequest: Effect.fn("HermesAdapterV2.respondToRuntimeRequest")(function* (
-          responseInput: ProviderAdapter.ProviderAdapterV2RuntimeRequestResponseInput,
+          responseInput: ProviderAdapter.ProviderAdapterRuntimeRequestResponseInput,
         ) {
           let prompt: ActiveHermesPrompt | undefined;
           for (const turn of activeTurns.values()) {

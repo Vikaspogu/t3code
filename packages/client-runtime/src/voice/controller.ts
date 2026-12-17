@@ -1,6 +1,5 @@
-import { msg, mFallback } from "gt-i18n";
-import type { M } from "gt-i18n";
-// @effect-diagnostics globalTimers:off globalDate:off - WebRTC call controller, runs outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- WebRTC call controller, runs outside an Effect runtime.
+import { msg } from "gt-i18n";
 import type {
   OrbitVoiceSnapshot,
   OrbitVoiceStartInput,
@@ -139,24 +138,22 @@ export interface VoiceCallView {
   connectedAt: string | null;
 }
 
-export function voiceCallStatus(view: VoiceCallView, resolve: M = mFallback) {
+export function voiceCallStatus(view: VoiceCallView) {
   switch (view.state) {
     case "starting":
-      return view.microphone
-        ? resolve(msg("Connecting…"))
-        : resolve(msg("Allow microphone access"));
+      return view.microphone ? msg("Connecting…") : msg("Allow microphone access");
     case "connected":
       return view.muted
-        ? resolve(msg("Microphone muted"))
+        ? msg("Microphone muted")
         : view.activity === "thinking"
-          ? resolve(msg("Codex is thinking…"))
-          : resolve(msg("Listening…"));
+          ? msg("Codex is thinking…")
+          : msg("Listening…");
     case "error":
-      return resolve(msg("Call interrupted"));
+      return msg("Call interrupted");
     case "ended":
-      return resolve(msg("Call ended"));
+      return msg("Call ended");
     case "idle":
-      return resolve(msg("Voice with Codex"));
+      return msg("Voice with Codex");
   }
 }
 
@@ -174,23 +171,20 @@ export function selectVoiceTask(tasks: readonly OrbitVoiceTask[]): OrbitVoiceTas
   );
 }
 
-export function voiceTaskStatusLabel(
-  state: OrbitVoiceTask["state"],
-  resolve: M = mFallback,
-): string {
+export function voiceTaskStatusLabel(state: OrbitVoiceTask["state"]): string {
   switch (state) {
     case "queued":
-      return resolve(msg("Queued"));
+      return msg("Queued");
     case "working":
-      return resolve(msg("Working in this thread"));
+      return msg("Working in this thread");
     case "waiting":
-      return resolve(msg("Needs attention in the thread"));
+      return msg("Needs attention in the thread");
     case "completed":
-      return resolve(msg("Task completed"));
+      return msg("Task completed");
     case "failed":
-      return resolve(msg("Task failed"));
+      return msg("Task failed");
     case "cancelled":
-      return resolve(msg("Task cancelled"));
+      return msg("Task cancelled");
   }
 }
 

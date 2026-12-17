@@ -96,7 +96,7 @@ vi.mock("gt-react-native", async (importOriginal) => {
     ...gt,
     T: ({ children }: { children?: ReactNode }) => <>{children}</>,
     useGT: () => sourceGT,
-    useMessages: () => gt.mFallback,
+    useMessages: () => gt.mSource,
   };
 });
 vi.mock("@react-navigation/native", () => ({
