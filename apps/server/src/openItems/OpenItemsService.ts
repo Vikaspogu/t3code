@@ -562,6 +562,7 @@ const itemColumns = (sql: SqlClient.SqlClient) => sql`
   due_at AS "dueAt",
   snoozed_until AS "snoozedUntil",
   thread_id AS "threadId",
+  project_id AS "projectId",
   in_progress_at AS "inProgressAt",
   source_json AS "source",
   created_at AS "createdAt",
@@ -1124,6 +1125,7 @@ const make = Effect.gen(function* () {
       dueAt: input.dueAt ?? null,
       snoozedUntil: null,
       threadId: input.threadId ?? null,
+      projectId: input.projectId ?? null,
       inProgressAt: null,
       workThreadId: null,
       source: null,
@@ -1133,11 +1135,11 @@ const make = Effect.gen(function* () {
     };
     yield* sql`
       INSERT INTO open_items (
-        id, title, direction, status, due_at, snoozed_until, thread_id, source_json,
+        id, title, direction, status, due_at, snoozed_until, thread_id, project_id, source_json,
         created_at, updated_at, closed_at
       ) VALUES (
         ${item.id}, ${item.title}, ${item.direction}, ${item.status}, ${item.dueAt},
-        ${item.snoozedUntil}, ${item.threadId}, ${item.source === null || item.source === undefined ? null : encodeJson(item.source)}, ${item.createdAt}, ${item.updatedAt},
+        ${item.snoozedUntil}, ${item.threadId}, ${item.projectId}, ${item.source === null || item.source === undefined ? null : encodeJson(item.source)}, ${item.createdAt}, ${item.updatedAt},
         ${item.closedAt}
       )
     `.pipe(Effect.mapError(failWith("Could not save the item.")));
@@ -1180,6 +1182,8 @@ const make = Effect.gen(function* () {
             dueAt: input.dueAt === undefined ? current.dueAt : input.dueAt,
             snoozedUntil,
             inProgressAt,
+            projectId:
+              input.projectId === undefined ? (current.projectId ?? null) : input.projectId,
             updatedAt: nextRevision(current.updatedAt, now),
             // Done stamps the close time once; Reopen clears it.
             closedAt: status === "open" ? null : (current.closedAt ?? now),
@@ -1193,6 +1197,7 @@ const make = Effect.gen(function* () {
               due_at = ${next.dueAt},
               snoozed_until = ${next.snoozedUntil},
               in_progress_at = ${next.inProgressAt},
+              project_id = ${next.projectId},
               updated_at = ${next.updatedAt},
               closed_at = ${next.closedAt}
             WHERE id = ${next.id}

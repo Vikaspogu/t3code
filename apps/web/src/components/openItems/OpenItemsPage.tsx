@@ -12,6 +12,7 @@ import {
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
   type OpenItemDirection,
+  type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -24,9 +25,11 @@ import {
   ClockIcon,
   CopyIcon,
   HelpCircleIcon,
+  FolderIcon,
   ListFilterIcon,
   PanelRightIcon,
   PlusIcon,
+  ServerIcon,
   ShieldAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -46,7 +49,13 @@ import {
   type OpenItemsLastSeenMap,
   readOpenItemsLastSeenMap,
 } from "../../state/openItemsSeen";
-import { useQuietThreadShell, useThreadShells, useVisibleThreadShells } from "../../state/entities";
+import {
+  useProjects,
+  useQuietThreadShell,
+  useThreadShells,
+  useVisibleThreadShells,
+} from "../../state/entities";
+import { useEnvironmentIdentities } from "../../state/environments";
 import {
   useOpenItemActions,
   useOpenItems,
@@ -57,7 +66,10 @@ import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
+import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Kbd } from "../ui/kbd";
@@ -1534,6 +1546,9 @@ function OpenItemAddForm({
 }) {
   const gt = useGT();
   const router = useRouter();
+  const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
+  const allProjects = useProjects();
+  const writableEnvironmentIds = actions.addEnvironmentIds;
   const draftThread = useQuietThreadShell(
     draftThreadId === null ? null : scopeThreadRef(environmentId, draftThreadId),
   );
@@ -1542,28 +1557,78 @@ function OpenItemAddForm({
   const [direction, setDirection] = useState<OpenItemDirection>("needs_me");
   const [dueDate, setDueDate] = useState("");
   const [threadId, setThreadId] = useState(draftThreadId);
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null | undefined>(
+    undefined,
+  );
   const [pending, setPending] = useState(false);
   // React clears this ref on unmount, so a late add cannot clear the URL of a draft opened later.
   const form = useRef<HTMLFormElement>(null);
+
+  const activeProjectsFor = (envId: EnvironmentId) =>
+    allProjects.filter(
+      (project) =>
+        project.environmentId === envId && project.archivedAt == null && !project.isScratch,
+    );
+  const preferredEnvironmentId = writableEnvironmentIds.includes(environmentId)
+    ? environmentId
+    : (writableEnvironmentIds[0] ?? environmentId);
+  const defaultEnvironmentId =
+    threadId !== null
+      ? environmentId
+      : activeProjectsFor(preferredEnvironmentId).length > 0
+        ? preferredEnvironmentId
+        : (writableEnvironmentIds.find((id) => activeProjectsFor(id).length > 0) ??
+          preferredEnvironmentId);
+  const targetEnvironmentId =
+    threadId !== null ? environmentId : (selectedEnvironmentId ?? defaultEnvironmentId);
+  const canWriteTarget = writableEnvironmentIds.includes(targetEnvironmentId);
+  const canPickEnvironment =
+    threadId === null &&
+    (writableEnvironmentIds.length > 1 || (selectedEnvironmentId !== null && !canWriteTarget));
+  const targetHost = hosts.find((entry) => entry.environmentId === targetEnvironmentId);
+  const targetHostLabel = targetHost
+    ? settingsScopeEnvironmentLabel(targetHost, hosts)
+    : targetEnvironmentId;
+  const targetProjects = activeProjectsFor(targetEnvironmentId);
+  const defaultProjectId =
+    threadId !== null &&
+    draftThread?.projectId != null &&
+    targetProjects.some((entry) => entry.id === draftThread.projectId)
+      ? draftThread.projectId
+      : null;
+  const projectId =
+    selectedProjectId === undefined
+      ? defaultProjectId
+      : targetProjects.some((entry) => entry.id === selectedProjectId)
+        ? selectedProjectId
+        : null;
+  const selectedProject = targetProjects.find((entry) => entry.id === projectId) ?? null;
+
   const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
   const dueDateInvalid = dueDate !== "" && dueAt === null;
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
     const trimmed = title.trim();
-    if (trimmed.length === 0 || pending || dueDateInvalid) return;
+    if (trimmed.length === 0 || pending || dueDateInvalid || !canWriteTarget) return;
     setPending(true);
-    const added = await actions.add({
-      title: trimmed,
-      direction,
-      dueAt,
-      threadId,
-    });
+    const added = await actions.add(
+      {
+        title: trimmed,
+        direction,
+        dueAt,
+        threadId,
+        ...(projectId !== null ? { projectId } : {}),
+      },
+      targetEnvironmentId,
+    );
     setPending(false);
     if (!added || !form.current) return;
     setTitle("");
     setDueDate("");
     setThreadId(null);
+    setSelectedProjectId(undefined);
     // Drop ?threadId so a later "Add to Open items" for the same thread prefills again.
     // The user may have left or opened another thread's draft while the add was in flight.
     const { location } = router.state;
@@ -1578,39 +1643,23 @@ function OpenItemAddForm({
 
   return (
     <form ref={form} onSubmit={(event) => void submit(event)} className="grid grid-cols-1 gap-2.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="min-w-48 flex-1">
-          <Input
-            autoFocus
-            size="sm"
-            aria-label={gt`New open item`}
-            placeholder={gt`Add an open item`}
-            value={title}
-            maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
-            readOnly={pending}
-            onChange={(event) => setTitle(event.currentTarget.value)}
-          />
-        </div>
-        <div className="w-40 shrink-0">
-          <Input
-            size="sm"
-            type="date"
-            aria-label={gt`Due date`}
-            aria-invalid={dueDateInvalid}
-            value={dueDate}
-            readOnly={pending}
-            onChange={(event) => setDueDate(event.currentTarget.value)}
-          />
-        </div>
-        <Button
-          type="submit"
-          size="sm"
-          disabled={pending || dueDateInvalid || title.trim().length === 0}
-        >
-          <PlusIcon aria-hidden />
-          {gt`Add`}
-        </Button>
-      </div>
+      <Textarea
+        autoFocus
+        size="sm"
+        rows={2}
+        aria-label={gt`New open item`}
+        placeholder={gt`Add an open item`}
+        value={title}
+        maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
+        readOnly={pending}
+        onChange={(event) => setTitle(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void submit();
+          }
+        }}
+      />
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
         <ToggleGroup
           aria-label={gt`Who owes the next step`}
@@ -1624,23 +1673,110 @@ function OpenItemAddForm({
           <Toggle value="needs_me">{gt`Needs you`}</Toggle>
           <Toggle value="waiting_on_other">{gt`Waiting on others`}</Toggle>
         </ToggleGroup>
-        {threadId !== null ? (
-          <span className="flex min-w-0 items-center gap-1">
-            <span className="truncate">
-              {gt`Linked to ${{ title: draftThread?.title ?? gt`thread` }}`}
-            </span>
-            <Button
-              type="button"
-              size="compact"
-              variant="ghost"
+        {canPickEnvironment ? (
+          <div className="w-40 shrink-0">
+            <Select
               disabled={pending}
-              onClick={() => setThreadId(null)}
+              value={targetEnvironmentId}
+              onValueChange={(value) => {
+                const match = writableEnvironmentIds.find((id) => id === value);
+                if (match !== undefined) {
+                  setSelectedEnvironmentId(match);
+                  setSelectedProjectId(null);
+                }
+              }}
             >
-              {gt`Unlink`}
-            </Button>
-          </span>
+              <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-full">
+                <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <SelectValue>{targetHostLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="start">
+                {writableEnvironmentIds.map((envId) => {
+                  const entry = hosts.find((host) => host.environmentId === envId);
+                  const label = entry ? settingsScopeEnvironmentLabel(entry, hosts) : envId;
+                  return (
+                    <SelectItem key={envId} value={envId}>
+                      {label}
+                    </SelectItem>
+                  );
+                })}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : hosts.length > 1 ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="inline-flex max-w-44 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
+                  <ServerIcon aria-hidden className="size-3 shrink-0" />
+                  <span className="truncate">{targetHostLabel}</span>
+                </span>
+              }
+            />
+            <TooltipPopup>{gt`Machine: ${{ machine: targetHostLabel }}`}</TooltipPopup>
+          </Tooltip>
         ) : null}
+        <div className="w-44 shrink-0">
+          <Select
+            disabled={pending || targetProjects.length === 0}
+            value={projectId ?? ""}
+            onValueChange={(value) => {
+              setSelectedEnvironmentId(targetEnvironmentId);
+              setSelectedProjectId(targetProjects.find((entry) => entry.id === value)?.id ?? null);
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt`Project`} className="w-full">
+              <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <SelectValue>{selectedProject?.title ?? gt`No project`}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start">
+              <SelectItem value="">{gt`No project`}</SelectItem>
+              {targetProjects.map((entry) => (
+                <SelectItem key={entry.id} value={entry.id}>
+                  {entry.title}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+        <div className="w-36 shrink-0">
+          <Input
+            size="sm"
+            type="date"
+            aria-label={gt`Due date`}
+            aria-invalid={dueDateInvalid}
+            value={dueDate}
+            readOnly={pending}
+            onChange={(event) => setDueDate(event.currentTarget.value)}
+          />
+        </div>
+        <div className="ms-auto shrink-0">
+          <Button
+            type="submit"
+            size="sm"
+            disabled={pending || dueDateInvalid || !canWriteTarget || title.trim().length === 0}
+          >
+            <PlusIcon aria-hidden />
+            {gt`Add`}
+          </Button>
+        </div>
       </div>
+      {threadId !== null ? (
+        <div className="flex min-w-0 items-center gap-1 text-muted-foreground text-xs">
+          <span className="truncate">
+            {gt`Linked to ${{ title: draftThread?.title ?? gt`thread` }}`}
+          </span>
+          <Button
+            type="button"
+            size="compact"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => setThreadId(null)}
+          >
+            {gt`Unlink`}
+          </Button>
+        </div>
+      ) : null}
     </form>
   );
 }

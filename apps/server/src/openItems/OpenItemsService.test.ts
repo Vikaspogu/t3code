@@ -86,6 +86,41 @@ const listTitles = Effect.gen(function* () {
 });
 
 it.layer(layer)("OpenItemsService", (it) => {
+  it.effect("persists, updates, and clears projectId on open items", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const projectA = ProjectId.make("project:a");
+      const projectB = ProjectId.make("project:b");
+
+      const added = yield* service.add({
+        title: "Investigate flaky build",
+        direction: "needs_me",
+        projectId: projectA,
+      });
+      assert.strictEqual(added.item.projectId, projectA);
+
+      const updated = yield* service.update({ id: added.item.id, projectId: projectB });
+      assert.strictEqual(updated.item.projectId, projectB);
+
+      const untouched = yield* service.update({
+        id: added.item.id,
+        title: "Investigate flaky CI",
+      });
+      assert.strictEqual(untouched.item.projectId, projectB);
+
+      const cleared = yield* service.update({ id: added.item.id, projectId: null });
+      assert.strictEqual(cleared.item.projectId, null);
+
+      const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      assert.strictEqual(
+        snapshot?.items.find((entry) => entry.id === added.item.id)?.projectId,
+        null,
+      );
+
+      yield* service.delete({ id: added.item.id });
+    }),
+  );
+
   it.effect("freezes one work request under concurrent starts and revokes it on close", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;

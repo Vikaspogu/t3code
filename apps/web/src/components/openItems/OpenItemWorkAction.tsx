@@ -266,7 +266,11 @@ function OpenItemWorkForm({
   const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
-  const matchedProjectId = matchOpenItemProject(item, projects);
+  const attachedProjectId =
+    item.projectId != null && projects.some((entry) => entry.id === item.projectId)
+      ? item.projectId
+      : null;
+  const matchedProjectId = attachedProjectId ?? matchOpenItemProject(item, projects);
   const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null | undefined>(
     undefined,
   );
@@ -352,7 +356,7 @@ function OpenItemWorkForm({
         >
           <fieldset className="min-w-0 space-y-4" disabled={saving}>
             <div className="space-y-1 border-s-2 border-border ps-3">
-              <p className="wrap-anywhere text-sm font-medium">{item.title}</p>
+              <p className="wrap-anywhere whitespace-pre-wrap text-sm font-medium">{item.title}</p>
               {item.source?.excerpt ? (
                 <div className="space-y-1 text-sm text-muted-foreground">
                   <p>{gt`Source excerpt`}</p>

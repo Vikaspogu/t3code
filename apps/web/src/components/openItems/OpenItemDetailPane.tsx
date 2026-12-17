@@ -3,7 +3,7 @@ import {
   openItemLinkHost,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
+import type { EnvironmentId, OpenItem, OpenItemId } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
   BellRingIcon,
@@ -20,18 +20,25 @@ import {
   PencilIcon,
   PlayIcon,
   RotateCcwIcon,
+  FolderIcon,
+  ServerIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import type { Dispatch, SetStateAction } from "react";
+import { type Dispatch, type SetStateAction, useState } from "react";
 
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cn } from "~/lib/utils";
 
+import { useProjects } from "../../state/entities";
+import { useEnvironmentIdentities } from "../../state/environments";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -92,6 +99,11 @@ export function OpenItemDetailPane({
 }) {
   const gt = useGT();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
+  const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
+  const allProjects = useProjects();
+  const [pendingProjectItemIds, setPendingProjectItemIds] = useState<ReadonlySet<OpenItemId>>(
+    () => new Set(),
+  );
 
   if (item === null || itemKey === null) {
     return (
@@ -121,6 +133,31 @@ export function OpenItemDetailPane({
     (item.direction === "needs_me" || item.direction === "maybe");
   const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
   const itemEdit = edit?.id === item.id ? edit : null;
+  const host =
+    environmentId === null
+      ? undefined
+      : hosts.find((entry) => entry.environmentId === environmentId);
+  const hostLabel =
+    environmentId === null
+      ? null
+      : host
+        ? settingsScopeEnvironmentLabel(host, hosts)
+        : environmentId;
+  const environmentProjects =
+    environmentId === null
+      ? []
+      : allProjects.filter(
+          (project) =>
+            project.environmentId === environmentId &&
+            project.archivedAt == null &&
+            !project.isScratch,
+        );
+  const attachedProject =
+    item.projectId != null && environmentId !== null
+      ? (allProjects.find(
+          (project) => project.environmentId === environmentId && project.id === item.projectId,
+        ) ?? null)
+      : null;
 
   const openExternal = () => {
     if (externalUrl === null) return;
@@ -210,6 +247,19 @@ export function OpenItemDetailPane({
             {formatRelativeTimeLabel(item.createdAt, now.getTime())}
           </span>
         )}
+        {hosts.length > 1 && hostLabel !== null ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className="inline-flex min-w-0 max-w-44 shrink-0 items-center gap-1">
+                  <ServerIcon aria-hidden className="size-3 shrink-0" />
+                  <span className="truncate">{hostLabel}</span>
+                </span>
+              }
+            />
+            <TooltipPopup>{gt`Machine: ${{ machine: hostLabel }}`}</TooltipPopup>
+          </Tooltip>
+        ) : null}
         {inProgress && workStatus != null ? <OpenItemWorkStatusBadge status={workStatus} /> : null}
         {snoozed && item.snoozedUntil !== null ? (
           <Badge size="sm" variant="outline" className="shrink-0">
@@ -319,7 +369,7 @@ export function OpenItemDetailPane({
       ) : (
         <h2
           className={cn(
-            "min-w-0 break-words font-semibold text-base leading-snug",
+            "min-w-0 whitespace-pre-wrap break-words font-semibold text-base leading-snug",
             isDone ? "text-muted-foreground line-through" : "text-foreground",
           )}
         >
@@ -349,6 +399,67 @@ export function OpenItemDetailPane({
             threadId={item.threadId}
             className="font-medium text-foreground"
           />
+        </div>
+      ) : null}
+
+      {(!isDone && canWrite && (environmentProjects.length > 0 || item.projectId != null)) ||
+      attachedProject !== null ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">{gt`Project`}</span>
+          {!isDone && canWrite && (environmentProjects.length > 0 || item.projectId != null) ? (
+            <div className="w-48 max-w-full">
+              <Select
+                value={item.projectId ?? ""}
+                disabled={pendingProjectItemIds.has(item.id)}
+                onValueChange={(value) => {
+                  if (pendingProjectItemIds.has(item.id) || value === (item.projectId ?? ""))
+                    return;
+                  const nextProjectId =
+                    environmentProjects.find((entry) => entry.id === value)?.id ?? null;
+                  if (nextProjectId === (item.projectId ?? null)) return;
+                  const itemId = item.id;
+                  setPendingProjectItemIds((current) => {
+                    const next = new Set(current);
+                    next.add(itemId);
+                    return next;
+                  });
+                  void actions.update({ id: itemId, projectId: nextProjectId }).finally(() => {
+                    setPendingProjectItemIds((current) => {
+                      if (!current.has(itemId)) return current;
+                      const next = new Set(current);
+                      next.delete(itemId);
+                      return next;
+                    });
+                  });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Project`} className="w-full">
+                  <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  <SelectValue>
+                    {attachedProject?.title ??
+                      (item.projectId != null ? gt`Unavailable project` : gt`No project`)}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="start">
+                  <SelectItem value="">{gt`No project`}</SelectItem>
+                  {attachedProject !== null &&
+                  !environmentProjects.some((entry) => entry.id === attachedProject.id) ? (
+                    <SelectItem value={attachedProject.id}>{attachedProject.title}</SelectItem>
+                  ) : null}
+                  {environmentProjects.map((entry) => (
+                    <SelectItem key={entry.id} value={entry.id}>
+                      {entry.title}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+          ) : attachedProject !== null ? (
+            <Badge size="sm" variant="outline">
+              <FolderIcon aria-hidden />
+              {attachedProject.title}
+            </Badge>
+          ) : null}
         </div>
       ) : null}
 

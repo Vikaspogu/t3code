@@ -71,7 +71,7 @@ import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
-import { Input } from "../ui/input";
+import { Textarea } from "../ui/textarea";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -284,32 +284,31 @@ export function OpenItemTitleEditor({
     patch((await onSave(trimmed)) ? null : { saving: false });
   };
   return (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <div className="min-w-0 flex-1">
-        <Input
-          autoFocus
-          size="sm"
-          aria-label={gt`Open item title`}
-          value={edit.title}
-          maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
-          readOnly={edit.saving}
-          onChange={(event) => patch({ title: event.currentTarget.value })}
-          onBlur={saveOnBlur ? () => void save() : undefined}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              void save();
-            }
-            // Closing mid-save would let the late result close a reopened editor.
-            if (event.key === "Escape" && !edit.saving) {
-              event.preventDefault();
-              patch(null);
-            }
-          }}
-        />
-      </div>
+    <div className="flex min-w-0 flex-col gap-2">
+      <Textarea
+        autoFocus
+        size="sm"
+        rows={2}
+        aria-label={gt`Open item title`}
+        value={edit.title}
+        maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
+        readOnly={edit.saving}
+        onChange={(event) => patch({ title: event.currentTarget.value })}
+        onBlur={saveOnBlur ? () => void save() : undefined}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void save();
+          }
+          // Closing mid-save would let the late result close a reopened editor.
+          if (event.key === "Escape" && !edit.saving) {
+            event.preventDefault();
+            patch(null);
+          }
+        }}
+      />
       {!saveOnBlur ? (
-        <>
+        <div className="flex items-center gap-1.5">
           <Button
             type="button"
             size="compact"
@@ -328,7 +327,7 @@ export function OpenItemTitleEditor({
           >
             {gt`Cancel`}
           </Button>
-        </>
+        </div>
       ) : null}
     </div>
   );

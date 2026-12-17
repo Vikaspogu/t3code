@@ -243,6 +243,7 @@ export const OpenItem = Schema.Struct({
   dueAt: Schema.NullOr(IsoDateTime),
   snoozedUntil: Schema.NullOr(IsoDateTime),
   threadId: Schema.NullOr(ThreadId),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
   workRevision: Schema.optionalKey(Schema.NullOr(Schema.String)),
   inProgressAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   workThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
@@ -329,6 +330,7 @@ export const OpenItemAddInput = Schema.Struct({
   direction: OpenItemDirection,
   dueAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   threadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
 });
 export type OpenItemAddInput = typeof OpenItemAddInput.Type;
 
@@ -341,6 +343,7 @@ export const OpenItemUpdateInput = Schema.Struct({
   dueAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   snoozedUntil: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   inProgress: Schema.optionalKey(Schema.Boolean),
+  projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
 });
 export type OpenItemUpdateInput = typeof OpenItemUpdateInput.Type;
 
