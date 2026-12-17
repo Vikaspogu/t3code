@@ -21992,6 +21992,7 @@
       }
     ]
   ],
+  "4eee0e126aaba815": "„Aufgeweckt“-Hinweis verwerfen",
   "2e39e8c8279662d7": "Thread jetzt aufwecken",
   "a8f30f631e2b010e": "Wartet auf die Synchronisierung mit seiner Umgebung",
   "374dac09151d4578": "Ausstehend",
@@ -22015,6 +22016,7 @@
   "4fca00950ff1db87": "Titel wird neu generiert",
   "467c8192b9726ba6": "Erledigt aufheben",
   "9e8470dfcf1004d6": "Thread erledigen",
+  "6bf3499c98fc67f2": "Aufgeweckt",
   "a50ebf873ed7e8af": [
     [
       "count",
@@ -24188,28 +24190,6 @@
   "0308bab3285da649": "Snoozed",
   "6a761a00af51bc6b": "Bis zur Weckzeit in „Braucht dich“ ausgeblendet",
   "792d38a5c4033412": "Neue Threads und geplante Ausführungen verwenden dieses Modell, wenn das Kontingent des Standardmodells aufgebraucht ist. Geplante Ausführungen wechseln auch dann, wenn der Standardanbieter nicht verfügbar ist.",
-  "5b7a1281653a0d80": "App",
-  "fde218511b9b1000": "Repo",
-  "7cd2738f29f8225d": "Project",
-  "a4ecaa01f335bd40": "Personal",
-  "3bb7fe409381f57b": "System",
-  "853eb02901d7e444": "Other",
-  "9f496c74592a3e1a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " instruction block T3 adds on top of the provider's own system prompt."
-        ],
-        "other": [
-          ["count"],
-          " instruction blocks T3 adds on top of the provider's own system prompt."
-        ]
-      }
-    ]
-  ],
   "fc966a1ad7567084": "Jede Ausführung startet einen neuen Thread im unten ausgewählten Arbeitsbereich.",
   "481ffa34c1bb5ab4": "Die erste Ausführung startet einen Thread im unten ausgewählten Arbeitsbereich. Spätere Ausführungen setzen diese Unterhaltung fort.",
   "99aaad0d39ab4f4c": "Die erste Ausführung startet einen Thread im unten ausgewählten Arbeitsbereich. Spätere Ausführungen posten dort, jeweils in einer neuen Sitzung ohne den Kontext früherer Ausführungen.",

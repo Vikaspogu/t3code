@@ -117,6 +117,8 @@
         "src/epubPreviewMain.tsx!",
         "scripts/warm-dep-cache.ts",
         "scripts/verify-built-boot.ts",
+        // Upstream ci.yml runs this budget check; Orbit keeps ci.yml absent.
+        "scripts/verify-eager-chunks.ts",
         "test/fixtures/**/*.mjs",
       ],
       // UI component modules are copied and adapted as cohesive sets. Keep their

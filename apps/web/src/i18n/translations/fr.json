@@ -22027,6 +22027,7 @@
       }
     ]
   ],
+  "4eee0e126aaba815": "Ignorer la notification de réveil",
   "2e39e8c8279662d7": "Réveiller le fil maintenant",
   "a8f30f631e2b010e": "En attente de synchronisation avec son environnement",
   "374dac09151d4578": "En attente",
@@ -22050,6 +22051,7 @@
   "4fca00950ff1db87": "Régénération du titre",
   "467c8192b9726ba6": "Rouvrir le fil",
   "9e8470dfcf1004d6": "Clore le fil",
+  "6bf3499c98fc67f2": "Réveillé",
   "a50ebf873ed7e8af": [
     [
       "count",
@@ -24239,28 +24241,6 @@
   "0308bab3285da649": "Snoozed",
   "6a761a00af51bc6b": "Masqué de Vous attendent jusqu’à l’heure de rappel",
   "792d38a5c4033412": "Les nouveaux fils et les exécutions planifiées utilisent ce modèle lorsque le quota du modèle par défaut est épuisé. Les exécutions planifiées changent aussi de modèle si le fournisseur par défaut est indisponible.",
-  "5b7a1281653a0d80": "App",
-  "fde218511b9b1000": "Repo",
-  "7cd2738f29f8225d": "Project",
-  "a4ecaa01f335bd40": "Personal",
-  "3bb7fe409381f57b": "System",
-  "853eb02901d7e444": "Other",
-  "9f496c74592a3e1a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " instruction block T3 adds on top of the provider's own system prompt."
-        ],
-        "other": [
-          ["count"],
-          " instruction blocks T3 adds on top of the provider's own system prompt."
-        ]
-      }
-    ]
-  ],
   "fc966a1ad7567084": "Chaque exécution démarre un nouveau fil dans l’espace de travail ci-dessous.",
   "481ffa34c1bb5ab4": "La première exécution démarre un fil dans l’espace de travail ci-dessous. Les suivantes poursuivent cette conversation.",
   "99aaad0d39ab4f4c": "La première exécution démarre un fil dans l’espace de travail ci-dessous. Les suivantes y publient, chacune dans une nouvelle session sans le contexte des exécutions précédentes.",

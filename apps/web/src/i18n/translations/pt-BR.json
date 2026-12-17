@@ -21935,6 +21935,7 @@
       }
     ]
   ],
+  "4eee0e126aaba815": "Dispensar aviso de despertar",
   "2e39e8c8279662d7": "Despertar thread agora",
   "a8f30f631e2b010e": "Aguardando sincronização com o ambiente",
   "374dac09151d4578": "Pendente",
@@ -21958,6 +21959,7 @@
   "4fca00950ff1db87": "Regenerando título",
   "467c8192b9726ba6": "Reabrir thread",
   "9e8470dfcf1004d6": "Concluir thread",
+  "6bf3499c98fc67f2": "Despertou",
   "a50ebf873ed7e8af": [
     [
       "count",
@@ -24134,28 +24136,6 @@
   "0308bab3285da649": "Snoozed",
   "6a761a00af51bc6b": "Oculto de Precisam de você até o horário de retorno",
   "792d38a5c4033412": "Novas threads e execuções agendadas usam este modelo quando o modelo padrão atinge o limite de uso. As execuções agendadas também mudam de modelo se o provedor padrão estiver indisponível.",
-  "5b7a1281653a0d80": "App",
-  "fde218511b9b1000": "Repo",
-  "7cd2738f29f8225d": "Project",
-  "a4ecaa01f335bd40": "Personal",
-  "3bb7fe409381f57b": "System",
-  "853eb02901d7e444": "Other",
-  "9f496c74592a3e1a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " instruction block T3 adds on top of the provider's own system prompt."
-        ],
-        "other": [
-          ["count"],
-          " instruction blocks T3 adds on top of the provider's own system prompt."
-        ]
-      }
-    ]
-  ],
   "fc966a1ad7567084": "Cada execução inicia uma nova thread no workspace abaixo.",
   "481ffa34c1bb5ab4": "A primeira execução inicia uma thread no workspace abaixo. As execuções seguintes continuam essa conversa.",
   "99aaad0d39ab4f4c": "A primeira execução inicia uma thread no workspace abaixo. As execuções seguintes publicam nela, cada uma em uma sessão nova, sem o contexto das execuções anteriores.",

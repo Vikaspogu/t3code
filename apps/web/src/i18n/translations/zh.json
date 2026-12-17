@@ -20462,6 +20462,7 @@
       }
     ]
   ],
+  "4eee0e126aaba815": "忽略唤醒通知",
   "2e39e8c8279662d7": "立即唤醒会话",
   "a8f30f631e2b010e": "正在等待与其环境同步",
   "374dac09151d4578": "待同步",
@@ -20486,6 +20487,7 @@
   "4fca00950ff1db87": "正在重新生成标题",
   "467c8192b9726ba6": "恢复会话",
   "9e8470dfcf1004d6": "搞定",
+  "6bf3499c98fc67f2": "已唤醒",
   "a50ebf873ed7e8af": [
     [
       "count",
@@ -22520,28 +22522,6 @@
   "0308bab3285da649": "Snoozed",
   "6a761a00af51bc6b": "在唤醒时间前从“等你处理”隐藏",
   "792d38a5c4033412": "默认模型的额度用尽时，新会话和定时任务会使用此模型。默认提供方不可用时，定时任务也会切换到此模型。",
-  "5b7a1281653a0d80": "App",
-  "fde218511b9b1000": "Repo",
-  "7cd2738f29f8225d": "Project",
-  "a4ecaa01f335bd40": "Personal",
-  "3bb7fe409381f57b": "System",
-  "853eb02901d7e444": "Other",
-  "9f496c74592a3e1a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " instruction block T3 adds on top of the provider's own system prompt."
-        ],
-        "other": [
-          ["count"],
-          " instruction blocks T3 adds on top of the provider's own system prompt."
-        ]
-      }
-    ]
-  ],
   "fc966a1ad7567084": "每次运行都在下方的工作区中创建新会话。",
   "481ffa34c1bb5ab4": "首次运行在下方的工作区中创建会话，后续运行继续该会话的对话。",
   "99aaad0d39ab4f4c": "首次运行在下方的工作区中创建会话。后续运行在该会话中发送消息，每次使用全新上下文，不包含之前运行的内容。",

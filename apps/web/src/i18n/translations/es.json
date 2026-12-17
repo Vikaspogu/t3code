@@ -21906,6 +21906,7 @@
       }
     ]
   ],
+  "4eee0e126aaba815": "Descartar aviso de reactivación",
   "2e39e8c8279662d7": "Reactivar hilo ahora",
   "a8f30f631e2b010e": "Esperando para sincronizar con su entorno",
   "374dac09151d4578": "Pendiente",
@@ -21929,6 +21930,7 @@
   "4fca00950ff1db87": "Regenerando título",
   "467c8192b9726ba6": "Quitar hilo de resueltos",
   "9e8470dfcf1004d6": "Resolver hilo",
+  "6bf3499c98fc67f2": "Reactivado",
   "a50ebf873ed7e8af": [
     [
       "count",
@@ -24126,28 +24128,6 @@
   "0308bab3285da649": "Snoozed",
   "6a761a00af51bc6b": "Oculto de Te necesitan hasta la hora de aviso",
   "792d38a5c4033412": "Los hilos nuevos y las ejecuciones programadas usan este modelo cuando se agota la cuota del modelo predeterminado. Las ejecuciones programadas también cambian de modelo si el proveedor predeterminado no está disponible.",
-  "5b7a1281653a0d80": "App",
-  "fde218511b9b1000": "Repo",
-  "7cd2738f29f8225d": "Project",
-  "a4ecaa01f335bd40": "Personal",
-  "3bb7fe409381f57b": "System",
-  "853eb02901d7e444": "Other",
-  "9f496c74592a3e1a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [
-          ["count"],
-          " instruction block T3 adds on top of the provider's own system prompt."
-        ],
-        "other": [
-          ["count"],
-          " instruction blocks T3 adds on top of the provider's own system prompt."
-        ]
-      }
-    ]
-  ],
   "fc966a1ad7567084": "Cada ejecución inicia un hilo nuevo en el espacio de trabajo de abajo.",
   "481ffa34c1bb5ab4": "La primera ejecución inicia un hilo en el espacio de trabajo de abajo. Las siguientes continúan esa conversación.",
   "99aaad0d39ab4f4c": "La primera ejecución inicia un hilo en el espacio de trabajo de abajo. Las siguientes publican allí, cada una en una sesión nueva sin el contexto de las anteriores.",
