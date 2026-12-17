@@ -44,6 +44,8 @@ import {
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
   environmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  hosts: [] as Array<{ environmentId: EnvironmentId; label: string; isPrimary: boolean }>,
+  addTargetEnvironments: [] as Array<EnvironmentId | undefined>,
   transitions: [] as Array<OpenItemTransition>,
   sourceHealth: [] as Array<OpenItemSourceHealth>,
   slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
@@ -125,7 +127,14 @@ vi.mock(import("../../state/openItems"), async (original) => {
       enabled: state.environmentIds?.length !== 0,
       loadedEnvironmentIds: state.environmentIds?.slice(0, 1) ?? [environmentId],
       items: useSyncExternalStore(subscribe, () => state.items),
-      itemEnvironmentById: new Map(state.items.map((item) => [item.id, environmentId])),
+      itemEnvironmentById: new Map(
+        state.items.map((item) => [
+          item.id,
+          state.environmentIds === null
+            ? environmentId
+            : (state.environmentIds[0] ?? environmentId),
+        ]),
+      ),
       transitions: state.transitions,
       sourceHealthByEnvironment: new Map([[environmentId, state.sourceHealth]]),
       sourceHealth: state.sourceHealth,
@@ -139,9 +148,11 @@ vi.mock(import("../../state/openItems"), async (original) => {
     useOpenItemsSourceHealthClock: () => state.now,
     useOpenItemActions: () => ({
       canWrite: state.canWrite,
+      addEnvironmentIds: state.canWrite ? [...(state.environmentIds ?? [environmentId])] : [],
       canWriteItem: () => state.canWrite,
-      add: (input: OpenItemAddInput) =>
-        commit([
+      add: (input: OpenItemAddInput, targetEnvironmentId?: EnvironmentId) => {
+        state.addTargetEnvironments.push(targetEnvironmentId);
+        return commit([
           ...state.items,
           {
             id: OpenItemId.make(`item-${state.items.length + 1}`),
@@ -151,11 +162,13 @@ vi.mock(import("../../state/openItems"), async (original) => {
             dueAt: input.dueAt ?? null,
             snoozedUntil: null,
             threadId: input.threadId ?? null,
+            projectId: input.projectId ?? null,
             createdAt: stamp(),
             updatedAt: stamp(),
             closedAt: null,
           },
-        ]),
+        ]);
+      },
       update: ({ id, ...patch }: OpenItemUpdateInput) =>
         commit(
           state.items.map((item) => {
@@ -252,7 +265,7 @@ vi.mock(import("../../state/scheduledTasks"), () => ({
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironmentIdentities: () => [],
+  useEnvironmentIdentities: () => state.hosts,
 }));
 vi.mock(import("../settings/scheduledTasksSettings.logic"), async (original) => ({
   ...(await original()),
@@ -351,6 +364,8 @@ describe("OpenItemsPage", () => {
     state.lastWrite = null;
     state.navigate.mockClear();
     state.copy.mockClear();
+    state.hosts = [];
+    state.addTargetEnvironments = [];
   };
 
   async function openTestEnv(width = 1280, height = 800): Promise<AsyncDisposable> {
@@ -2318,5 +2333,90 @@ describe("OpenItemsPage", () => {
     await expect
       .element(screen.getByRole("button", { name: /Review rollout checklist/ }))
       .toBeVisible();
+  });
+
+  it("adds multiline items with machine and project, edits project in details, and pre-selects it in Ask agent", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    const linuxProjectId = ProjectId.make("proj-linux");
+    state.environmentIds = [primary, remote];
+    state.hosts = [
+      { environmentId: primary, label: "MacBook", isPrimary: true },
+      { environmentId: remote, label: "Linux VM", isPrimary: false },
+    ];
+    state.projects = [
+      {
+        id: linuxProjectId,
+        environmentId: remote,
+        title: "t3code",
+        workspaceRoot: "/workspace/t3code",
+        archivedAt: null,
+      },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    // Defaults to the writable machine that has active projects.
+    await expect
+      .element(screen.getByRole("combobox", { name: "Machine" }))
+      .toHaveTextContent("Linux VM");
+
+    await userEvent.click(screen.getByRole("combobox", { name: "Project" }));
+    await userEvent.click(screen.getByRole("option", { name: "t3code" }));
+
+    const addInput = screen.getByLabelText("New open item");
+    await userEvent.click(addInput);
+    await userEvent.keyboard(
+      "Investigate slow builds{Shift>}{Enter}{/Shift}Check Linux CI cache{Enter}",
+    );
+    await state.lastWrite;
+
+    expect(state.addTargetEnvironments).toEqual([remote]);
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0]?.title).toBe("Investigate slow builds\nCheck Linux CI cache");
+    expect(state.items[0]?.projectId).toBe(linuxProjectId);
+
+    // Detail pane shows machine + project when the item lives on the project's environment.
+    state.environmentIds = [remote];
+    state.items = [makeItem("item-remote", { title: "Check CI", projectId: linuxProjectId })];
+    for (const listener of state.listeners) listener();
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText("Linux VM")).toBeVisible();
+    await expect
+      .element(detail.getByRole("combobox", { name: "Project" }))
+      .toHaveTextContent("t3code");
+
+    // Pre-selects the saved project in Ask agent.
+    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    await expect
+      .element(screen.getByRole("dialog").getByRole("combobox", { name: "Project" }))
+      .toHaveTextContent("t3code");
+    await userEvent.click(screen.getByRole("dialog").getByRole("button", { name: "Cancel" }));
+
+    // Clearing the project persists null.
+    await userEvent.click(detail.getByRole("combobox", { name: "Project" }));
+    await userEvent.click(screen.getByRole("option", { name: "No project" }));
+    await state.lastWrite;
+    expect(state.items[0]?.projectId).toBeNull();
+  });
+
+  it("supports Shift+Enter newlines and Enter to save in the title editor", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("item-1", { title: "Initial title" })];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+
+    const editor = detail.getByLabelText("Open item title");
+    await userEvent.fill(editor, "");
+    await userEvent.click(editor);
+    await userEvent.keyboard("Line one{Shift>}{Enter}{/Shift}Line two{Enter}");
+    await state.lastWrite;
+
+    expect(state.items[0]?.title).toBe("Line one\nLine two");
   });
 });

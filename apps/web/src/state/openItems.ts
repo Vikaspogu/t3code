@@ -61,6 +61,10 @@ const openItemWritePermissionsAtom = environmentAtomList(
   "web-open-item-write-permissions",
   serverEnvironment.updateOpenItem.permissionAtom,
 );
+const openItemAddPermissionsAtom = environmentAtomList(
+  "web-open-item-add-permissions",
+  serverEnvironment.addOpenItem.permissionAtom,
+);
 
 const openItemFailureMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -280,8 +284,12 @@ export function useOpenItemActions(
   const gt = useGT();
   const targetKey = environmentIdsKey(environmentIds);
   const isCurrent = useOpenItemsTargetGuard(targetKey);
-  const canAdd = useAtomValue(serverEnvironment.addOpenItem.permissionAtom(environmentId));
-  const canWrite = canAdd && environmentId !== null && environmentIds.includes(environmentId);
+  const addPermissions = useAtomValue(openItemAddPermissionsAtom(targetKey));
+  const canAddByEnvironment = new Map(
+    environmentIds.map((id, index) => [id, addPermissions[index] === true]),
+  );
+  const addEnvironmentIds = environmentIds.filter((id) => canAddByEnvironment.get(id) === true);
+  const canWrite = addEnvironmentIds.length > 0;
   const writePermissions = useAtomValue(openItemWritePermissionsAtom(targetKey));
   const canWriteByEnvironment = new Map(
     environmentIds.map((id, index) => [id, writePermissions[index] === true]),
@@ -314,11 +322,36 @@ export function useOpenItemActions(
   };
   return {
     canWrite,
+    addEnvironmentIds,
     canWriteItem: (id: OpenItemId) => resolveItemEnvironmentId(id) !== null,
-    add: (input: OpenItemAddInput) =>
-      !canWrite || !isCurrent()
-        ? Promise.resolve(false)
-        : settle(addCommand({ environmentId, input }), gt`Could not add open item`),
+    add: async (input: OpenItemAddInput, targetEnvironmentId?: EnvironmentId) => {
+      const target = targetEnvironmentId ?? environmentId;
+      if (target === null || !canAddByEnvironment.get(target) || !isCurrent()) return false;
+      const result = await addCommand({ environmentId: target, input });
+      if (!isCurrent()) return false;
+      if (result._tag === "Success") {
+        if (input.projectId != null && (result.value.item.projectId ?? null) !== input.projectId) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: gt`Project was not saved`,
+              description: gt`Update this server to attach a project to open items.`,
+            }),
+          );
+        }
+        return true;
+      }
+      if (!isAtomCommandInterrupted(result)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not add open item`,
+            description: openItemFailureMessage(squashAtomCommandFailure(result)),
+          }),
+        );
+      }
+      return false;
+    },
     update: async (input: OpenItemUpdateInput) => {
       const target = resolveItemEnvironmentId(input.id);
       if (target === null || !isCurrent()) return false;
@@ -335,6 +368,19 @@ export function useOpenItemActions(
               type: "error",
               title: gt`Could not move to In progress`,
               description: gt`Update this server to use In progress.`,
+            }),
+          );
+          return false;
+        }
+        if (
+          input.projectId !== undefined &&
+          (result.value.item.projectId ?? null) !== input.projectId
+        ) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Could not update project`,
+              description: gt`Update this server to attach a project to open items.`,
             }),
           );
           return false;
