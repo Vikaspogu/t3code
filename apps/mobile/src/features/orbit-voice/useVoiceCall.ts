@@ -1,10 +1,11 @@
+import { msg } from "gt-react-native";
 import type { ProviderInstanceId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  VoiceCallController,
+  type VoiceCallController,
   type VoiceCallView,
   type VoiceRpc,
 } from "@t3tools/client-runtime/voice";
@@ -13,9 +14,12 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVoiceAvailability } from "./availability";
 import { voiceCommands } from "./commands";
+import { createVoiceControllerRegistry } from "./controllerRegistry";
 
 export function toErrorMessage(error: unknown) {
-  return error instanceof Error && error.message !== "" ? error.message : "Something went wrong";
+  return error instanceof Error && error.message !== ""
+    ? error.message
+    : msg("Something went wrong");
 }
 
 function valueOrThrow<A, E>(result: AtomCommandResult<A, E>): A {
@@ -23,18 +27,7 @@ function valueOrThrow<A, E>(result: AtomCommandResult<A, E>): A {
   return result.value;
 }
 
-// Hook consumers share the app registry but create distinct RPC wrappers.
-const controllers = new Map<string, VoiceCallController>();
-
-export function getVoiceController(target: ScopedThreadRef, rpc: VoiceRpc): VoiceCallController {
-  const key = `${target.environmentId}:${target.threadId}`;
-  let controller = controllers.get(key);
-  if (!controller) {
-    controller = new VoiceCallController(rpc, createMobileVoicePlatform());
-    controllers.set(key, controller);
-  }
-  return controller;
-}
+const getVoiceController = createVoiceControllerRegistry(createMobileVoicePlatform);
 
 function useVoiceRpc(): VoiceRpc {
   const start = useAtomCommand(voiceCommands.start, { reportFailure: false });

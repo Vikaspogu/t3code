@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off cryptoRandomUUID:off globalRandom:off - React Native platform adapter, runs outside an Effect runtime.
+// oxlint-disable effecttsgo/global-date, effecttsgo/crypto-random-uuid, effecttsgo/global-random -- React Native platform adapter, runs outside an Effect runtime.
 import type {
   VoiceAudioSink,
   VoiceCallPlatform,

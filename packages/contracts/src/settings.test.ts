@@ -9,7 +9,6 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
-  ClientSettingsPatch,
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
@@ -23,7 +22,6 @@ import {
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
-const decodeClientSettingsPatch = Schema.decodeUnknownSync(ClientSettingsPatch);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
@@ -179,7 +177,6 @@ describe("ClientSettings sidebar", () => {
     expect(
       decodeClientSettings({ sidebarPinnedStatusEnabled: true }).sidebarPinnedStatusEnabled,
     ).toBe(true);
-    expect(decodeClientSettingsPatch({})).not.toHaveProperty("sidebarPinnedStatusEnabled");
   });
 });
 

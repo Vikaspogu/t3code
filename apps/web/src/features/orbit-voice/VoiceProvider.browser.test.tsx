@@ -4,22 +4,34 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { VoiceContext, VoiceProvider } from "./VoiceProvider";
 
-vi.mock("@effect/atom-react", async (original) => ({
-  ...(await original<typeof import("@effect/atom-react")>()),
-  useAtomValue: () => true,
-}));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
-vi.mock("./commands", () => ({
-  voiceCommands: {
-    start: { permissionAtom: () => null },
-    submit: {},
-    end: {},
-    renewPresence: {},
-    snapshot: {},
-  },
-}));
-
+import { RegistryContext } from "@effect/atom-react";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { environmentSession } from "../../state/session";
 const target = { environmentId: "environment-a", threadId: "thread-a" } as ScopedThreadRef;
+
+function createVoiceRegistry() {
+  const session = environmentSession.sessionStateAtom(target.environmentId);
+  const registry = AtomRegistry.make({
+    initialValues: [
+      Atom.initialValue(
+        session,
+        AsyncResult.success({
+          authenticated: true,
+          scopes: ["orchestration:operate"],
+          auth: {
+            policy: "loopback-browser",
+            bootstrapMethods: ["one-time-token"],
+            sessionMethods: ["browser-session-cookie"],
+            sessionCookieName: "t3_session",
+          },
+        }),
+        { skipInitialRun: true },
+      ),
+    ],
+  });
+  registry.mount(session);
+  return { registry, [Symbol.dispose]: () => registry.dispose() };
+}
 function CallStarter() {
   const voice = useContext(VoiceContext)!;
   return <button onClick={() => void voice.controller.start(target)}>Start</button>;
@@ -33,17 +45,22 @@ it("keeps End reachable on chat home and releases microphone permission that arr
   using _navigator = stubGlobal("navigator", { mediaDevices: { getUserMedia: () => permission } });
   const track = { stop: vi.fn() };
   const stream = { getTracks: () => [track] } as unknown as MediaStream;
+  using state = createVoiceRegistry();
   await using screen = await render(
-    <VoiceProvider showFallback={false}>
-      <CallStarter />
-    </VoiceProvider>,
+    <RegistryContext.Provider value={state.registry}>
+      <VoiceProvider showFallback={false}>
+        <CallStarter />
+      </VoiceProvider>
+    </RegistryContext.Provider>,
   );
   const container = screen.container;
   await act(async () => container.querySelector("button")!.click());
   await screen.rerender(
-    <VoiceProvider showFallback>
-      <div>Choose a thread</div>
-    </VoiceProvider>,
+    <RegistryContext.Provider value={state.registry}>
+      <VoiceProvider showFallback>
+        <div>Choose a thread</div>
+      </VoiceProvider>
+    </RegistryContext.Provider>,
   );
   expect(container.querySelector('a[href="/environment-a/thread-a"]')).not.toBeNull();
   const end = Array.from(container.querySelectorAll("button")).find((button) =>
@@ -79,10 +96,13 @@ it("home Mute pauses the acquired microphone and End releases it while connectin
   using _audio = stubGlobal("Audio", function () {
     return audio;
   });
+  using state = createVoiceRegistry();
   await using screen = await render(
-    <VoiceProvider showFallback>
-      <CallStarter />
-    </VoiceProvider>,
+    <RegistryContext.Provider value={state.registry}>
+      <VoiceProvider showFallback>
+        <CallStarter />
+      </VoiceProvider>
+    </RegistryContext.Provider>,
   );
   const container = screen.container;
   const button = (name: string) => {

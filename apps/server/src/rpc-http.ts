@@ -30,7 +30,7 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
-import { rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
+import { makeRpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -105,6 +105,7 @@ export const layer = Layer.unwrap(
             failEnvironmentAuthInvalid(
               EnvironmentAuth.serverAuthCredentialReason(error),
               EnvironmentAuth.serverAuthDpopFailureReason(error),
+              EnvironmentAuth.serverAuthCredentialFailureReason(error),
             ),
           ),
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
@@ -125,7 +126,13 @@ export const layer = Layer.unwrap(
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
             Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol)),
             Effect.provide(
-              Layer.merge(RpcAuthorization.layer(session.scopes), rpcInstrumentationLayer),
+              Layer.merge(
+                RpcAuthorization.layer(session.scopes),
+                makeRpcInstrumentationLayer({
+                  userAgent: request.headers["user-agent"],
+                  surface: clientAnalyticsProps.surface,
+                }),
+              ),
             ),
             Effect.forkScoped,
           );

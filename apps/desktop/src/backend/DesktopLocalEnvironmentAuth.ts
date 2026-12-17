@@ -71,15 +71,17 @@ export const make = Effect.gen(function* () {
   const pool = yield* DesktopBackendPool.DesktopBackendPool;
   const httpClient = yield* HttpClient.HttpClient;
   const mac = yield* Mac.Mac;
-  const tokenRef = yield* Ref.make(Option.none<string>());
+  const tokenRef = yield* Ref.make(
+    Option.none<{ readonly token: string; readonly expiresAt: number }>(),
+  );
   const mutex = yield* Semaphore.make(1);
 
   const getBearerToken = mutex
     .withPermits(1)(
       Effect.gen(function* () {
         const cached = yield* Ref.get(tokenRef);
-        if (Option.isSome(cached)) {
-          return cached.value;
+        if (Option.isSome(cached) && cached.value.expiresAt > (yield* Clock.currentTimeMillis)) {
+          return cached.value.token;
         }
 
         const instances = yield* pool.list;
@@ -108,7 +110,8 @@ export const make = Effect.gen(function* () {
           if (!(yield* primary.waitForReady(Duration.infinity))) {
             return yield* new DesktopLocalEnvironmentAuthBackendNotConfiguredError();
           }
-          return yield* bootstrapRemoteBearerSession({
+          const requestedAt = yield* Clock.currentTimeMillis;
+          const session = yield* bootstrapRemoteBearerSession({
             httpBaseUrl: config.httpBaseUrl.href,
             credential,
             clientMetadata: {
@@ -116,6 +119,10 @@ export const make = Effect.gen(function* () {
               deviceType: "desktop",
             },
           }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+          return {
+            token: session.access_token,
+            expiresAt: requestedAt + session.expires_in * 1_000,
+          };
         });
         const session = yield* exchange.pipe(
           Effect.retry({
@@ -131,8 +138,8 @@ export const make = Effect.gen(function* () {
               : new DesktopLocalEnvironmentAuthSessionBootstrapError({ cause }),
           ),
         );
-        yield* Ref.set(tokenRef, Option.some(session.access_token));
-        return session.access_token;
+        yield* Ref.set(tokenRef, Option.some(session));
+        return session.token;
       }),
     )
     .pipe(

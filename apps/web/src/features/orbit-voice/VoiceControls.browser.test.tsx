@@ -19,52 +19,24 @@ import {
   type VoicePeerConnection,
   type VoiceRpc,
 } from "@t3tools/client-runtime/voice";
+import { RegistryContext } from "@effect/atom-react";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { Option } from "effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { CODEX_PROVIDER, makeServerConfig } from "../../../test/fakeEnvironment";
+import { environmentCatalog } from "../../connection/catalog";
+import { serverEnvironment } from "../../state/server";
+import { environmentThreadShells } from "../../state/threads";
+import { makeThreadFixture } from "../../test-fixtures";
+import { voiceCommands } from "./commands";
 
-const availability = vi.hoisted(() => ({
+const available = {
   config: true,
   driver: "codex",
   enabled: true,
   permitted: true,
   codexEnabled: true,
-}));
-vi.mock("@effect/atom-react", async (original) => ({
-  ...(await original<typeof import("@effect/atom-react")>()),
-  useAtomValue: (atom: string) =>
-    atom === "permission"
-      ? availability.permitted
-      : availability.config
-        ? {
-            providers: [
-              { instanceId: "codex", driver: availability.driver, enabled: availability.enabled },
-              ...(availability.driver === "pi"
-                ? [
-                    {
-                      instanceId: "codex-speech",
-                      driver: "codex",
-                      enabled: availability.codexEnabled,
-                    },
-                  ]
-                : []),
-            ],
-          }
-        : null,
-}));
-vi.mock("../../state/server", () => ({
-  serverEnvironment: { configValueAtom: () => "config" },
-}));
-vi.mock("../../state/entities", () => ({
-  useThreadShell: (target: ScopedThreadRef) => ({
-    title: target.threadId === "thread-a" ? "Build the app" : "Another project",
-    providerInstanceId: "codex",
-  }),
-}));
-vi.mock("../../state/environments", () => ({
-  useEnvironment: (id: string) => ({
-    label: id === "environment-a" ? "Work laptop" : "Other server",
-  }),
-}));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
-vi.mock("./commands", () => ({ voiceCommands: { start: { permissionAtom: () => "permission" } } }));
+};
 const target = { environmentId: "environment-a", threadId: "thread-a" } as ScopedThreadRef;
 const otherTarget = { environmentId: "environment-b", threadId: "thread-b" } as ScopedThreadRef;
 const initial: OrbitVoiceSnapshot = {
@@ -79,18 +51,35 @@ const initial: OrbitVoiceSnapshot = {
   routing: false,
 };
 const startedAt = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
-function setup() {
-  Object.assign(availability, {
-    config: true,
-    driver: "codex",
-    enabled: true,
-    codexEnabled: true,
-    permitted: true,
-  });
+
+function voiceEnvironmentValues(ref: ScopedThreadRef, title: string, options: typeof available) {
+  const providers = [
+    { ...CODEX_PROVIDER, driver: options.driver, enabled: options.enabled },
+    ...(options.driver === "pi"
+      ? [{ ...CODEX_PROVIDER, instanceId: "codex-speech", enabled: options.codexEnabled }]
+      : []),
+  ];
+  return [
+    Atom.initialValue(
+      serverEnvironment.configValueAtom(ref.environmentId),
+      options.config ? makeServerConfig(providers) : null,
+    ),
+    Atom.initialValue(
+      environmentThreadShells.threadShellAtom(ref),
+      makeThreadFixture({ environmentId: ref.environmentId, id: ref.threadId, title }),
+    ),
+    Atom.initialValue(voiceCommands.start.permissionAtom(ref.environmentId), options.permitted),
+  ];
 }
 
 async function mount(
-  options: { composerOnly?: boolean; callBar?: boolean; snapshot?: OrbitVoiceSnapshot } = {},
+  options: {
+    composerOnly?: boolean;
+    callBar?: boolean;
+    snapshot?: OrbitVoiceSnapshot;
+    availability?: Partial<typeof available>;
+    otherDriver?: string;
+  } = {},
 ) {
   const track = { enabled: true, stop: vi.fn(), onended: null };
   const stream = {
@@ -136,16 +125,61 @@ async function mount(
   } satisfies VoiceCallPlatform;
   const controller = new VoiceCallController(rpc, browser);
   await using stack = new AsyncDisposableStack();
+  const initialValues = [
+    Atom.initialValue(
+      environmentCatalog.catalogAtom,
+      AsyncResult.success({
+        isReady: true,
+        entries: new Map(
+          (
+            [
+              [target.environmentId, "Work laptop"],
+              [otherTarget.environmentId, "Other server"],
+            ] as const
+          ).map(
+            ([id, label]) =>
+              [
+                id,
+                {
+                  target: new PrimaryConnectionTarget({
+                    environmentId: id,
+                    label,
+                    httpBaseUrl: "http://localhost",
+                    wsBaseUrl: "ws://localhost/ws",
+                  }),
+                  profile: Option.none(),
+                  enabled: false,
+                },
+              ] as const,
+          ),
+        ),
+      }),
+      { skipInitialRun: true },
+    ),
+    ...voiceEnvironmentValues(target, "Build the app", {
+      ...available,
+      ...options.availability,
+    }),
+    ...voiceEnvironmentValues(otherTarget, "Another project", {
+      ...available,
+      driver: options.otherDriver ?? available.driver,
+    }),
+  ];
+  const registry = AtomRegistry.make({ initialValues });
+  registry.mount(environmentCatalog.catalogAtom);
+  stack.defer(() => registry.dispose());
   const opened = vi.fn();
   function Harness({ selected }: { selected: ScopedThreadRef }) {
     const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
     const [conversationExpanded, setConversationExpanded] = useState(true);
     return (
-      <VoiceContext value={{ controller, view, conversationExpanded, setConversationExpanded }}>
-        <VoiceButton target={selected} onOpen={opened} />
-        {!options.composerOnly ? <VoicePanel target={selected} /> : null}
-        {options.callBar ? <VoiceCallBar target={selected} onOpen={opened} /> : null}
-      </VoiceContext>
+      <RegistryContext.Provider value={registry}>
+        <VoiceContext value={{ controller, view, conversationExpanded, setConversationExpanded }}>
+          <VoiceButton target={selected} onOpen={opened} />
+          {!options.composerOnly ? <VoicePanel target={selected} /> : null}
+          {options.callBar ? <VoiceCallBar target={selected} onOpen={opened} /> : null}
+        </VoiceContext>
+      </RegistryContext.Provider>
     );
   }
   const screen = stack.use(await render(<Harness selected={target} />));
@@ -217,9 +251,7 @@ it.each([
 ])(
   "opens the unavailable explanation without requesting microphone access: %j",
   async (change, reason) => {
-    setup();
-    Object.assign(availability, change);
-    await using ui = await mount();
+    await using ui = await mount({ availability: change });
     await ui.click("Voice unavailable");
     expect(ui.opened).toHaveBeenCalledOnce();
     expect(ui.container.textContent).toContain(reason);
@@ -229,7 +261,6 @@ it.each([
 );
 
 it("composer End releases media while routing is pending and ignores its late reply", async () => {
-  setup();
   await using ui = await mount({ composerOnly: true });
   await ui.start();
   let finish!: (snapshot: OrbitVoiceSnapshot) => void;
@@ -248,7 +279,6 @@ it("composer End releases media while routing is pending and ignores its late re
 });
 
 it("folding the conversation preserves capture and new captions until it is reopened", async () => {
-  setup();
   await using ui = await mount({
     snapshot: { ...initial, captions: [{ sequence: 1, role: "user", text: "First request" }] },
   });
@@ -273,7 +303,6 @@ it("folding the conversation preserves capture and new captions until it is reop
 });
 
 it("preserves manual caption reading and follows new sequence entries at the retention limit", async () => {
-  setup();
   const captions = Array.from({ length: 256 }, (_, index) => ({
     sequence: index,
     role: "user" as const,
@@ -308,7 +337,6 @@ it("preserves manual caption reading and follows new sequence entries at the ret
 });
 
 it("shows connected warnings separately from microphone state and keeps the terminal reason", async () => {
-  setup();
   await using ui = await mount();
   await ui.start();
   await ui.deliver({
@@ -332,8 +360,8 @@ it("shows connected warnings separately from microphone state and keeps the term
 });
 
 it("keeps the call destination and labels accepted work as history after End", async () => {
-  setup();
   await using ui = await mount({
+    otherDriver: "claudeAgent",
     snapshot: {
       ...initial,
       tasks: [
@@ -352,7 +380,6 @@ it("keeps the call destination and labels accepted work as history after End", a
     },
   });
   await ui.start();
-  availability.driver = "claude";
   await ui.render(otherTarget);
   await ui.click("Mute");
   expect(ui.track.enabled).toBe(false);
@@ -367,7 +394,6 @@ it("keeps the call destination and labels accepted work as history after End", a
 });
 
 it("keeps a waiting task visible when a later task is complete without changing microphone state", async () => {
-  setup();
   await using ui = await mount({
     snapshot: {
       ...initial,
@@ -407,7 +433,6 @@ it("keeps a waiting task visible when a later task is complete without changing 
 });
 
 it("recovers blocked speaker playback without pausing microphone capture", async () => {
-  setup();
   await using ui = await mount();
   await ui.start();
   ui.audio.play.mockRejectedValueOnce(new Error("Autoplay blocked"));
@@ -421,7 +446,6 @@ it("recovers blocked speaker playback without pausing microphone capture", async
   expect(ui.track.stop).not.toHaveBeenCalled();
 });
 it("shows a working timer and thinking status while a task runs", async () => {
-  setup();
   await using ui = await mount({
     snapshot: {
       ...initial,
@@ -452,7 +476,6 @@ it("shows a working timer and thinking status while a task runs", async () => {
 });
 
 it("shows the call timer, thread subtitle, task activity, and completed steps", async () => {
-  setup();
   await using ui = await mount({
     snapshot: {
       ...initial,
@@ -480,7 +503,6 @@ it("shows the call timer, thread subtitle, task activity, and completed steps", 
 });
 
 it("shows a static completed duration for a finished task", async () => {
-  setup();
   await using ui = await mount({
     snapshot: {
       ...initial,
@@ -504,7 +526,6 @@ it("shows a static completed duration for a finished task", async () => {
 });
 
 it("shows a slim call bar with mute and end for the active thread", async () => {
-  setup();
   await using ui = await mount({
     callBar: true,
     snapshot: {

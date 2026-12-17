@@ -1,4 +1,5 @@
-// @effect-diagnostics globalTimers:off globalDate:off - WebRTC call controller, runs outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- WebRTC call controller, runs outside an Effect runtime.
+import { msg } from "gt-i18n";
 import type {
   OrbitVoiceSnapshot,
   OrbitVoiceStartInput,
@@ -140,19 +141,19 @@ export interface VoiceCallView {
 export function voiceCallStatus(view: VoiceCallView) {
   switch (view.state) {
     case "starting":
-      return view.microphone ? "Connecting…" : "Allow microphone access";
+      return view.microphone ? msg("Connecting…") : msg("Allow microphone access");
     case "connected":
       return view.muted
-        ? "Microphone muted"
+        ? msg("Microphone muted")
         : view.activity === "thinking"
-          ? "Codex is thinking…"
-          : "Listening…";
+          ? msg("Codex is thinking…")
+          : msg("Listening…");
     case "error":
-      return "Call interrupted";
+      return msg("Call interrupted");
     case "ended":
-      return "Call ended";
+      return msg("Call ended");
     case "idle":
-      return "Voice with Codex";
+      return msg("Voice with Codex");
   }
 }
 
@@ -173,17 +174,17 @@ export function selectVoiceTask(tasks: readonly OrbitVoiceTask[]): OrbitVoiceTas
 export function voiceTaskStatusLabel(state: OrbitVoiceTask["state"]): string {
   switch (state) {
     case "queued":
-      return "Queued";
+      return msg("Queued");
     case "working":
-      return "Working in this thread";
+      return msg("Working in this thread");
     case "waiting":
-      return "Needs attention in the thread";
+      return msg("Needs attention in the thread");
     case "completed":
-      return "Task completed";
+      return msg("Task completed");
     case "failed":
-      return "Task failed";
+      return msg("Task failed");
     case "cancelled":
-      return "Task cancelled";
+      return msg("Task cancelled");
   }
 }
 

@@ -17,22 +17,29 @@ export class ElectronMediaProxyError extends Schema.TaggedError<ElectronMediaPro
   { cause: Schema.Defect() },
 ) {}
 
-export const layer = Layer.effect(
-  ElectronMediaSession,
-  Effect.gen(function* () {
-    yield* (yield* ElectronApp.ElectronApp).whenReady;
-    const { port } = yield* publicProxy;
-    const session = Electron.session.fromPartition("t3-public-media", { cache: false });
-    yield* Effect.tryPromise({
-      try: () =>
-        session.setProxy({
-          mode: "fixed_servers",
-          proxyRules: `socks5://127.0.0.1:${port}`,
-          proxyBypassRules: "<-loopback>",
-        }),
-      catch: (cause) => new ElectronMediaProxyError({ cause }),
-    });
-    yield* Effect.addFinalizer(() => Effect.promise(() => session.closeAllConnections()));
-    return ElectronMediaSession.of({ fetch: (url, options) => session.fetch(url, options) });
-  }),
-);
+export const layerWithPartition = (
+  fromPartition: (
+    ...args: Parameters<typeof Electron.session.fromPartition>
+  ) => Pick<Electron.Session, "fetch" | "setProxy" | "closeAllConnections">,
+) =>
+  Layer.effect(
+    ElectronMediaSession,
+    Effect.gen(function* () {
+      yield* (yield* ElectronApp.ElectronApp).whenReady;
+      const { port } = yield* publicProxy;
+      const session = fromPartition("t3-public-media", { cache: false });
+      yield* Effect.tryPromise({
+        try: () =>
+          session.setProxy({
+            mode: "fixed_servers",
+            proxyRules: `socks5://127.0.0.1:${port}`,
+            proxyBypassRules: "<-loopback>",
+          }),
+        catch: (cause) => new ElectronMediaProxyError({ cause }),
+      });
+      yield* Effect.addFinalizer(() => Effect.promise(() => session.closeAllConnections()));
+      return ElectronMediaSession.of({ fetch: (url, options) => session.fetch(url, options) });
+    }),
+  );
+
+export const layer = layerWithPartition((...args) => Electron.session.fromPartition(...args));
