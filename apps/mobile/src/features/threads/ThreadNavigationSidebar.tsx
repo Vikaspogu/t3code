@@ -87,8 +87,6 @@ import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useFabScroll } from "../home/FabScrollContext";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
-import { WorkspaceOpenItemsRow } from "../layout/workspace/WorkspaceOpenItemsRow";
-import { openItemsEnabledAtom } from "../open-items/open-items-state";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
@@ -370,7 +368,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     sidebarPinnedStatusEnabled,
     options.selectedEnvironmentId,
   );
-  const openItemsEnabled = useAtomValue(openItemsEnabledAtom);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -897,7 +894,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     listItems.length > 0 &&
     !catalogState.isLoadingConnections &&
     threadListLayout.conversationCounts?.[conversation!.filter.lens] === 0;
-  const conversationFilterRow =
+  const conversationFilters =
     conversation &&
     threadListLayout.conversationCounts &&
     (hasConversations || conversation.filter.lens !== "all") ? (
@@ -922,14 +919,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         ) : null}
       </>
     ) : undefined;
-  const conversationFilters = openItemsEnabled ? (
-    <>
-      <WorkspaceOpenItemsRow />
-      {conversationFilterRow}
-    </>
-  ) : (
-    conversationFilterRow
-  );
   const header = (
     <WorkspaceListHeader
       accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}

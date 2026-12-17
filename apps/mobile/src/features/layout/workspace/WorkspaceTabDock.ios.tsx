@@ -1,11 +1,14 @@
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
+import { useGT } from "gt-react-native";
+import { use } from "react";
 import { View, useWindowDimensions, type NativeSyntheticEvent, type ViewProps } from "react-native";
 import { useControlTheme } from "../../../components/ui/useControlTheme";
 import { nativeSidebarColumnWidth } from "../../../lib/layout";
 import { useDeviceType } from "../../../native/native-layout-metrics";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { OpenItemsBadgeContext } from "./OpenItemsBadgeProvider";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
@@ -14,6 +17,8 @@ import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 const NativeSidebarTabBar = requireNativeView<
   ViewProps & {
     tabs: readonly string[];
+    openItemsLabel: string;
+    openItemsBadge: string;
     selectedTab: string;
     selectedColor: string;
     appearance: string;
@@ -25,11 +30,16 @@ const NativeSidebarTabBar = requireNativeView<
   }
 >("T3NativeControls", "SidebarTabBar");
 
+// Reserve the same compose slot as the native bar, including when the button is hidden.
+const DOCK = { minWidth: 280, tab: 48, compose: 64, left: 8, right: 12 };
+
 /**
  * The workspace tab bar wherever it's drawn. A sidebar column hosts it so it slides with the
  * column; over a page the window hosts it at the column's width, so both draw the same bar.
  */
 export function WorkspaceTabDock(props: { readonly placement: "column" | "window" }) {
+  const gt = useGT();
+  const openItemsBadge = use(OpenItemsBadgeContext);
   const workspace = useWorkspaceTabs()!;
   const { layout } = useAdaptiveWorkspaceLayout();
   const deviceType = useDeviceType();
@@ -46,11 +56,15 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
   const sidebarPicker = useSidebarWorkspaceTabs() === "picker";
   const sidebarCompose = sidebarPicker || (deviceType === "pad" && layout.usesSplitView);
   const onCompose = compact || sidebarCompose ? compose?.onPress : undefined;
+  const dockWidth = Math.max(
+    DOCK.minWidth,
+    tabs.length * DOCK.tab + DOCK.compose + DOCK.left + DOCK.right,
+  );
   const width =
     props.placement === "column"
       ? undefined
       : deviceType === "pad" && compact
-        ? Math.min(280, windowWidth)
+        ? Math.min(dockWidth, windowWidth)
         : layout.usesSplitView
           ? nativeSidebarColumnWidth(layout)
           : windowWidth;
@@ -70,6 +84,8 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
       <NativeSidebarTabBar
         key={tabBarKey}
         tabs={tabs}
+        openItemsLabel={gt`Open items`}
+        openItemsBadge={openItemsBadge ?? ""}
         selectedTab={selectedNavigationTab(
           order,
           workspace.state.selectedTab,
@@ -90,9 +106,13 @@ export function WorkspaceTabDock(props: { readonly placement: "column" | "window
         style={{
           position: "absolute",
           bottom: 0,
-          left: compact ? 8 : 0,
-          maxWidth: layout.variant === "medium" && !sidebarCompose ? 280 : undefined,
-          right: compact ? 12 + (onCompose ? 0 : 64) : sidebarCompose && !onCompose ? 74 : 0,
+          left: compact ? DOCK.left : 0,
+          maxWidth: layout.variant === "medium" && !sidebarCompose ? dockWidth : undefined,
+          right: compact
+            ? DOCK.right + (onCompose ? 0 : DOCK.compose)
+            : sidebarCompose && !onCompose
+              ? 74
+              : 0,
           height: 128,
         }}
       />

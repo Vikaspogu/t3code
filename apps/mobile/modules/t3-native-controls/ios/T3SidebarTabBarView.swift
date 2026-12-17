@@ -44,6 +44,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     didSet { if tabs != oldValue { updateItems() } }
   }
   var selectedTab = "threads" { didSet { updateSelection() } }
+  var openItemsLabel = "Open items" {
+    didSet { itemsByTab["openItems"]?.accessibilityLabel = openItemsLabel }
+  }
+  var openItemsBadge = "" {
+    didSet { itemsByTab["openItems"]?.badgeValue = openItemsBadge.isEmpty ? nil : openItemsBadge }
+  }
   var selectedColor: UIColor = .systemBlue { didSet { tabBar.tintColor = selectedColor } }
   var compact = false {
     didSet {
@@ -113,12 +119,12 @@ final class T3SidebarTabBarView: ExpoView, UITabBarDelegate {
     let pullRequestIcon = UIImage(named: "pull-request", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let labels = [
       "threads": "Chats", "pullRequests": "PRs", "issues": "Issues", "workflows": "Workflows",
-      "usage": "Usage", "settings": "Settings",
+      "usage": "Usage", "openItems": openItemsLabel, "settings": "Settings",
     ]
     let issueIcon = UIImage(named: "issue", in: iconBundle, compatibleWith: nil)?.withRenderingMode(.alwaysTemplate)
     let symbols = [
       "threads": "text.bubble", "workflows": "point.3.connected.trianglepath.dotted",
-      "usage": "chart.bar.xaxis", "settings": "gearshape",
+      "usage": "chart.bar.xaxis", "openItems": "checkmark.circle", "settings": "gearshape",
     ]
     for (tab, label) in labels {
       let icon = tab == "pullRequests" ? pullRequestIcon : tab == "issues" ? issueIcon : UIImage(systemName: symbols[tab] ?? "circle")

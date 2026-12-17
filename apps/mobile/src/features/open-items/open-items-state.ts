@@ -85,9 +85,11 @@ export const openItemsEnabledAtom = Atom.make((get) => {
       ).length > 0
     );
   }
+  if (scope.status !== "ready") return false;
+  if (scope.selection === null) return get(openItemsEnvironmentIdsAtom).length > 0;
+  const config = get(environmentServerConfigsAtom).get(scope.selection);
   return (
-    scope.status === "ready" &&
-    (scope.selection !== null || get(openItemsEnvironmentIdsAtom).length > 0)
+    config?.settings.openItemsEnabled ?? !get(connectedEnvironmentIdsAtom).includes(scope.selection)
   );
 }).pipe(Atom.withLabel("mobile:open-items:enabled"));
 

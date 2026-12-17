@@ -54,8 +54,6 @@ import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmptyDetail";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
-import { WorkspaceOpenItemsRow } from "../layout/workspace/WorkspaceOpenItemsRow";
-import { openItemsEnabledAtom } from "../open-items/open-items-state";
 import { buildHomeListFilterMenuItems, homeListFilterEnvironments } from "./home-list-filter-menu";
 
 export function HomeRouteScreen() {
@@ -63,7 +61,6 @@ export function HomeRouteScreen() {
   const m = useMessages();
   const nativePrimaryColumn = use(NativePrimaryColumnContext);
   const { layout, setPrimarySidebarSearchQuery, startNewTask } = useAdaptiveWorkspaceLayout();
-  const openItemsEnabled = useAtomValue(openItemsEnabledAtom);
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
@@ -239,7 +236,6 @@ export function HomeRouteScreen() {
         bulkActions={threadListActions}
         catalogState={catalogState}
         environments={environments}
-        listHeader={openItemsEnabled ? <WorkspaceOpenItemsRow /> : null}
         onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
         onArchiveThread={archiveThread}
         onDeleteThread={confirmDeleteThread}

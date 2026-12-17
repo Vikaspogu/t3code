@@ -1,6 +1,12 @@
 import { msg, type Msg } from "gt-react-native";
 
-export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
+export const NAVIGATION_TAB_ORDER = [
+  "threads",
+  "pullRequests",
+  "issues",
+  "usage",
+  "openItems",
+] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
@@ -30,9 +36,12 @@ export function effectiveHiddenNavigationTabs(
   saved: readonly unknown[] | undefined,
   selected: NavigationTab,
   last: unknown,
+  openItemsEnabled = false,
 ) {
   const hidden = resolveHiddenNavigationTabs(saved);
-  return [...hidden, sharedSlotAbsentee(selected, last, hidden)];
+  const excluded = [...hidden, sharedSlotAbsentee(selected, last, hidden)];
+  if (!openItemsEnabled) excluded.push("openItems");
+  return excluded;
 }
 
 export function navigationCustomizationAvailable(
@@ -47,6 +56,7 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
+  openItems: msg`Open items`,
 };
 
 function isNavigationTab(value: unknown): value is NavigationTab {

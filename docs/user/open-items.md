@@ -4,7 +4,7 @@ Open items is a personal list of follow-ups across your T3 Code threads and conn
 
 ## Turn it on
 
-In **Settings → General**, turn on **Open items** for the environment you want to use. Open the list from the sidebar.
+In **Settings → General**, turn on **Open items** for the environment you want to use. On mobile, tap the checkmark next to **Settings**. On web and desktop, open the list from the sidebar.
 
 If you use several environments, choose **Open items on this device** in General settings or in **Settings → Environments** on mobile. Your list, badge and Open items notifications follow that choice. If the environment goes offline, reconnect or choose another. Existing combined lists stay combined until you choose an environment.
 

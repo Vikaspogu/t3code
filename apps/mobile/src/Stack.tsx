@@ -153,7 +153,6 @@ import { SettingsProjectOverviewRouteScreen } from "./features/settings/Settings
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
-import { OpenItemsRouteScreen, OpenItemsSheet } from "./features/open-items/OpenItemsRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
@@ -229,7 +228,6 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   NewTaskRepositories: msg("Repositories"),
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
-  OpenItems: msg`Open items`,
   WorkflowRun: msg({ context: "noun, page title for one workflow run" })`Run`,
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
@@ -822,14 +820,6 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ThreadQueue: createNativeStackScreen({
       screen: ThreadQueueSheet,
-      options: sheetRoute({ detent: 0.65, androidMaxDetent: 0.95 }),
-    }),
-    OpenItems: createNativeStackScreen({
-      screen: OpenItemsRouteScreen,
-      options: pageRoute(),
-    }),
-    OpenItemsSheet: createNativeStackScreen({
-      screen: OpenItemsSheet,
       options: sheetRoute({ detent: 0.65, androidMaxDetent: 0.95 }),
     }),
     WorkflowRun: createNativeStackScreen({

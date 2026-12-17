@@ -4,6 +4,8 @@ import { createContext, use, useMemo, useState, type Dispatch, type ReactNode } 
 
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { openItemsEnabledAtom } from "../../open-items/open-items-state";
+import { OpenItemsBadgeProvider } from "./OpenItemsBadgeProvider";
 import {
   isSharedSlotTab,
   effectiveHiddenNavigationTabs,
@@ -62,6 +64,7 @@ type MobilePreferencesResult = Atom.Type<typeof mobilePreferencesAtom>;
 function resolveWorkspaceTabsSelection(
   state: WorkspaceTabsState,
   preferences: MobilePreferencesResult,
+  openItemsEnabled: boolean,
 ): WorkspaceTabsState {
   const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const order = resolveWorkspaceTabOrder(saved?.navigationTabOrder);
@@ -69,6 +72,7 @@ function resolveWorkspaceTabsSelection(
     saved?.hiddenNavigationTabs,
     state.selectedTab,
     saved?.sharedSlotTab,
+    openItemsEnabled,
   );
   const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
   return selected && selected !== state.selectedTab
@@ -86,12 +90,17 @@ function createWorkspaceTabsModel(selectedTab?: WorkspaceTab) {
     issues: 0,
     workflows: 0,
     usage: 0,
+    openItems: 0,
     settings: 0,
   };
   return {
     stored,
     resolved: Atom.make((get) =>
-      resolveWorkspaceTabsSelection(get(stored), get(mobilePreferencesAtom)),
+      resolveWorkspaceTabsSelection(
+        get(stored),
+        get(mobilePreferencesAtom),
+        get(openItemsEnabledAtom),
+      ),
     ),
     getScrollOffset: (tab: WorkspaceSearchTab) => scrollOffsets[tab],
     recordScrollOffset: (tab: WorkspaceSearchTab, offset: number) => {
@@ -128,5 +137,9 @@ export function WorkspaceTabsProvider(props: {
       dispatch({ type: "cancel", tab });
     },
   };
-  return <WorkspaceTabsContext value={context}>{props.children}</WorkspaceTabsContext>;
+  return (
+    <WorkspaceTabsContext value={context}>
+      <OpenItemsBadgeProvider>{props.children}</OpenItemsBadgeProvider>
+    </WorkspaceTabsContext>
+  );
 }

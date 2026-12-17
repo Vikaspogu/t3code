@@ -142,7 +142,8 @@ function WorkspaceRootContent() {
                 : 16
               : WORKSPACE_DOCK.height + WORKSPACE_DOCK.bottomGap + 16);
   const sectionCompose = useSectionHeaderCompose();
-  const usageComposeButton =
+  const pageHeader = state.selectedTab === "usage" || state.selectedTab === "openItems";
+  const pageComposeButton =
     sectionCompose !== null ? (
       <Toolbar.Button
         identifier="workspace-compose"
@@ -193,8 +194,7 @@ function WorkspaceRootContent() {
           }}
         />
         <SafeAreaInsetsContext value={compactTabs ? { ...insets, bottom: 0 } : insets}>
-          {/* Usage draws its own header, and skips its body itself. */}
-          {headerOnly && (settingsOpen || state.selectedTab !== "usage") ? null : settingsOpen ? (
+          {headerOnly && (settingsOpen || !pageHeader) ? null : settingsOpen ? (
             <WorkspaceSettingsList />
           ) : enabled.length === 0 ? (
             <WorkspaceNoTabs />
@@ -207,7 +207,7 @@ function WorkspaceRootContent() {
           ) : (
             <WorkspaceExtraTab
               tab={state.selectedTab}
-              headerTrailing={state.selectedTab === "usage" ? usageComposeButton : undefined}
+              headerTrailing={pageHeader ? pageComposeButton : undefined}
             />
           )}
         </SafeAreaInsetsContext>
@@ -218,7 +218,7 @@ function WorkspaceRootContent() {
           workspaceUsesColumns(state.selectedTab) ? (
           <WorkspaceToolbar sidebar={sidebarNavigation} onNewTask={startNewTask} />
         ) : (
-          <WorkspaceSectionToolbar showCompose={state.selectedTab !== "usage"} />
+          <WorkspaceSectionToolbar showCompose={!pageHeader} />
         )}
       </View>
     </WorkspaceTabsContext>
