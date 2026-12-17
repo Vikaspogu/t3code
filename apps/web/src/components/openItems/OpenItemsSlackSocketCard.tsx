@@ -292,28 +292,45 @@ export function OpenItemsSlackSocketSection({
                     {gt`Off`}
                   </Badge>
                 )}
-                <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                  {layout === "popover" ? (
-                    canConfigure ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          onNavigate?.();
-                          void navigate({ to: "/open-items" });
-                        }}
-                      >
-                        <Settings2Icon aria-hidden />
-                        {state === "disabled" ? gt`Set up` : gt`Manage`}
-                      </Button>
-                    ) : null
-                  ) : state === "disabled" ? (
-                    canConfigure ? (
-                      <Button size="xs" variant="outline" onClick={() => openDialog(envId)}>
-                        <PlugIcon aria-hidden />
-                        {gt`Connect Slack`}
-                      </Button>
-                    ) : null
+                {layout === "popover" && canConfigure ? (
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        onNavigate?.();
+                        void navigate({ to: "/open-items" });
+                      }}
+                    >
+                      <Settings2Icon aria-hidden />
+                      {state === "disabled" ? gt`Set up` : gt`Manage`}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+              {detailParts.length > 0 ? (
+                <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
+                  {detailParts.join(" · ")}
+                </p>
+              ) : null}
+              {status?.lastError ? (
+                <p
+                  className={cn(
+                    "line-clamp-2 pl-5.5 text-xs",
+                    isErrorState ? "text-destructive-foreground" : "text-warning-foreground",
+                  )}
+                >
+                  {status.lastError}
+                </p>
+              ) : null}
+              {layout === "page" &&
+              (state === "disabled" ? canConfigure : canConfigure || canDisconnect) ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 pl-5.5">
+                  {state === "disabled" ? (
+                    <Button size="xs" variant="outline" onClick={() => openDialog(envId)}>
+                      <PlugIcon aria-hidden />
+                      {gt`Connect Slack`}
+                    </Button>
                   ) : (
                     <>
                       {canConfigure ? (
@@ -336,21 +353,6 @@ export function OpenItemsSlackSocketSection({
                     </>
                   )}
                 </div>
-              </div>
-              {detailParts.length > 0 ? (
-                <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
-                  {detailParts.join(" · ")}
-                </p>
-              ) : null}
-              {status?.lastError ? (
-                <p
-                  className={cn(
-                    "line-clamp-2 pl-5.5 text-xs",
-                    isErrorState ? "text-destructive-foreground" : "text-warning-foreground",
-                  )}
-                >
-                  {status.lastError}
-                </p>
               ) : null}
             </li>
           );

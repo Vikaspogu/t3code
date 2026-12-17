@@ -67,6 +67,7 @@ const state = vi.hoisted(() => ({
     title: string;
     workspaceRoot: string;
     archivedAt: null;
+    isScratch?: true;
     repositoryIdentity?: {
       canonicalKey: string;
       locator: { remoteName: string; remoteUrl: string };
@@ -1271,6 +1272,36 @@ describe("OpenItemsPage", () => {
         }),
       }),
     );
+  });
+
+  it("explains a scratch-only host instead of offering scratch or another host's projects", async () => {
+    await using _env = await openTestEnv();
+    state.items = [makeItem("scratch-only", { title: "Review a draft" })];
+    state.projects = [
+      {
+        id: ProjectId.make("scratch"),
+        environmentId: EnvironmentId.make("primary"),
+        title: "No project",
+        workspaceRoot: "/scratch",
+        archivedAt: null,
+        isScratch: true,
+      },
+      {
+        id: ProjectId.make("remote"),
+        environmentId: EnvironmentId.make("other"),
+        title: "Other project",
+        workspaceRoot: "/other",
+        archivedAt: null,
+      },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    await expect.element(draft.getByRole("combobox", { name: "Project" })).toBeDisabled();
+    await expect
+      .element(draft.getByText("Add a project from the sidebar or start without one."))
+      .toBeVisible();
+    await expect.element(draft.getByText("primary")).toBeVisible();
   });
 
   it("keeps Ask agent supervised on servers that do not advertise selectable permissions", async () => {

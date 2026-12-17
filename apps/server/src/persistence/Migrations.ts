@@ -158,22 +158,23 @@ import Migration0139 from "./Migrations/139_OpenItemSlackEvents.ts";
 import Migration0140 from "./Migrations/140_OpenItemWork.ts";
 import Migration0141 from "./Migrations/141_OpenItemInProgress.ts";
 import Migration0142 from "./Migrations/142_OpenItemsCustomSources.ts";
-import Migration0143 from "./Migrations/143_RefreshLinkLabelSearchText.ts";
-import Migration0144 from "./Migrations/144_ScheduledTaskGateScript.ts";
-import Migration0145 from "./Migrations/145_DropUnusedNodeAndTurnItemIndexes.ts";
-import Migration0146 from "./Migrations/146_EffectClaimIndex.ts";
-import Migration0147 from "./Migrations/147_ActiveShellIndexDelegatedFrom.ts";
-import Migration0148 from "./Migrations/148_TurnItemFoldPlanningIndexes.ts";
-import Migration0149 from "./Migrations/149_LimitRecoveryWakeIndex.ts";
-import Migration0150 from "./Migrations/150_PendingHandoffIndex.ts";
-import Migration0151 from "./Migrations/151_ThreadWorktreeLookupIndex.ts";
-import Migration0152 from "./Migrations/152_IssueThreadIndex.ts";
-import Migration0153 from "./Migrations/153_ScheduledTaskSendMode.ts";
-import Migration0154 from "./Migrations/154_SubagentResultTransferIndex.ts";
-import Migration0155 from "./Migrations/155_EffectOutboxPruneIndex.ts";
-import Migration0156 from "./Migrations/156_WorkflowStepThreadIndex.ts";
-import Migration0157 from "./Migrations/157_HomeWidgets.ts";
-import Migration0158 from "./Migrations/158_HomeWidgetInlineWorkOutput.ts";
+import Migration0143 from "./Migrations/143_OpenItemSlackThreads.ts";
+import Migration0144 from "./Migrations/144_RefreshLinkLabelSearchText.ts";
+import Migration0145 from "./Migrations/145_ScheduledTaskGateScript.ts";
+import Migration0146 from "./Migrations/146_DropUnusedNodeAndTurnItemIndexes.ts";
+import Migration0147 from "./Migrations/147_EffectClaimIndex.ts";
+import Migration0148 from "./Migrations/148_ActiveShellIndexDelegatedFrom.ts";
+import Migration0149 from "./Migrations/149_TurnItemFoldPlanningIndexes.ts";
+import Migration0150 from "./Migrations/150_LimitRecoveryWakeIndex.ts";
+import Migration0151 from "./Migrations/151_PendingHandoffIndex.ts";
+import Migration0152 from "./Migrations/152_ThreadWorktreeLookupIndex.ts";
+import Migration0153 from "./Migrations/153_IssueThreadIndex.ts";
+import Migration0154 from "./Migrations/154_ScheduledTaskSendMode.ts";
+import Migration0155 from "./Migrations/155_SubagentResultTransferIndex.ts";
+import Migration0156 from "./Migrations/156_EffectOutboxPruneIndex.ts";
+import Migration0157 from "./Migrations/157_WorkflowStepThreadIndex.ts";
+import Migration0158 from "./Migrations/158_HomeWidgets.ts";
+import Migration0159 from "./Migrations/159_HomeWidgetInlineWorkOutput.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -319,30 +320,31 @@ const migrationEntries = [
   [140, "OpenItemWork", Migration0140],
   [141, "OpenItemInProgress", Migration0141],
   [142, "OpenItemsCustomSources", Migration0142],
-  [143, "RefreshLinkLabelSearchText", Migration0143],
-  [144, "ScheduledTaskGateScript", Migration0144],
-  [145, "DropUnusedNodeAndTurnItemIndexes", Migration0145],
-  [146, "EffectClaimIndex", Migration0146],
-  [147, "ActiveShellIndexDelegatedFrom", Migration0147],
-  [148, "TurnItemFoldPlanningIndexes", Migration0148],
-  [149, "LimitRecoveryWakeIndex", Migration0149],
-  [150, "PendingHandoffIndex", Migration0150],
-  [151, "ThreadWorktreeLookupIndex", Migration0151],
-  [152, "IssueThreadIndex", Migration0152],
-  [153, "ScheduledTaskSendMode", Migration0153],
-  [154, "SubagentResultTransferIndex", Migration0154],
-  [155, "EffectOutboxPruneIndex", Migration0155],
-  [156, "WorkflowStepThreadIndex", Migration0156],
-  [157, "HomeWidgets", Migration0157],
-  [158, "HomeWidgetInlineWorkOutput", Migration0158],
+  [143, "OpenItemSlackThreads", Migration0143],
+  [144, "RefreshLinkLabelSearchText", Migration0144],
+  [145, "ScheduledTaskGateScript", Migration0145],
+  [146, "DropUnusedNodeAndTurnItemIndexes", Migration0146],
+  [147, "EffectClaimIndex", Migration0147],
+  [148, "ActiveShellIndexDelegatedFrom", Migration0148],
+  [149, "TurnItemFoldPlanningIndexes", Migration0149],
+  [150, "LimitRecoveryWakeIndex", Migration0150],
+  [151, "PendingHandoffIndex", Migration0151],
+  [152, "ThreadWorktreeLookupIndex", Migration0152],
+  [153, "IssueThreadIndex", Migration0153],
+  [154, "ScheduledTaskSendMode", Migration0154],
+  [155, "SubagentResultTransferIndex", Migration0155],
+  [156, "EffectOutboxPruneIndex", Migration0156],
+  [157, "WorkflowStepThreadIndex", Migration0157],
+  [158, "HomeWidgets", Migration0158],
+  [159, "HomeWidgetInlineWorkOutput", Migration0159],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
-// Each of these scans or rewrites every turn item, event, or message: 139 took 38s on a 10 GB
+// Each of these scans or rewrites every turn item, event, or message: 149 took 38s on a 10 GB
 // database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
-  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149,
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 135, 138, 144, 149, 159,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>

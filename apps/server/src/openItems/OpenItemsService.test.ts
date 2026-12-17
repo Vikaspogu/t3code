@@ -34,6 +34,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import backfillSlackThreads from "../persistence/Migrations/143_OpenItemSlackThreads.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
@@ -346,6 +347,151 @@ it.layer(layer)("OpenItemsService", (it) => {
       assert.strictEqual(missing._tag, "OpenItemError");
       assert.strictEqual(missing.itemId, item.id);
     }),
+  );
+
+  it.effect("keeps one Slack item across root and reply links, including after dismissal", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:thread");
+      const { authorize } = yield* claimRun(scheduledTaskId, ["slack"]);
+      const root = {
+        title: "Review rollout",
+        direction: "needs_me" as const,
+        source: "slack" as const,
+        conversationKey: "C123",
+        messageId: "1712345678.000100",
+        url: "https://app.slack.com/archives/C123/p1712345678000100",
+        excerpt: "Review?",
+      };
+      const reply = {
+        ...root,
+        messageId: "1712345680.000100",
+        url: `https://app.slack.com/archives/C123/p1712345680000100?thread_ts=${root.messageId}`,
+      };
+      const later = {
+        ...root,
+        conversationKey: `channel:C123:${root.messageId}`,
+        messageId: "1712345690.000100",
+        url: "https://app.slack.com/archives/C123/p1712345690000100",
+      };
+      const report = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [
+            reply,
+            root,
+            later,
+            { ...later, url: `${later.url}?thread_ts=1712345600.000100` },
+          ],
+        },
+        authorize,
+      );
+      assert.strictEqual(report.accepted, 1);
+      assert.strictEqual(report.duplicates, 2);
+      assert.strictEqual(report.rejected.length, 1);
+      const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const item = snapshot!.items[0]!;
+      assert.strictEqual(item.source?.url, reply.url);
+
+      // Simulate an existing reply saved under the pre-upgrade message key.
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE open_item_reports SET message_id = '1712345680000100' WHERE item_id = ${item.id}`;
+      yield* backfillSlackThreads;
+      const migrated = yield* service.report({ scheduledTaskId, proposals: [later] }, authorize);
+      assert.strictEqual(migrated.duplicates, 1);
+      const [after] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      assert.deepStrictEqual(after?.items, [item]);
+      yield* service.delete({ id: item.id });
+      const retry = yield* service.report({ scheduledTaskId, proposals: [later] }, authorize);
+      assert.strictEqual(retry.duplicates, 1);
+
+      // A dismissal before migration leaves only the old receipt, without the item's URL.
+      yield* sql`DELETE FROM open_item_reports WHERE item_id = ${item.id} AND message_id = '1712345678000100'`;
+      yield* backfillSlackThreads;
+      const replay = yield* service.report(
+        { scheduledTaskId, proposals: [later, reply] },
+        authorize,
+      );
+      assert.strictEqual(replay.duplicates, 2);
+      assert.deepStrictEqual(yield* listTitles, []);
+    }),
+  );
+
+  it.effect(
+    "applies only fresh Slack thread evidence to the dispatched item and respects manual moves",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:thread-check");
+        const seed = yield* claimRun(scheduledTaskId, ["slack"]);
+        const proposal = {
+          title: "Review rollout",
+          direction: "needs_me" as const,
+          source: "slack" as const,
+          conversationKey: "C123",
+          messageId: "1712345678.000100",
+          url: "https://app.slack.com/archives/C123/p1712345678000100",
+          excerpt: "Review?",
+        };
+        yield* service.report({ scheduledTaskId, proposals: [proposal] }, seed.authorize);
+        yield* seed.release;
+        const current = service.subscribe().pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.map(([snapshot]) =>
+            snapshot!.items.find((item) => item.source?.scheduledTaskId === scheduledTaskId)!,
+          ),
+        );
+        const { id } = yield* current;
+        yield* service.update({ id, inProgress: true });
+        const check = (
+          result: "waiting_on_other" | "needs_me" | "in_progress" | "resolved",
+          ts: string,
+          root = proposal.messageId,
+        ) =>
+          Effect.gen(function* () {
+            const run = yield* claimRun(scheduledTaskId, ["slack"], `run:${result}:${ts}:${root}`);
+            return yield* service.report(
+              {
+                scheduledTaskId,
+                proposals: [],
+                sources: [{ source: "slack", status: "ok" }],
+                checks: [
+                  {
+                    itemId: id,
+                    result,
+                    evidence: "Can you send logs?",
+                    slackReplyUrl: `https://app.slack.com/archives/C123/p${ts}?thread_ts=${root}`,
+                  },
+                ],
+              },
+              run.authorize,
+            );
+          });
+        // A second reply arrived while the first check was still running.
+        yield* TestClock.setTime(1712345682500);
+        yield* check("waiting_on_other", "1712345680000100");
+        const waiting = yield* current;
+        assert.strictEqual(waiting.direction, "waiting_on_other");
+        assert.isNull(waiting.inProgressAt);
+        assert.strictEqual(waiting.source?.excerpt, "Can you send logs?");
+        assert.strictEqual(waiting.title, proposal.title);
+        yield* check("needs_me", "1712345681000100", "1712345600.000000");
+        assert.deepStrictEqual(yield* current, waiting);
+        yield* check("needs_me", "1712345682000100");
+        assert.strictEqual((yield* current).direction, "needs_me");
+        yield* check("in_progress", "1712345683000100");
+        assert.isNotNull((yield* current).inProgressAt);
+        yield* TestClock.setTime(1712345684500);
+        yield* service.update({ id, direction: "waiting_on_other" });
+        yield* check("needs_me", "1712345683000100");
+        assert.strictEqual((yield* current).direction, "waiting_on_other");
+        yield* check("resolved", "1712345684000100");
+        assert.strictEqual((yield* current).status, "open");
+        yield* check("resolved", "1712345685000100");
+        assert.strictEqual((yield* current).status, "done");
+        yield* service.delete({ id });
+      }),
   );
 
   it.effect("source reports dedupe by message and preserve user triage", () =>
@@ -2062,6 +2208,7 @@ it.layer(layer)("OpenItemsService", (it) => {
 
         // Re-check auto-close clears in_progress_at as well.
         const scheduledTaskId = ScheduledTaskId.make("task:in-progress-recheck");
+        yield* TestClock.setTime(1712345679000);
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* sql`
         INSERT INTO scheduled_tasks (
@@ -2110,29 +2257,48 @@ it.layer(layer)("OpenItemsService", (it) => {
         });
         assert.isNotNull(inProgressReported.item.inProgressAt);
 
-        yield* service.prepareRun({
-          taskId: scheduledTaskId,
-          createdAt: now,
-          sources: ["slack"],
-          runId: "run:close-ip",
-          startedAt: DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 })),
-        });
-        const recheck = yield* service.report(
-          {
-            scheduledTaskId,
-            proposals: [],
-            sources: [{ source: "slack", status: "ok" }],
-            checks: [
+        const recheck = (result: "resolved" | "waiting_on_other", slackReplyUrl?: string) =>
+          Effect.gen(function* () {
+            const { authorize } = yield* claimRun(
+              scheduledTaskId,
+              ["slack"],
+              `run:${result}:${slackReplyUrl}`,
+            );
+            return yield* service.report(
               {
-                itemId: reportedItem!.id,
-                result: "resolved",
-                evidence: "User replied in Slack.",
+                scheduledTaskId,
+                proposals: [],
+                sources: [{ source: "slack", status: "ok" }],
+                checks: [
+                  {
+                    itemId: reportedItem!.id,
+                    result,
+                    evidence: "User replied in Slack.",
+                    ...(slackReplyUrl ? { slackReplyUrl } : {}),
+                  },
+                ],
               },
-            ],
-          },
-          () => Effect.succeed("run:close-ip"),
+              authorize,
+            );
+          });
+        const stale = yield* recheck("resolved");
+        assert.strictEqual(stale.checks[0]?.result, "still_open");
+        const waiting = yield* recheck(
+          "waiting_on_other",
+          "https://app.slack.com/client/T123/D456/p1712345680000200",
         );
-        assert.strictEqual(recheck.closed, 1);
+        assert.strictEqual(waiting.checks[0]?.result, "waiting_on_other");
+        const older = yield* recheck(
+          "resolved",
+          "https://app.slack.com/client/T123/D456/p1712345679500200?thread_ts=1712345678.000200",
+        );
+        assert.strictEqual(older.checks[0]?.result, "still_open");
+        yield* service.update({ id: reportedItem!.id, inProgress: true });
+        const fresh = yield* recheck(
+          "resolved",
+          "https://app.slack.com/client/T123/D456/p1712345681000200?thread_ts=1712345678.000200",
+        );
+        assert.strictEqual(fresh.closed, 1);
         const [listedAfter] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
         const closedReported = listedAfter?.items.find((entry) => entry.id === reportedItem!.id);
         assert.strictEqual(closedReported?.status, "done");
