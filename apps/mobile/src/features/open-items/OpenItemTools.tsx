@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   getOpenItemRelationships,
   openItemDueAtFromLocalDate,
+  openItemReminder,
   parseOpenItemCapture,
 } from "@t3tools/client-runtime/state/open-items";
 import { localSnoozeDate } from "@t3tools/client-runtime/state/thread-settled";
@@ -26,6 +27,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
@@ -320,9 +322,9 @@ export function OpenItemRelated({
             </View>
           ))}
           {onUpdate ? (
-            <View className="gap-2 px-4 py-3">
-              <Button
-                size="compact"
+            <View className={search === null ? "" : "gap-2 px-4 py-3"}>
+              <ListActionRow
+                icon={search === null ? "link" : "xmark"}
                 label={search === null ? gt`Link another item` : gt`Cancel`}
                 onPress={() => setSearch(search === null ? "" : null)}
               />
@@ -473,6 +475,7 @@ export function OpenItemSearch({
               : item.source
                 ? OPEN_ITEM_SOURCE_LABELS[item.source.kind]
                 : "T3";
+          const reminder = openItemReminder(item.source);
           return (
             <View className="gap-1" key={item.id}>
               <Text selectable className="font-t3-medium">
@@ -482,10 +485,13 @@ export function OpenItemSearch({
                 {label} / {item.status === "done" ? gt`Done` : gt`Open`} /{" "}
                 {format.format(Date.parse(item.updatedAt))}
               </Text>
-              {item.source?.excerpt ? (
+              {reminder.text ? (
                 <Text selectable textRole="footnote">
-                  {item.source.excerpt}
+                  {reminder.text}
                 </Text>
+              ) : null}
+              {reminder.deadline ? (
+                <Text textRole="caption">{gt`Source deadline ${{ date: reminder.deadline }}`}</Text>
               ) : null}
               {canUpdate && item.status === "done" ? (
                 <Button

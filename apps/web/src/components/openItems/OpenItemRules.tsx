@@ -1,4 +1,4 @@
-import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
+import { openItemRuleKey as identity, type EnvironmentId, type OpenItem } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { useGT } from "gt-react";
 import { useState } from "react";
@@ -18,8 +18,6 @@ import {
 
 type Rules = readonly OpenItemPriorityRule[];
 const valid = Schema.is(OpenItemPriorityRules);
-const identity = (rule: OpenItemPriorityRule) =>
-  JSON.stringify([rule.scope, rule.phrase.toLowerCase()]);
 
 export function OpenItemRules({
   environmentId,
@@ -27,6 +25,8 @@ export function OpenItemRules({
   now,
   overrides,
   rules,
+  canEdit,
+  synced,
   saveRules,
 }: {
   readonly environmentId: EnvironmentId;
@@ -34,7 +34,9 @@ export function OpenItemRules({
   readonly now: Date;
   readonly overrides: OpenItemPriorityOverrides;
   readonly rules: Rules;
-  readonly saveRules: (update: (current: Rules) => Rules) => void;
+  readonly canEdit: boolean;
+  readonly synced: boolean;
+  readonly saveRules: (next: Rules) => void;
 }) {
   const gt = useGT();
   const [draft, setDraft] = useState<{
@@ -83,8 +85,8 @@ export function OpenItemRules({
       ? previewOpenItemRule(items, now, overrides, rules, candidate, replacing)
       : null;
   const apply = (next: Rules, revert = false) => {
-    if (!valid(next)) return;
-    saveRules((current) => (JSON.stringify(current) === JSON.stringify(rules) ? next : current));
+    if (!canEdit || !valid(next)) return;
+    saveRules(next);
     setUndo(revert ? null : { before: rules, after: JSON.stringify(next) });
     setDraft(null);
   };
@@ -92,14 +94,14 @@ export function OpenItemRules({
     <section className="grid min-w-0 gap-3 text-sm" aria-label={gt`Priority rules`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">{gt`Priority rules`}</h3>
-        {undo && JSON.stringify(rules) === undo.after ? (
+        {canEdit && undo && JSON.stringify(rules) === undo.after ? (
           <Button
             size="xs"
             variant="outline"
             onClick={() => apply(undo.before, true)}
           >{gt`Undo`}</Button>
         ) : null}
-        {!draft && defaultScope ? (
+        {canEdit && !draft && defaultScope ? (
           <Button
             size="xs"
             variant="outline"
@@ -117,8 +119,12 @@ export function OpenItemRules({
           >{gt`New rule`}</Button>
         ) : null}
       </div>
-      <p className="text-xs text-muted-foreground">{gt`Rules group matching titles on this device. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`}</p>
-      {draft ? (
+      <p className="text-xs text-muted-foreground">
+        {synced
+          ? gt`Rules apply on all devices connected to this environment. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`
+          : gt`Rules group matching titles on this device. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`}
+      </p>
+      {canEdit && draft ? (
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">
             <Select
@@ -205,7 +211,7 @@ export function OpenItemRules({
       ) : (
         <>
           {!defaultScope ? <p>{gt`Rules become available when this machine has items.`}</p> : null}
-          {suggestions.length ? (
+          {canEdit && suggestions.length ? (
             <div className="grid gap-1">
               <h4 className="text-xs text-muted-foreground">{gt`Suggested from repeated priority choices`}</h4>
               {suggestions.map((s) => (
@@ -229,27 +235,31 @@ export function OpenItemRules({
                   {label(r.scope)} / “{r.phrase}” → {bands[r.priority]}
                   {r.enabled ? null : " (" + gt`Disabled` + ")"}
                 </span>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => setDraft({ original: r, value: r })}
-                >
-                  {r.enabled ? gt`Edit` : gt`Review and enable`}
-                </Button>
-                {r.enabled ? (
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    onClick={() =>
-                      apply(rules.map((v) => (v === r ? { ...r, enabled: false } : v)))
-                    }
-                  >{gt`Disable`}</Button>
+                {canEdit ? (
+                  <>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setDraft({ original: r, value: r })}
+                    >
+                      {r.enabled ? gt`Edit` : gt`Review and enable`}
+                    </Button>
+                    {r.enabled ? (
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        onClick={() =>
+                          apply(rules.map((v) => (v === r ? { ...r, enabled: false } : v)))
+                        }
+                      >{gt`Disable`}</Button>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="ghost-destructive"
+                      onClick={() => apply(rules.filter((v) => v !== r))}
+                    >{gt`Remove`}</Button>
+                  </>
                 ) : null}
-                <Button
-                  size="xs"
-                  variant="ghost-destructive"
-                  onClick={() => apply(rules.filter((v) => v !== r))}
-                >{gt`Remove`}</Button>
               </li>
             ))}
           </ul>

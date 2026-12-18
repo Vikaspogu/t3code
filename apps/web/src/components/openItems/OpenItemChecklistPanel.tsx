@@ -1,4 +1,5 @@
 import {
+  openItemSuggestedChecklists,
   openItemChecklistFromSteps,
   openItemChecklistProgress,
 } from "@t3tools/client-runtime/state/open-items";
@@ -8,10 +9,11 @@ import {
   OPEN_ITEM_STEP_MAX_LENGTH,
   type OpenItem,
   OpenItemChecklist,
+  type OpenItemChecklistAction,
   type OpenItemChecklistTemplate,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ListChecksIcon, PencilIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -45,43 +47,60 @@ export function OpenItemChecklistProgress({
 
 export function OpenItemChecklistPanel({
   item,
+  suggestions,
   templates,
   canEdit,
   onSave,
 }: {
   readonly item: OpenItem;
+  readonly suggestions: readonly OpenItemChecklistAction[];
   readonly templates: readonly OpenItemChecklistTemplate[];
   readonly canEdit: boolean;
   readonly onSave: OpenItemActions["update"];
 }) {
   const gt = useGT();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<readonly string[] | null>(null);
   const [saving, setSaving] = useState(false);
   const checklist = item.checklist;
   const save = async (next: OpenItemChecklist | null, expectedUpdatedAt: string) => {
     if (!canEdit || saving || item.updatedAt !== expectedUpdatedAt) return;
     setSaving(true);
     const ok = await onSave({ id: item.id, expectedUpdatedAt, checklist: next });
-    if (ok) setEditing(false);
+    if (ok) setEditing(null);
     setSaving(false);
   };
   if (canEdit && editing) {
     return (
       <ChecklistEditor
         item={item}
+        initialSteps={editing}
         saving={saving}
         templates={templates}
-        onCancel={() => setEditing(false)}
+        onCancel={() => setEditing(null)}
         onSave={save}
       />
     );
   }
   if (!checklist) {
     return canEdit ? (
-      <Button size="compact" variant="outline" disabled={saving} onClick={() => setEditing(true)}>
-        <ListChecksIcon aria-hidden />
-        {gt`Add checklist`}
-      </Button>
+      <>
+        {suggestions.map((action) => (
+          <Button
+            key={action.id}
+            size="compact"
+            variant="outline"
+            disabled={saving}
+            onClick={() => setEditing(action.steps)}
+          >
+            <ListChecksIcon aria-hidden />
+            {action.label}
+          </Button>
+        ))}
+        <Button size="compact" variant="outline" disabled={saving} onClick={() => setEditing([])}>
+          <ListChecksIcon aria-hidden />
+          {gt`Add checklist`}
+        </Button>
+      </>
     ) : null;
   }
 
@@ -97,7 +116,7 @@ export function OpenItemChecklistPanel({
             variant="ghost-muted"
             size="xs"
             disabled={saving}
-            onClick={() => setEditing(true)}
+            onClick={() => setEditing([])}
           >
             <PencilIcon aria-hidden />
             {gt`Edit checklist`}
@@ -137,12 +156,14 @@ export function OpenItemChecklistPanel({
 
 function ChecklistEditor({
   item,
+  initialSteps,
   templates,
   saving,
   onCancel,
   onSave,
 }: {
   readonly item: OpenItem;
+  readonly initialSteps: readonly string[];
   readonly templates: readonly OpenItemChecklistTemplate[];
   readonly saving: boolean;
   readonly onCancel: () => void;
@@ -150,8 +171,11 @@ function ChecklistEditor({
 }) {
   const gt = useGT();
   const [original] = useState(item);
+  const messages = useMessages();
   const [steps, setSteps] = useState(() =>
-    (original.checklist?.steps ?? [{ title: "", done: false }]).map((step, index) => ({
+    (
+      original.checklist ?? openItemChecklistFromSteps(initialSteps.length ? initialSteps : [""])
+    ).steps.map((step, index) => ({
       ...step,
       key: String(index),
     })),
@@ -167,6 +191,7 @@ function ChecklistEditor({
     ...(reusable ? { reusable } : {}),
   };
   const starters = [
+    ...openItemSuggestedChecklists(original.title, messages),
     {
       id: "trip",
       title: gt`Trip plan`,

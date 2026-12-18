@@ -6,6 +6,7 @@ import {
   type OpenItemListResult,
 } from "@t3tools/contracts";
 import { RegistryProvider } from "@effect/atom-react";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -33,6 +34,8 @@ const state = vi.hoisted(() => ({
   addCmd: Symbol("add"),
   updateCmd: Symbol("update"),
   deleteCmd: Symbol("delete"),
+  importCmd: Symbol("import"),
+  saveInbox: vi.fn(),
 }));
 
 vi.mock(import("../hooks/useSettings"), () => ({
@@ -58,6 +61,16 @@ vi.mock(import("./server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      openItemsPreferencesAcross: (key: string) =>
+        Atom.make(
+          new Map(
+            JSON.parse(key).map((id: EnvironmentId) => [
+              id,
+              { writable: true, priorities: new Map(), reviewed: new Map() },
+            ]),
+          ),
+        ),
+      updateOpenItemsPreferences: { __cmd: state.importCmd },
       openItemsLive: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
         Atom.make(() => {
           state.subscriptions.add(environmentId);
@@ -82,6 +95,7 @@ vi.mock(import("./server"), async (original) => {
 vi.mock(import("./use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) =>
     async (payload: { environmentId: EnvironmentId; input: unknown }) => {
+      if (command.__cmd === state.importCmd) return state.saveInbox(payload);
       if (command.__cmd === state.addCmd) {
         state.addCalls.push(payload);
         await state.holdAdd;
@@ -93,6 +107,7 @@ vi.mock(import("./use-atom-command"), () => ({
 }));
 
 import { useCanAddOpenItem, useOpenItemActions, useOpenItems } from "./openItems";
+import { useOpenItemPreferences } from "./openItemsPreferences";
 
 const makeItem = (id: string, title: string): OpenItem => ({
   id: OpenItemId.make(id),
@@ -153,6 +168,44 @@ function Probe() {
 }
 
 describe("useOpenItems", () => {
+  it("retries a lost inbox import on reconnect and stops after acknowledgement", async () => {
+    const key = "t3code:open-items:reviews:v1";
+    const marker = `t3code:open-items:imported:v1:${remoteEnv}`;
+    const reviewed = { [remoteEnv]: { reminder: "v1" }, [primaryEnv]: { other: "v2" } };
+    localStorage.setItem(key, JSON.stringify(reviewed));
+    state.saveInbox
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.interrupt(1)))
+      .mockResolvedValue(AsyncResult.success(undefined));
+    function Inbox({ connected }: { connected: boolean }) {
+      useOpenItemPreferences(connected ? [remoteEnv] : [], [], () => null);
+      return null;
+    }
+    try {
+      await using screen = await render(<Inbox connected />);
+      expect(state.saveInbox).toHaveBeenCalledExactlyOnceWith({
+        environmentId: remoteEnv,
+        input: {
+          kind: "import",
+          preferences: {
+            reviewed: [{ id: "reminder", revision: "v1" }],
+            views: [],
+            rules: [],
+            priorities: [],
+          },
+        },
+      });
+      expect(localStorage.getItem(marker)).toBeNull();
+      await screen.rerender(<Inbox connected={false} />);
+      await screen.rerender(<Inbox connected />);
+      expect(localStorage.getItem(marker)).toBe("true");
+      await screen.rerender(<Inbox connected />);
+      expect(state.saveInbox).toHaveBeenCalledTimes(2);
+    } finally {
+      localStorage.removeItem(key);
+      localStorage.removeItem(marker);
+    }
+  });
+
   function resetState() {
     state.selection = null;
     state.hydration = "ready";

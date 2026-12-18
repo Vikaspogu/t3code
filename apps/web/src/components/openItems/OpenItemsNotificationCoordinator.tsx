@@ -48,6 +48,7 @@ import {
   openItemSelectionKey,
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
   OpenItemPriorityOverridesSchema,
+  type OpenItemPriorityOverrideEntry,
   resolveOpenItemPriority,
 } from "./openItemsBoard.logic";
 
@@ -203,6 +204,10 @@ export function startOpenItemsNotifications(
   const batchDelayMs = options?.batchDelayMs ?? DEFAULT_BATCH_DELAY_MS;
   const watched = new Map<EnvironmentId, () => void>();
   const pendingBatch = new Map<string, PendingArrival>();
+  const sharedPriorities = new Map<
+    EnvironmentId,
+    ReadonlyMap<string, OpenItemPriorityOverrideEntry>
+  >();
   let batchTimer: ReturnType<typeof setTimeout> | null = null;
   let deliveryTimer: ReturnType<typeof setTimeout> | null = null;
   let activeToast: { id: ToastId; batch: ReadonlyArray<PendingArrival> } | null = null;
@@ -307,7 +312,12 @@ export function startOpenItemsNotifications(
         );
       openings.set(environmentId, opening);
       if (isActionableUnseen(item, readOpenItemsLastSeenAt(environmentId), now)) {
-        const priority = resolveOpenItemPriority(item, now, overrides[key]);
+        const remote = sharedPriorities.get(environmentId);
+        const priority = resolveOpenItemPriority(
+          item,
+          now,
+          remote ? remote.get(item.id) : overrides[key],
+        );
         if (opening > now.getTime() && priority.priority !== "now") {
           next = Math.min(next, opening);
           if (!priority.isManual && item.dueAt && Date.parse(item.dueAt) > now.getTime()) {
@@ -418,6 +428,7 @@ export function startOpenItemsNotifications(
     const atom = serverEnvironment.openItemsLive({ environmentId, input: {} });
     let watching = true;
     let stopBriefing: (() => void) | undefined;
+    let stopPreferences: (() => void) | undefined;
     let known: Map<string, number> | null = null;
     const unsubscribeHours = subscribeLocalStorageKey(
       notificationHoursKey(environmentId),
@@ -431,6 +442,18 @@ export function startOpenItemsNotifications(
           stopBriefing?.();
           stopBriefing = undefined;
           return;
+        }
+        if (result.value.preferenceSync) {
+          stopPreferences ??= registry.subscribe(
+            serverEnvironment.openItemsPreferencesAcross(JSON.stringify([environmentId])),
+            (states) => {
+              const state = states.get(environmentId);
+              if (!state?.data || !watching) return;
+              sharedPriorities.set(environmentId, state.priorities);
+              if (pendingBatch.size > 0) scheduleFlush();
+            },
+            { immediate: true },
+          );
         }
         stopBriefing ??= watchBriefing(environmentId, router);
         const items = result.value.items;
@@ -501,6 +524,8 @@ export function startOpenItemsNotifications(
     );
     return () => {
       watching = false;
+      stopPreferences?.();
+      sharedPriorities.delete(environmentId);
       stopBriefing?.();
       unsubscribeHours();
       unsubscribe();

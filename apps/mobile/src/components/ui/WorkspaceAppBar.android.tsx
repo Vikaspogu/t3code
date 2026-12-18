@@ -14,7 +14,8 @@ import { Pressable, View } from "react-native";
 
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
-import { AndroidHeaderIconButton } from "./AndroidScreenHeader.android";
+import { AndroidHeaderIconButton, AndroidScreenHeader } from "./AndroidScreenHeader.android";
+import type { AppBarProps } from "./AppBar.types";
 import { AppText } from "./AppText";
 import { NativeAppBar } from "./NativeAppBar.android";
 import { useControlTheme } from "./useControlTheme";
@@ -29,6 +30,7 @@ const ACTION_END_INSET = 4;
 
 export interface WorkspaceAppBarProps {
   readonly title: string;
+  readonly actions?: AppBarProps["actions"];
   readonly titleContent?: ReactNode;
   readonly search?: {
     readonly accessibilityLabel: string;
@@ -135,6 +137,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
   const gt = useGT();
   const { search, filter } = props;
   const searching = search?.active === true;
+  const hasActions = !search && !!props.actions?.length;
   const { colors } = useControlTheme();
   const tint = colors["--color-header-foreground"];
   const { height, paddingTop, paddingBottom } = useToolbarLayout();
@@ -144,7 +147,7 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
       onPressAction={({ nativeEvent }) => filter.onSelect(nativeEvent.event)}
     >
       {(open) =>
-        searching ? (
+        searching || hasActions ? (
           <AndroidHeaderIconButton
             accessibilityLabel={filter.accessibilityLabel}
             icon={
@@ -167,6 +170,17 @@ function WorkspaceAppBarView(props: WorkspaceAppBarProps) {
       }
     </AndroidAnchoredMenu>
   ) : null;
+  if (hasActions) {
+    return (
+      <AndroidScreenHeader
+        title={props.title}
+        titleContent={props.titleContent}
+        actions={props.actions}
+        trailing={filterMenu}
+        hideBottomBorder
+      />
+    );
+  }
   return (
     <View className="bg-header" style={{ paddingTop, paddingBottom }}>
       {searching ? (

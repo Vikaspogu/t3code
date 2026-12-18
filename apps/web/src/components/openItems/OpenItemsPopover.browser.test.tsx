@@ -111,6 +111,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 vi.mock(import("../../state/openItems"), async (original) => ({
   ...(await original()),
   useOpenItems: () => ({
+    preferenceEnvironmentIds: [],
     environmentId: state.environmentId,
     environmentIds: state.environmentIds ?? (state.environmentId ? [state.environmentId] : []),
     enabled: state.environmentId !== null,
@@ -445,7 +446,7 @@ describe("OpenItemsSourceHealth", () => {
     await expect.element(sources.getByRole("button", { name: "Retry Outlook" })).toBeDisabled();
   });
 
-  it("routes Refresh, Retry and Manage sources to the remote server with edit access", async () => {
+  it("refreshes without scanning and routes explicit scans, retries and edits to the writable server", async () => {
     setup();
     const onNavigate = vi.fn();
     const primaryEnv = EnvironmentId.make("primary-mac");
@@ -453,6 +454,7 @@ describe("OpenItemsSourceHealth", () => {
     const remoteTask = makeTask({
       id: ScheduledTaskId.make("task-remote"),
       title: "Open items",
+      nextRunAt: new Date(state.now.getTime() - 60_000).toISOString(),
     });
     const remoteHealth: OpenItemSourceHealth = {
       scheduledTaskId: remoteTask.id,
@@ -496,7 +498,11 @@ describe("OpenItemsSourceHealth", () => {
       await expect.element(sources.getByText("omniblue-ubuntu24")).toBeVisible();
       await expect.element(sources.getByText(/rate limited ×1/)).toBeVisible();
 
+      expect(sources.getByText(/Next run due/).query()).not.toBeNull();
       await userEvent.click(sources.getByRole("button", { name: "Refresh" }));
+      expect(state.runCommand).not.toHaveBeenCalled();
+      await userEvent.click(sources.getByRole("button", { name: "Run scan now" }));
+      expect(state.runCommand).toHaveBeenCalledTimes(1);
       expect(state.runCommand).toHaveBeenCalledWith({
         environmentId: remoteEnv,
         input: { id: remoteTask.id },

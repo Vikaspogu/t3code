@@ -26,6 +26,8 @@ import * as OpenItems from "./OpenItemsService.ts";
 
 const openItemMethods = [
   WS_METHODS.openItemsSubscribe,
+  WS_METHODS.openItemsSubscribePreferences,
+  WS_METHODS.openItemsUpdatePreferences,
   WS_METHODS.openItemsLookup,
   WS_METHODS.openItemsAdd,
   WS_METHODS.openItemsUpdate,
@@ -45,6 +47,8 @@ const handlers = group
       const openItems = yield* OpenItems.OpenItemsService;
       return group.of({
         [WS_METHODS.openItemsSubscribe]: (input) => openItems.subscribe(input),
+        [WS_METHODS.openItemsSubscribePreferences]: () => openItems.subscribePreferences(),
+        [WS_METHODS.openItemsUpdatePreferences]: (input) => openItems.updatePreferences(input),
         [WS_METHODS.openItemsLookup]: (input) => lookupOpenItems(input),
         [WS_METHODS.openItemsAdd]: (input) => openItems.add(input),
         [WS_METHODS.openItemsUpdate]: (input) => openItems.update(input),
@@ -75,6 +79,90 @@ const titles = (client: Effect.Success<typeof operatorClient>) =>
   );
 
 it.layer(handlers)("Open items RPCs", (it) => {
+  it.effect("shares inbox preferences across sessions without granting readers write access", () =>
+    Effect.gen(function* () {
+      const operator = yield* operatorClient;
+      const reader = yield* clientWith([AuthOrchestrationReadScope]);
+      const [snapshot] = yield* reader[WS_METHODS.openItemsSubscribe]({}).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      expect(snapshot).toMatchObject({ preferenceSync: true });
+      const write = operator[WS_METHODS.openItemsUpdatePreferences];
+      const subscribe = reader[WS_METHODS.openItemsSubscribePreferences];
+      const view = {
+        name: "Bills",
+        source: "all",
+        tab: "waiting",
+        deadline: "today",
+        changes: "new",
+      } as const;
+      const rule = {
+        scope: '[null,"t3"]',
+        phrase: "bill",
+        priority: "today",
+        enabled: true,
+      } as const;
+      const legacy = {
+        reviewed: [{ id: "a", revision: "old" }],
+        priorities: [],
+        rules: [rule],
+        views: [view],
+      };
+      const rejected = yield* Effect.flip(
+        reader[WS_METHODS.openItemsUpdatePreferences]({ kind: "import", preferences: legacy }),
+      );
+      expect(rejected).toMatchObject({
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationOperateScope,
+      });
+      const [initial, imported] = yield* subscribe({}).pipe(
+        Stream.tap((prefs) =>
+          prefs.views.length === 0 ? write({ kind: "import", preferences: legacy }) : Effect.void,
+        ),
+        Stream.take(2),
+        Stream.runCollect,
+      );
+      expect(initial?.views).toEqual([]);
+      expect(imported).toEqual(legacy);
+      const second = yield* operatorClient;
+      yield* Effect.all(
+        [
+          write({ kind: "review", reviewed: [{ id: "a", revision: "new" }] }),
+          second[WS_METHODS.openItemsUpdatePreferences]({
+            kind: "priority",
+            id: "a",
+            priority: "now",
+          }),
+        ],
+        { concurrency: 2 },
+      );
+      yield* write({
+        kind: "import",
+        preferences: { ...legacy, reviewed: [...legacy.reviewed, { id: "b", revision: "phone" }] },
+      });
+      const [after] = yield* subscribe({}).pipe(Stream.take(1), Stream.runCollect);
+      expect(after).toMatchObject({
+        reviewed: [
+          { id: "a", revision: "new" },
+          { id: "b", revision: "phone" },
+        ],
+        priorities: [{ id: "a", priority: "now" }],
+        views: [view],
+        rules: [rule],
+      });
+      yield* write({ kind: "rules", previous: [rule], rules: [] });
+      const conflict = yield* Effect.flip(
+        write({ kind: "rules", previous: [rule], rules: [rule] }),
+      );
+      expect(conflict._tag).toBe("OpenItemError");
+      yield* write({ kind: "priority", id: "a", priority: null });
+      yield* write({ kind: "deleteView", view });
+      const [cleared] = yield* subscribe({}).pipe(Stream.take(1), Stream.runCollect);
+      expect(cleared).toMatchObject({ priorities: [], views: [], rules: [] });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("a read-only client lists items but cannot change them", () =>
     Effect.gen(function* () {
       const operator = yield* operatorClient;

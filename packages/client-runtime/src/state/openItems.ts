@@ -3,6 +3,8 @@ import {
   customOpenItemKey,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemsPreferences,
+  OPEN_ITEM_PRIORITY_TTL_MS,
   type OpenItemChecklist,
   OPEN_ITEM_SOURCE_LABELS,
   scheduledTaskOpenItemsSources,
@@ -10,6 +12,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import * as Hash from "effect/Hash";
+import { msg, type M } from "gt-i18n";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
@@ -207,23 +210,39 @@ export function openItemDailyBriefing(
     if (priority === "today" || due < tomorrow) return 1;
     return 2;
   };
+  // Give each item one place in both clients, ahead of the catch-all recent history.
+  const seen = new Set<OpenItem>();
+  const take = (rows: readonly OpenItem[]) =>
+    rows.filter((item) => {
+      if (seen.has(item)) return false;
+      seen.add(item);
+      return true;
+    });
   return {
-    priorities: awake
-      .filter((item) => item.direction === "needs_me" && !item.inProgressAt && rank(item) < 2)
-      .sort((a, b) => rank(a) - rank(b) || compareOpen(a, b)),
-    changed: awake
-      .filter((item) => at(item.updatedAt) >= yesterday || options.changeOf?.(item))
-      .sort((a, b) => at(b.updatedAt) - at(a.updatedAt)),
-    commitments: awake
-      .filter((item) => item.dueAt !== null && at(item.dueAt) < horizon)
-      .sort(compareOpen),
-    waiting: awake
-      .filter((item) => item.direction === "waiting_on_other" && !item.inProgressAt)
-      .sort(compareOpen),
-    agents: awake.filter((item) => {
-      const status = options.workStatusOf?.(item) ?? null;
-      return status === "finished" || openItemWorkNeedsAttention(status);
-    }),
+    priorities: take(
+      awake
+        .filter((item) => item.direction === "needs_me" && !item.inProgressAt && rank(item) < 2)
+        .sort((a, b) => rank(a) - rank(b) || compareOpen(a, b)),
+    ),
+    agents: take(
+      awake.filter((item) => {
+        const status = options.workStatusOf?.(item) ?? null;
+        return status === "finished" || openItemWorkNeedsAttention(status);
+      }),
+    ),
+    commitments: take(
+      awake.filter((item) => item.dueAt !== null && at(item.dueAt) < horizon).sort(compareOpen),
+    ),
+    waiting: take(
+      awake
+        .filter((item) => item.direction === "waiting_on_other" && !item.inProgressAt)
+        .sort(compareOpen),
+    ),
+    changed: take(
+      awake
+        .filter((item) => at(item.updatedAt) >= yesterday || options.changeOf?.(item))
+        .sort((a, b) => at(b.updatedAt) - at(a.updatedAt)),
+    ),
     completed: items.filter(
       (item) =>
         item.status === "done" &&
@@ -232,6 +251,65 @@ export function openItemDailyBriefing(
         at(item.closedAt) < today,
     ),
   };
+}
+
+// Older custom scanners append these fields to the excerpt. Keep the stored evidence intact.
+export function openItemReminder(
+  source?: Pick<NonNullable<OpenItem["source"]>, "kind" | "excerpt"> | null,
+) {
+  const text = source?.excerpt ?? null;
+  if (!text || source?.kind !== "custom") return { text, deadline: null };
+  const match =
+    /(?:^|\s)first_seen:\s*(\d{4}-\d{2}-\d{2})\s*\|\s*deadline:\s*(none stated|unknown|not stated|none|\d{4}-\d{2}-\d{2})\s*$/i.exec(
+      text,
+    );
+  if (!match || !openItemDueAtFromLocalDate(match[1]!)) return { text, deadline: null };
+  const deadline = /^\d/.test(match[2]!) ? match[2]! : null;
+  if (deadline && !openItemDueAtFromLocalDate(deadline)) return { text, deadline: null };
+  return { text: text.slice(0, match.index).trimEnd() || null, deadline };
+}
+
+export function openItemSuggestedChecklists(title: string, m: M) {
+  if (/\b(?:trial|subscription|renewal)\b/i.test(title)) {
+    return [
+      {
+        id: "subscription",
+        title: m(msg("Subscription")),
+        steps: [
+          m(msg("Check the renewal date and price")),
+          m(msg("Decide whether to keep or cancel")),
+          m(msg("Verify the subscription status")),
+        ],
+      },
+    ];
+  }
+  if (/\b(?:appointment|checkup)\b/i.test(title)) {
+    return [
+      {
+        id: "appointment",
+        title: m(msg("Appointment")),
+        steps: [
+          m(msg("Confirm the time and location")),
+          m(msg("Complete any required forms")),
+          m(msg("Check what to bring and when to arrive")),
+        ],
+      },
+    ];
+  }
+  if (/\b(?:bill|invoice|payment)\b/i.test(title)) {
+    return [
+      {
+        id: "bill",
+        title: m(msg("Bill")),
+        steps: [
+          m(msg("Verify the biller, amount and due date")),
+          m(msg("Check for autopay or an earlier payment")),
+          m(msg("Confirm payment through the official account")),
+        ],
+      },
+    ];
+  }
+  return [];
 }
 
 /** A date-only due date means the end of that day in the creator's time zone. */
@@ -312,9 +390,18 @@ export function groupOpenItems(
   };
 }
 
+export function openItemCountsTowardBadge(item: OpenItem, now: Date) {
+  return (
+    item.status === "open" &&
+    item.direction === "needs_me" &&
+    item.inProgressAt == null &&
+    !isOpenItemSnoozed(item, now)
+  );
+}
+
 /** Counts awake Needs you items. Red only when one is overdue. */
 export function openItemsBadge(items: ReadonlyArray<OpenItem>, now: Date): OpenItemsBadge {
-  const needsMe = groupOpenItems(items, now).needsMe;
+  const needsMe = items.filter((item) => openItemCountsTowardBadge(item, now));
   return {
     count: needsMe.length,
     overdue: needsMe.some((item) => openItemDueState(item, now) === "overdue"),
@@ -410,6 +497,62 @@ export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenIt
     ),
     openLongest: [...open].sort((a, b) => at(a.createdAt) - at(b.createdAt)).slice(0, 3),
   };
+}
+
+export const OPEN_ITEM_PRIORITY_ORDER = ["now", "today", "upcoming", "undated", "low"] as const;
+type PriorityBand = (typeof OPEN_ITEM_PRIORITY_ORDER)[number];
+type ManualPriority = Pick<OpenItemsPreferences["priorities"][number], "priority" | "updatedAt">;
+export function openItemRuleScope(item: OpenItem) {
+  return JSON.stringify([item.source?.scheduledTaskId ?? null, openItemSourceKey(item)]);
+}
+
+export function classifyOpenItemPriority(item: OpenItem, now: Date): Exclude<PriorityBand, "low"> {
+  if (item.dueAt === null) return "undated";
+  const due = at(item.dueAt);
+  if (due <= now.getTime()) return "now";
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return due < tomorrow.getTime() ? "today" : "upcoming";
+}
+
+export function isFreshPriorityOverride(
+  entry: ManualPriority | undefined,
+  nowMs: number,
+): entry is ManualPriority {
+  return entry !== undefined && nowMs - entry.updatedAt < OPEN_ITEM_PRIORITY_TTL_MS;
+}
+
+export function resolveOpenItemPriority(
+  item: OpenItem,
+  now: Date,
+  override: ManualPriority | undefined,
+  rules: readonly (OpenItemsPreferences["rules"][number] & {
+    readonly environmentId?: string;
+  })[] = [],
+  host?: string | null,
+): { readonly priority: PriorityBand; readonly isManual: boolean } {
+  if (isFreshPriorityOverride(override, now.getTime())) {
+    return { priority: override.priority, isManual: true };
+  }
+  const deadline = classifyOpenItemPriority(item, now);
+  if (rules.length && deadline !== "now" && deadline !== "today") {
+    const scope = openItemRuleScope(item);
+    const title = item.title.toLowerCase();
+    const rule = rules.find(
+      (r) =>
+        r.enabled &&
+        r.environmentId === host &&
+        r.scope === scope &&
+        title.includes(r.phrase.toLowerCase()),
+    );
+    if (rule) return { priority: rule.priority, isManual: false };
+  }
+  return { priority: deadline, isManual: false };
+}
+
+export function openItemReviewState(item: OpenItem, now: Date, previous: string | undefined) {
+  if (item.status !== "open" || isOpenItemSnoozed(item, now)) return null;
+  if (previous === undefined) return "new";
+  return previous === openItemReviewRevision(item) ? null : "changed";
 }
 
 export function openItemReviewRevision(item: OpenItem) {

@@ -63,6 +63,8 @@ const state = vi.hoisted(() => ({
   slackSocket: undefined as OpenItemsSlackSocketStatus | undefined,
   configureSlackCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   disconnectSlackCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
+  scanCmd: Symbol("scanCmd"),
+  scan: vi.fn(async () => ({ _tag: "Success" as const })),
   configureSlackCmd: Symbol("configureSlackCmd"),
   disconnectSlackCmd: Symbol("disconnectSlackCmd"),
   tasks: [] as Array<ScheduledTask>,
@@ -140,6 +142,7 @@ vi.mock(import("../../state/openItems"), async (original) => {
   return {
     ...(await original()),
     useOpenItems: () => ({
+      preferenceEnvironmentIds: [],
       environmentId:
         state.environmentIds === null ? environmentId : (state.environmentIds[0] ?? null),
       canLinkPrimaryThread:
@@ -370,7 +373,7 @@ vi.mock(import("../../state/server"), async (original) => {
         permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
       },
       upsertScheduledTask: { permissionAtom: () => Atom.make(() => true) },
-      runScheduledTaskNow: { permissionAtom: () => Atom.make(() => true) },
+      runScheduledTaskNow: { __cmd: state.scanCmd, permissionAtom: () => Atom.make(() => true) },
       retryOpenItemSource: { permissionAtom: () => Atom.make(() => true) },
       configureOpenItemsSlack: {
         __cmd: state.configureSlackCmd,
@@ -385,6 +388,7 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) => {
+    if (command.__cmd === state.scanCmd) return state.scan;
     if (command.__cmd === state.lookupCmd) return state.lookupCommand;
     if (command.__cmd === state.startWorkCmd) return state.startWorkCommand;
     if (command.__cmd === state.configureSlackCmd) return state.configureSlackCommand;
@@ -491,7 +495,12 @@ describe("OpenItemsPage", () => {
     });
     state.itemOwners.set(bill, primary);
     state.itemOwners.set(review, work);
-    state.items = [bill, review];
+    const recent = makeItem("recent", {
+      title: "Check the plan",
+      updatedAt: state.now.toISOString(),
+    });
+    state.itemOwners.set(recent, primary);
+    state.items = [bill, review, recent];
     state.sourceHealth = [
       {
         scheduledTaskId: ScheduledTaskId.make("mail"),
@@ -514,6 +523,9 @@ describe("OpenItemsPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Daily briefing" }));
     const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
     await expect.element(dialog.getByText(bill.title)).toBeVisible();
+    await expect.element(dialog.getByText(recent.title)).not.toBeVisible();
+    await userEvent.click(dialog.getByText("Recent changes"));
+    await expect.element(dialog.getByText(recent.title)).toBeVisible();
     await expect.element(dialog.getByText(review.title)).not.toBeInTheDocument();
     await userEvent.click(dialog.getByRole("button", { name: "Inbox health" }));
     await expect.element(dialog.getByText("Partial scan")).toBeVisible();
@@ -1450,6 +1462,24 @@ describe("OpenItemsPage", () => {
     expect(state.items.find((entry) => entry.id === "repeat")?.status).toBe("open");
   });
 
+  it("opens a mobile view on the tab with matching items even from Done", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("other", { title: "Prepare notes", dueAt: state.now.toISOString() }),
+      makeItem("reply", { title: "Await a reply", direction: "waiting_on_other" }),
+    ];
+    window.localStorage.setItem(
+      "t3code:open-items:views:v1:primary",
+      JSON.stringify([
+        { name: "Phone", source: "all", tab: "all", deadline: "undated", changes: "all" },
+      ]),
+    );
+    await using screen = await render(<OpenItemsPage draftThreadId={null} initialTab="done" />);
+    await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Phone", exact: true }));
+    await expect.element(screen.getByRole("button", { name: /Await a reply/ })).toBeVisible();
+  });
+
   it("keeps notification hours and a named deadline view on their own machine and can reset both", async () => {
     await using _env = await openTestEnv();
     state.items = [
@@ -1666,8 +1696,9 @@ describe("OpenItemsPage", () => {
       scheduledTaskId,
       recordId: "abc123",
       excerpt: "Start another agent instead.",
-      actionIds: ["read"],
+      actionIds: ["read", "verify"],
     } as const;
+    state.checklistTemplatesByEnvironment.set(EnvironmentId.make("primary"), []);
     state.tasks = [
       actionTask(scheduledTaskId, {
         id: source.sourceId,
@@ -1682,6 +1713,7 @@ describe("OpenItemsPage", () => {
             label: "Read receipt",
             recordUrlPrefix: "https://mail.example.org/records/",
           },
+          { id: "verify", kind: "checklist", label: "Verify receipt", steps: ["Check the total"] },
           {
             id: "explain",
             kind: "work",
@@ -1703,6 +1735,12 @@ describe("OpenItemsPage", () => {
     const detail = screen.getByRole("complementary", { name: "Item details" });
     using open = vi.spyOn(ensureLocalApi().shell, "openExternal").mockResolvedValue(undefined);
     await expect.element(detail.getByRole("button", { name: "Ask agent" })).toBeVisible();
+    const verify = detail.getByRole("button", { name: "Verify receipt" });
+    await userEvent.click(verify);
+    await expect.element(detail.getByLabelText("Step 1")).toHaveValue("Check the total");
+    await userEvent.click(detail.getByRole("button", { name: "Cancel", exact: true }));
+    expect(state.items[0]?.checklist ?? null).toBeNull();
+    await expect.element(verify).toBeVisible();
     await expect
       .element(detail.getByRole("button", { name: "Explain charge" }))
       .not.toBeInTheDocument();
@@ -1710,6 +1748,7 @@ describe("OpenItemsPage", () => {
     expect(open).toHaveBeenCalledExactlyOnceWith("https://mail.example.org/records/abc123");
     state.workResult = AsyncResult.success({ status: "available" });
     await userEvent.click(screen.getByRole("button", { name: /Older server/ }));
+    await expect.element(verify).not.toBeInTheDocument();
     await expect.element(detail.getByRole("button", { name: "Ask agent" })).toBeVisible();
     await expect
       .element(detail.getByRole("button", { name: "Explain charge" }))
@@ -1841,7 +1880,7 @@ describe("OpenItemsPage", () => {
         openItemsEnabled: true,
         lastRunStatus: "succeeded",
         lastRunAt: new Date(2026, 11, 3, 9, 48).toISOString(),
-        nextRunAt: null,
+        nextRunAt: new Date(2026, 11, 3, 16, 0).toISOString(),
         lastRunError: null,
         threadId: null,
       } as ScheduledTask,
@@ -1863,6 +1902,14 @@ describe("OpenItemsPage", () => {
     await expect.element(sources.getByText("Work follow-ups")).toBeVisible();
     await expect.element(sources.getByText("ok", { exact: true })).toBeVisible();
     await expect.element(sources.getByText("last ok 12m ago")).toBeVisible();
+    await expect.element(sources.getByText(/Next run in 6h/)).toBeVisible();
+    await userEvent.click(sources.getByRole("button", { name: "Refresh" }));
+    expect(state.scan).not.toHaveBeenCalled();
+    await userEvent.click(sources.getByRole("button", { name: "Run scan now" }));
+    expect(state.scan).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "primary",
+      input: { id: "task-1" },
+    });
 
     await userEvent.click(sources.getByRole("button", { name: "Manage sources" }));
     expect(state.navigate).toHaveBeenCalledWith({
@@ -2958,6 +3005,23 @@ describe("OpenItemsPage", () => {
     await userEvent.click(page.getByRole("button", { name: "Mark page reviewed" }));
     await expect.element(freshRow).not.toBeInTheDocument();
     expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
+  });
+
+  it("opens the list page containing a briefing selection and still lets you page back", async () => {
+    await using _env = await openTestEnv();
+    state.items = Array.from({ length: 12 }, (_, index) =>
+      makeItem(`focus-${index}`, {
+        title: `Follow-up ${index + 1}`,
+        createdAt: new Date(2026, 11, 3, 10, index).toISOString(),
+      }),
+    );
+    await using screen = await render(
+      <OpenItemsPage draftThreadId={null} focusItem="primary:focus-11" />,
+    );
+    await expect.element(screen.getByRole("button", { name: /Follow-up 12/ })).toBeVisible();
+    await expect.element(screen.getByText("Showing 11–12 of 12")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Previous", exact: true }));
+    await expect.element(screen.getByText("Showing 1–10 of 12")).toBeVisible();
   });
 
   it("keeps summaries behind header controls, toggles details, and paginates lists over 10 items", async () => {

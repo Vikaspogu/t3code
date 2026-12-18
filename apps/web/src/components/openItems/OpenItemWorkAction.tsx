@@ -1,3 +1,4 @@
+import { openItemReminder } from "@t3tools/client-runtime/state/open-items";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -404,6 +405,7 @@ function OpenItemWorkForm({
   const messages = useMessages();
   const managedPolicy = useManagedPolicy(environmentId);
   const canCreateWorktree = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const reminder = openItemReminder(item.source);
   const sourceUrl = item.source?.url;
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const fieldId = useId();
@@ -523,12 +525,13 @@ function OpenItemWorkForm({
           <fieldset className="min-w-0 space-y-4" disabled={saving}>
             <div className="space-y-1 border-s-2 border-border ps-3">
               <p className="wrap-anywhere whitespace-pre-wrap text-sm font-medium">{item.title}</p>
-              {item.source?.excerpt ? (
+              {reminder.deadline ? (
+                <p>{gt`Source deadline ${{ date: reminder.deadline }}`}</p>
+              ) : null}
+              {reminder.text ? (
                 <div className="space-y-1 text-sm text-muted-foreground">
                   <p>{gt`Source excerpt`}</p>
-                  <blockquote className="line-clamp-3 wrap-anywhere">
-                    {item.source.excerpt}
-                  </blockquote>
+                  <blockquote className="line-clamp-3 wrap-anywhere">{reminder.text}</blockquote>
                 </div>
               ) : null}
               {sourceUrl ? (

@@ -4,10 +4,12 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
+  Modal: ({ children }: { children: ReactNode }) => <article>{children}</article>,
   View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
   Keyboard: { dismiss: () => {} },
   BackHandler: { addEventListener: () => ({ remove: () => {} }) },
 }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 24 }) }));
 vi.mock("react-native-screens", () => ({
   FormSheet: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) =>
     isOpen ? <section>{children}</section> : null,
@@ -35,7 +37,16 @@ vi.mock("./AndroidScreenHeader.android", () => ({
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: vi.fn(() => false),
-  WorkspaceAppBar: () => null,
+  WorkspaceAppBar: ({
+    actions,
+  }: {
+    actions?: { accessibilityLabel: string; onPress: () => void }[];
+  }) =>
+    actions?.map((action) => (
+      <button key={action.accessibilityLabel} onClick={action.onPress}>
+        {action.accessibilityLabel}
+      </button>
+    )),
 }));
 vi.mock("./AndroidAnchoredMenu.android", () => ({
   AndroidAnchoredMenu: (props: {
@@ -105,6 +116,20 @@ it("closes the workspace detail sheet from its own header", () => {
   expect(container.querySelector("section")).toBeNull();
 });
 
+it("keeps the expanded item and its close button together outside the draggable sheet", () => {
+  vi.mocked(useHasWorkspaceAppBar).mockReturnValue(true);
+  const onClose = vi.fn();
+  const container = render(
+    <Sheet expandedOnly title="Mail" onClose={onClose}>
+      Read message
+    </Sheet>,
+  );
+  expect(container.querySelector("article")?.textContent).toContain("Read message");
+  expect(container.querySelector("section")).toBeNull();
+  act(() => container.querySelector<HTMLButtonElement>('article [aria-label="Close"]')?.click());
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it.each([
   { sheet: true, inBottomSheet: false },
   { sheet: false, inBottomSheet: true },
@@ -137,4 +162,17 @@ it("keeps the refresh button while searching in a bottom sheet", () => {
 
   const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh branches"]');
   expect(refresh?.disabled).toBe(true);
+});
+
+it("passes workspace actions through to the shared Android bar", () => {
+  vi.mocked(useHasWorkspaceAppBar).mockReturnValue(true);
+  const onPress = vi.fn();
+  const container = render(
+    <AppBar
+      title="Open items"
+      actions={[{ accessibilityLabel: "Add item", icon: "plus", onPress }]}
+    />,
+  );
+  act(() => container.querySelector("button")?.click());
+  expect(onPress).toHaveBeenCalledOnce();
 });

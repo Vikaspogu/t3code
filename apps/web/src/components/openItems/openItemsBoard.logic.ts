@@ -1,8 +1,13 @@
 import {
   openItemSourceKey as openItemOrigin,
+  OPEN_ITEM_PRIORITY_ORDER,
+  isFreshPriorityOverride,
+  openItemRuleScope,
+  resolveOpenItemPriority,
   compareInProgress,
   compareOpen,
   isOpenItemSnoozed,
+  openItemCountsTowardBadge,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -10,6 +15,9 @@ import {
   type OpenItemSourceRef,
   OPEN_ITEM_SOURCE_LABELS,
   OPEN_ITEM_REVIEW_LIMIT,
+  OPEN_ITEM_PRIORITY_LIMIT,
+  OPEN_ITEM_PRIORITY_TTL_MS,
+  OpenItemPriorityRule as SharedPriorityRule,
   OpenItemsSourceKind,
   type OpenItem,
   type OpenItemSourceHealth,
@@ -179,15 +187,10 @@ export interface OpenItemsBoardBadge {
 const at = (iso: string) => Date.parse(iso);
 export const openItemArrivalMs = (item: Pick<OpenItem, "createdAt" | "attentionAt">) =>
   at(item.attentionAt ?? item.createdAt);
-const isSnoozed = (item: OpenItem, now: Date) =>
-  item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 
 export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
   if (lastSeenAtMs === null) return false;
-  if (item.status !== "open" || item.direction !== "needs_me" || item.inProgressAt != null) {
-    return false;
-  }
-  if (isSnoozed(item, now)) return false;
+  if (!openItemCountsTowardBadge(item, now)) return false;
   return openItemArrivalMs(item) > lastSeenAtMs;
 }
 
@@ -206,7 +209,7 @@ export function groupOpenItemsBoard(
   options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
 ): OpenItemsBoardGroups {
   const open = items.filter((item) => item.status === "open").sort(compareOpen);
-  const awake = open.filter((item) => !isSnoozed(item, now));
+  const awake = open.filter((item) => !isOpenItemSnoozed(item, now));
   return {
     needsYou: awake.filter(
       (item) =>
@@ -218,7 +221,7 @@ export function groupOpenItemsBoard(
     waiting: awake.filter(
       (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
     ),
-    later: open.filter((item) => isSnoozed(item, now)),
+    later: open.filter((item) => isOpenItemSnoozed(item, now)),
   };
 }
 
@@ -229,9 +232,7 @@ export function openItemsBoardBadge(
   now: Date,
   lastSeenAtMs: number | null | ((item: OpenItem) => number | null) = null,
 ): OpenItemsBoardBadge {
-  const needsMe = groupOpenItemsBoard(items, now).needsYou.filter(
-    (item) => item.direction === "needs_me",
-  );
+  const needsMe = items.filter((item) => openItemCountsTowardBadge(item, now));
   const unseenCount =
     lastSeenAtMs === null
       ? 0
@@ -372,7 +373,8 @@ export function retryDurationParts(retryInMs: number): RetryDurationParts {
 
 export type OpenItemPriority = "now" | "today" | "low";
 
-export const OPEN_ITEM_PRIORITY_ORDER = ["now", "today", "upcoming", "undated", "low"] as const;
+export { OPEN_ITEM_PRIORITY_ORDER, openItemRuleScope, resolveOpenItemPriority };
+export { classifyOpenItemPriority } from "@t3tools/client-runtime/state/open-items";
 export type OpenItemBand = (typeof OPEN_ITEM_PRIORITY_ORDER)[number];
 
 export interface OpenItemPriorityOverrideEntry {
@@ -390,23 +392,15 @@ export const OpenItemPriorityOverridesSchema = Schema.Record(
     updatedAt: Schema.Number,
   }),
 );
-const OPEN_ITEM_PRIORITY_OVERRIDES_CAP = 200;
 
 export const OPEN_ITEM_PRIORITY_RULES_KEY = "t3code:open-items:priority-rules:v1";
 export const OpenItemPriorityRules = Schema.Array(
   Schema.Struct({
     environmentId: Schema.String,
-    scope: Schema.String,
-    phrase: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(2), Schema.isMaxLength(80)),
-    priority: Schema.Literals(["now", "today", "low"]),
-    enabled: Schema.Boolean,
+    ...SharedPriorityRule.fields,
   }),
 ).check(Schema.isMaxLength(100));
 export type OpenItemPriorityRule = (typeof OpenItemPriorityRules.Type)[number];
-
-export function openItemRuleScope(item: OpenItem) {
-  return JSON.stringify([item.source?.scheduledTaskId ?? null, openItemOrigin(item)]);
-}
 
 export function openItemPrioritySuggestions(
   items: readonly OpenItem[],
@@ -452,49 +446,6 @@ export function openItemSelectionKey(
   return `${environmentId ?? ""}:${itemId}`;
 }
 
-export function classifyOpenItemPriority(item: OpenItem, now: Date): Exclude<OpenItemBand, "low"> {
-  if (item.dueAt === null) return "undated";
-  const due = at(item.dueAt);
-  if (due <= now.getTime()) return "now";
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  return due < tomorrow.getTime() ? "today" : "upcoming";
-}
-
-const OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-
-function isFreshPriorityOverride(
-  entry: OpenItemPriorityOverrideEntry | undefined,
-  nowMs: number,
-): entry is OpenItemPriorityOverrideEntry {
-  return entry !== undefined && nowMs - entry.updatedAt < OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS;
-}
-
-export function resolveOpenItemPriority(
-  item: OpenItem,
-  now: Date,
-  override: OpenItemPriorityOverrideEntry | undefined,
-  rules: readonly OpenItemPriorityRule[] = [],
-  host?: string | null,
-): { readonly priority: OpenItemBand; readonly isManual: boolean } {
-  if (isFreshPriorityOverride(override, now.getTime())) {
-    return { priority: override.priority, isManual: true };
-  }
-  const deadline = classifyOpenItemPriority(item, now);
-  if (host && rules.length && deadline !== "now" && deadline !== "today") {
-    const scope = openItemRuleScope(item);
-    const title = item.title.toLowerCase();
-    const rule = rules.find(
-      (r) =>
-        r.enabled &&
-        r.environmentId === host &&
-        r.scope === scope &&
-        title.includes(r.phrase.toLowerCase()),
-    );
-    if (rule) return { priority: rule.priority, isManual: false };
-  }
-  return { priority: deadline, isManual: false };
-}
-
 export function previewOpenItemRule(
   items: readonly OpenItem[],
   now: Date,
@@ -530,7 +481,7 @@ export function setOpenItemPriorityOverride(
   key: string,
   priority: OpenItemPriority | null,
   nowMs: number,
-  cap: number = OPEN_ITEM_PRIORITY_OVERRIDES_CAP,
+  cap: number = OPEN_ITEM_PRIORITY_LIMIT,
 ): OpenItemPriorityOverrides {
   const next: Record<string, OpenItemPriorityOverrideEntry> = {};
   let changed = false;
@@ -571,7 +522,7 @@ export function nextPriorityOverrideExpiryMs(
   let earliest = Number.POSITIVE_INFINITY;
   for (const entry of Object.values(overrides)) {
     if (!isFreshPriorityOverride(entry, nowMs)) continue;
-    const expiry = entry.updatedAt + OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS;
+    const expiry = entry.updatedAt + OPEN_ITEM_PRIORITY_TTL_MS;
     if (expiry < earliest) {
       earliest = expiry;
     }

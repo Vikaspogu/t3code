@@ -10,7 +10,7 @@ import {
   Text,
   TextButton,
 } from "@expo/ui/jetpack-compose";
-import { defaultMinSize, fillMaxWidth, size } from "@expo/ui/jetpack-compose/modifiers";
+import { defaultMinSize, fillMaxWidth, semantics, size } from "@expo/ui/jetpack-compose/modifiers";
 import { View } from "react-native";
 
 import { useControlTheme } from "./useControlTheme";
@@ -45,26 +45,31 @@ export function Button(props: ButtonProps) {
           : tone === "text"
             ? colors["--color-primary-text"]
             : colors["--color-secondary-foreground"];
+  // Only the RN wrapper supports hints and busy state. Otherwise Compose owns the single focus target.
+  const useWrapper = Boolean(props.accessibilityHint || props.loading);
+  const label = props.accessibilityLabel ?? props.label;
   return (
     <View
-      accessible
-      accessibilityRole="button"
-      accessibilityLabel={props.accessibilityLabel ?? props.label}
-      accessibilityHint={props.accessibilityHint}
-      accessibilityState={{
-        disabled: Boolean(props.disabled || props.loading),
-        busy: Boolean(props.loading),
-      }}
-      accessibilityActions={[{ name: "activate" }]}
-      onAccessibilityAction={() => {
-        if (!props.disabled && !props.loading) props.onPress();
-      }}
+      {...(useWrapper && {
+        accessible: true,
+        accessibilityRole: "button",
+        accessibilityLabel: label,
+        accessibilityHint: props.accessibilityHint,
+        accessibilityState: {
+          disabled: Boolean(props.disabled || props.loading),
+          busy: Boolean(props.loading),
+        },
+        accessibilityActions: [{ name: "activate" }],
+        onAccessibilityAction: () => {
+          if (!props.disabled && !props.loading) props.onPress();
+        },
+      })}
       style={[
         props.fullWidth ? { width: "100%" } : { alignSelf: "flex-start" },
         props.disabled && { opacity: 0.5 },
       ]}
     >
-      <View importantForAccessibility="no-hide-descendants">
+      <View importantForAccessibility={useWrapper ? "no-hide-descendants" : "auto"}>
         <NativeThemeHost
           matchContents={props.fullWidth ? { vertical: true } : true}
           ignoreSafeAreaKeyboardInsets
@@ -75,6 +80,7 @@ export function Button(props: ButtonProps) {
             onClick={props.onPress}
             modifiers={[
               defaultMinSize({ minHeight: 48 }),
+              ...(!useWrapper ? [semantics({ contentDescription: label })] : []),
               ...(props.fullWidth ? [fillMaxWidth()] : []),
             ]}
             colors={{

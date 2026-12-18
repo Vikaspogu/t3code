@@ -1967,6 +1967,7 @@ function ScheduledTaskEditorForm({
       onDetailChange={setDetail}
       supportsCustom={supportsCustom}
       actionProviders={supportsActions ? providers : null}
+      supportsChecklistActions={tasksQuery.data?.openItemChecklistActions === true}
       preview={
         connected && canOperate && activeEntry?.enabled && activeSelection && accessAllowed
           ? {

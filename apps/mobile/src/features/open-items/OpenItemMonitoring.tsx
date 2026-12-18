@@ -18,6 +18,7 @@ import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 
 type Sources = ReturnType<typeof openItemWatchSources>;
@@ -213,30 +214,30 @@ export function OpenItemMonitoring({
           onCancel={cancel}
         />
       ) : (
-        <View className="flex-row flex-wrap gap-2">
-          <Button
+        <ListSection>
+          <ListActionRow
             label={item.checkBackAt ? gt`Edit check-back` : gt`Set check-back`}
-            size="compact"
+            icon="calendar.badge.clock"
             disabled={busy}
             onPress={() => setEditor({ field: "check", item })}
           />
           {watch || sources.length > 0 ? (
-            <Button
+            <ListActionRow
               label={watch ? gt`Edit watch` : gt`Add watch`}
-              size="compact"
+              icon="eye"
               disabled={busy}
               onPress={() => setEditor({ field: "watch", item })}
             />
           ) : null}
           {watch ? (
-            <Button
+            <ListActionRow
               label={gt`Stop watching`}
-              size="compact"
+              icon="eye.slash"
               disabled={busy}
               onPress={() => save({ watch: null, ...(item.archivedAt ? { archived: false } : {}) })}
             />
           ) : null}
-        </View>
+        </ListSection>
       )}
     </View>
   );

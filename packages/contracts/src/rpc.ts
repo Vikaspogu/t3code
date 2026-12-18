@@ -517,6 +517,8 @@ import {
   OpenItemError,
   OpenItemListInput,
   OpenItemListResult,
+  OpenItemsPreferences,
+  OpenItemsPreferenceChange,
   OpenItemMutationResult,
   OpenItemUpdateInput,
   OpenItemStartWorkInput,
@@ -760,6 +762,8 @@ export const WS_METHODS = {
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
   openItemsSubscribe: "openItems.subscribe",
+  openItemsSubscribePreferences: "openItems.subscribePreferences",
+  openItemsUpdatePreferences: "openItems.updatePreferences",
   openItemsAdd: "openItems.add",
   openItemsUpdate: "openItems.update",
   openItemsDelete: "openItems.delete",
@@ -2807,6 +2811,19 @@ const WsOpenItemsSubscribeRpc = Rpc.make(WS_METHODS.openItemsSubscribe, {
   stream: true,
 });
 
+const WsOpenItemsSubscribePreferencesRpc = Rpc.make(WS_METHODS.openItemsSubscribePreferences, {
+  payload: Schema.Struct({}),
+  success: OpenItemsPreferences,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsOpenItemsUpdatePreferencesRpc = Rpc.make(WS_METHODS.openItemsUpdatePreferences, {
+  payload: OpenItemsPreferenceChange,
+  success: Schema.Void,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
+
 const WsOpenItemsAddRpc = Rpc.make(WS_METHODS.openItemsAdd, {
   payload: OpenItemAddInput,
   success: OpenItemMutationResult,
@@ -3000,6 +3017,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsOpenItemsSubscribeRpc,
+  WsOpenItemsSubscribePreferencesRpc,
+  WsOpenItemsUpdatePreferencesRpc,
   WsOpenItemsAddRpc,
   WsOpenItemsUpdateRpc,
   WsOpenItemsDeleteRpc,

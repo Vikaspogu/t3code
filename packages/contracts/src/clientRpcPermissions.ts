@@ -103,6 +103,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsAdd]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openItemsUpdatePreferences]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsStartWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsRetrySource]: AuthOrchestrationOperateScope,

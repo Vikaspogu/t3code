@@ -1,20 +1,25 @@
-import { openItemChecklistFromSteps } from "@t3tools/client-runtime/state/open-items";
+import {
+  openItemSuggestedChecklists,
+  openItemChecklistFromSteps,
+} from "@t3tools/client-runtime/state/open-items";
 import {
   OPEN_ITEM_CHECKLIST_MAX_STEPS,
   OPEN_ITEM_NOTES_MAX_LENGTH,
   OPEN_ITEM_STEP_MAX_LENGTH,
   OpenItemChecklist,
   type OpenItem,
+  type OpenItemChecklistAction,
   type OpenItemChecklistTemplate,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { TextInput, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { RowPressable } from "../../components/ui/RowPressable";
 
@@ -42,7 +47,7 @@ function Checkbox({
       accessibilityState={{ checked, disabled }}
       disabled={disabled}
       onPress={onPress}
-      className="min-h-12 flex-row items-center gap-3 py-2"
+      className="min-h-[44px] flex-row items-center gap-3 py-2 android:min-h-[48px]"
     >
       <SymbolView
         name={checked ? "checkmark.circle" : "circle"}
@@ -56,19 +61,37 @@ function Checkbox({
 
 export function ItemChecklist({
   checklist,
+  suggestions,
   busy,
   onChange,
   onEdit,
 }: {
   readonly checklist: OpenItem["checklist"];
+  readonly suggestions: readonly OpenItemChecklistAction[];
   readonly busy: boolean;
   readonly onChange?: (checklist: OpenItemChecklist) => void;
-  readonly onEdit?: () => void;
+  readonly onEdit?: (steps: readonly string[]) => void;
 }) {
   const gt = useGT();
   if (!checklist) {
     return onEdit ? (
-      <Button size="compact" label={gt`Add checklist`} disabled={busy} onPress={onEdit} />
+      <ListSection>
+        {suggestions.map((action) => (
+          <ListActionRow
+            key={action.id}
+            icon="list.number"
+            label={action.label}
+            disabled={busy}
+            onPress={() => onEdit(action.steps)}
+          />
+        ))}
+        <ListActionRow
+          icon="list.number"
+          label={gt`Add checklist`}
+          disabled={busy}
+          onPress={() => onEdit([])}
+        />
+      </ListSection>
     ) : null;
   }
   return (
@@ -96,7 +119,12 @@ export function ItemChecklist({
           </Text>
         ) : null}
         {onEdit ? (
-          <Button size="compact" label={gt`Edit checklist`} disabled={busy} onPress={onEdit} />
+          <Button
+            size="compact"
+            label={gt`Edit checklist`}
+            disabled={busy}
+            onPress={() => onEdit([])}
+          />
         ) : null}
       </View>
     </ListSection>
@@ -105,6 +133,7 @@ export function ItemChecklist({
 
 export function ChecklistEditor({
   original,
+  initialSteps,
   templates,
   stale,
   busy,
@@ -112,6 +141,7 @@ export function ChecklistEditor({
   onCancel,
 }: {
   readonly original: OpenItem;
+  readonly initialSteps: readonly string[];
   readonly templates: readonly OpenItemChecklistTemplate[];
   readonly stale: boolean;
   readonly busy: boolean;
@@ -119,8 +149,12 @@ export function ChecklistEditor({
   readonly onCancel: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [steps, setSteps] = useState(() =>
-    editableSteps(original.checklist?.steps ?? [{ title: "", done: false }]),
+    editableSteps(
+      (original.checklist ?? openItemChecklistFromSteps(initialSteps.length ? initialSteps : [""]))
+        .steps,
+    ),
   );
   const nextId = useRef(OPEN_ITEM_CHECKLIST_MAX_STEPS);
   const [notes, setNotes] = useState(original.checklist?.notes ?? "");
@@ -136,6 +170,7 @@ export function ChecklistEditor({
   const locked = busy || stale || clearing;
   const available = showTemplates
     ? [
+        ...openItemSuggestedChecklists(original.title, messages),
         {
           id: "trip",
           title: gt`Trip plan`,
@@ -208,7 +243,7 @@ export function ChecklistEditor({
                   )
                 }
                 maxLength={OPEN_ITEM_STEP_MAX_LENGTH}
-                className="min-h-12 min-w-0 flex-1 rounded-xl bg-input px-3 text-base text-foreground"
+                className="min-h-[44px] min-w-0 flex-1 rounded-xl bg-input px-3 text-base text-foreground android:min-h-[48px]"
               />
               {steps.length > 1 ? (
                 <RowPressable
@@ -216,7 +251,7 @@ export function ChecklistEditor({
                   accessibilityLabel={gt`Remove step ${{ number: index + 1 }}`}
                   disabled={locked}
                   onPress={() => setSteps(steps.filter((_, position) => position !== index))}
-                  className="size-12 items-center justify-center rounded-full"
+                  className="size-[44px] items-center justify-center rounded-full android:size-[48px]"
                 >
                   <SymbolView name="xmark" size={16} tintColorClassName="accent-icon-muted" />
                 </RowPressable>

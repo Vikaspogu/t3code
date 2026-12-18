@@ -1704,6 +1704,7 @@ export const layer = Layer.effect(
       // True from prepareRun until this run releases the sources or a sent turn takes them over.
       let holdsSources = false;
       let markedRunning = false;
+      let preserveNextRunAt = openItemsSourcesOverride !== undefined;
       // How a failure frees held sources; once a send may have landed, only if its turn did not.
       let releaseHeld: Effect.Effect<void> = openItems
         .releaseRun({ taskId: task.id, runId: messageId })
@@ -1787,6 +1788,16 @@ export const layer = Layer.effect(
         }
         if (automatic && (yield* deferQuietRun(active, startedAt, trigger === "scheduled"))) {
           return { task: active, threadId: null, dispatchFailed: false };
+        }
+        // An extra inbox scan must not move a future slot, including one deferred by quiet hours.
+        if (
+          trigger === "manual" &&
+          active.openItemsEnabled === true &&
+          active.schedule.type !== "once" &&
+          active.nextRunAt !== null &&
+          Date.parse(active.nextRunAt) > DateTime.toEpochMillis(startedAt)
+        ) {
+          preserveNextRunAt = true;
         }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
@@ -2027,12 +2038,7 @@ export const layer = Layer.effect(
                 }
                 return "skipped" as const;
               }
-              yield* markRunning(
-                active,
-                startedAtIso,
-                webhook?.deliveryId,
-                openItemsSourcesOverride !== undefined,
-              );
+              yield* markRunning(active, startedAtIso, webhook?.deliveryId, preserveNextRunAt);
               markedRunning = true;
               // Recovery must distinguish this delivery from other windows waiting on the same task.
               if (webhook !== undefined) {
@@ -2376,7 +2382,7 @@ export const layer = Layer.effect(
             lastRunAt: startedAtIso,
             nextRunAt: movedOff
               ? null
-              : openItemsSourcesOverride !== undefined
+              : preserveNextRunAt
                 ? scheduleSource.nextRunAt
                 : nextRunAfterRun({ ...scheduleSource, lastRunAt: startedAtIso }, completedAt),
             lastRunStatus,
@@ -2453,7 +2459,7 @@ export const layer = Layer.effect(
                 startedAtIso,
                 errorMessage(cause),
                 webhook?.deliveryId,
-                openItemsSourcesOverride !== undefined,
+                preserveNextRunAt,
               )
             : Effect.void
           ).pipe(
@@ -2612,7 +2618,7 @@ export const layer = Layer.effect(
               const slot = task.enabled ? currentFixedTimeSlot(task.schedule, recoveryTime) : null;
               const scheduledNext =
                 task.nextRunAt === null ? Option.none() : DateTime.make(task.nextRunAt);
-              // Keep a recurring slot intact when recovering a Slack-only live run (even if already due).
+              // Keep a recurring slot intact when recovering an extra scan, even if it is now due.
               const preserveScheduledSlot =
                 row.last_run_preserve_next_run_at === 1 &&
                 task.enabled &&
@@ -2781,6 +2787,7 @@ export const layer = Layer.effect(
         Effect.map((tasks) => ({
           tasks,
           openItemActions: true as const,
+          openItemChecklistActions: true as const,
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -3018,7 +3025,7 @@ export const layer = Layer.effect(
               actions.some((action) =>
                 action.kind === "work"
                   ? action.recordGuard !== undefined
-                  : action.recordUrlPrefix !== undefined,
+                  : action.kind === "link" && action.recordUrlPrefix !== undefined,
               ),
           )
         ) {

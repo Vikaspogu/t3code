@@ -6,6 +6,8 @@ import {
   OpenItemReceiptPublicKey,
   OpenItemSourceActions,
   OPEN_ITEM_SOURCE_ACTION_LIMIT,
+  OPEN_ITEM_CHECKLIST_MAX_STEPS,
+  OPEN_ITEM_STEP_MAX_LENGTH,
   type OpenItemsPreviewInput,
   type OpenItemsPreviewResult,
   OpenItemsCustomSourceDraft,
@@ -85,6 +87,7 @@ export function OpenItemsScheduleSources({
   detail,
   onDetailChange,
   supportsCustom,
+  supportsChecklistActions,
   actionProviders,
   preview,
 }: {
@@ -94,6 +97,7 @@ export function OpenItemsScheduleSources({
   detail: SourceDetail;
   onDetailChange: (detail: SourceDetail) => void;
   supportsCustom: boolean;
+  supportsChecklistActions: boolean;
   actionProviders: readonly ServerProvider[] | null;
   preview: PreviewTarget | null;
 }) {
@@ -118,6 +122,7 @@ export function OpenItemsScheduleSources({
     return (
       <CustomSourceEditor
         initial={custom[detail]}
+        supportsChecklistActions={supportsChecklistActions}
         actionProviders={actionProviders}
         preview={preview}
         onBack={(event) => returnToList(event, custom[detail] ? detail : "add")}
@@ -290,6 +295,7 @@ export function OpenItemsScheduleSources({
         )}
         {!adding && actionProviders && (
           <SourceActionsEditor
+            supportsChecklistActions={supportsChecklistActions}
             providers={actionProviders}
             actions={actions}
             custom={false}
@@ -339,15 +345,17 @@ export function OpenItemsScheduleSources({
 }
 
 const validCustomSource = Schema.is(OpenItemsCustomSourceDraft);
-const validActions = Schema.is(OpenItemSourceActions);
+const validActions: (value: unknown) => boolean = Schema.is(OpenItemSourceActions);
 const validReceiptPublicKey = Schema.is(OpenItemReceiptPublicKey);
 
 function SourceActionsEditor({
+  supportsChecklistActions,
   actions,
   providers,
   custom,
   onChange,
 }: {
+  supportsChecklistActions: boolean;
   actions: readonly OpenItemSourceAction[];
   providers: readonly ServerProvider[];
   custom: boolean;
@@ -428,18 +436,27 @@ function SourceActionsEditor({
                   change(
                     kind === "link"
                       ? { ...base, kind }
-                      : { ...base, kind: "work", instruction: "" },
+                      : kind === "checklist"
+                        ? { ...base, kind, steps: [""] }
+                        : { ...base, kind: "work", instruction: "" },
                   );
                 }}
               >
                 <SelectTrigger aria-label={gt`Action type`}>
                   <SelectValue>
-                    {action.kind === "link" ? gt`Open link` : gt`Ask agent`}
+                    {action.kind === "link"
+                      ? gt`Open link`
+                      : action.kind === "checklist"
+                        ? gt`Checklist`
+                        : gt`Ask agent`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="work">{gt`Ask agent`}</SelectItem>
                   <SelectItem value="link">{gt`Open link`}</SelectItem>
+                  {supportsChecklistActions && (
+                    <SelectItem value="checklist">{gt`Checklist`}</SelectItem>
+                  )}
                 </SelectPopup>
               </Select>
               {action.kind === "work" && (
@@ -475,7 +492,39 @@ function SourceActionsEditor({
                 </Select>
               )}
             </div>
-            {action.kind === "work" ? (
+            {action.kind === "checklist" ? (
+              <div className="space-y-2">
+                <Label htmlFor={field + "-steps"}>{gt`Checklist steps, one per line`}</Label>
+                <Textarea
+                  id={field + "-steps"}
+                  rows={4}
+                  maxLength={OPEN_ITEM_CHECKLIST_MAX_STEPS * (OPEN_ITEM_STEP_MAX_LENGTH + 1)}
+                  value={action.steps.join("\n")}
+                  onChange={(event) => change({ ...action, steps: event.target.value.split("\n") })}
+                  onBlur={() =>
+                    change({
+                      ...action,
+                      steps: action.steps.map((step) => step.trim()).filter(Boolean),
+                    })
+                  }
+                />
+                <Label htmlFor={field + "-match"}>{gt`Title contains (optional)`}</Label>
+                <Input
+                  id={field + "-match"}
+                  maxLength={80}
+                  value={action.titleContains ?? ""}
+                  onChange={(event) => {
+                    const { titleContains: _, ...base } = action;
+                    change(
+                      event.target.value ? { ...base, titleContains: event.target.value } : base,
+                    );
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {gt`Leave blank to show this checklist only when the scan suggests it. Enter a phrase to limit it to matching titles and include older items. You can edit the steps before saving.`}
+                </p>
+              </div>
+            ) : action.kind === "work" ? (
               <div className="space-y-1.5">
                 <Label htmlFor={field + "-task"}>
                   <T>Agent instructions</T>
@@ -565,7 +614,9 @@ function SourceActionsEditor({
       })}
       {!validActions(actions) && (
         <p role="alert" className="text-sm text-destructive">
-          <T>Check action labels, agent instructions, HTTPS addresses and receipt keys.</T>
+          {actions.some((action) => action.kind === "checklist" && !validActions([action]))
+            ? gt`Give the checklist a label and 1–24 steps of up to 160 characters each. A title filter needs at least two characters.`
+            : gt`Check action labels, agent instructions, HTTPS addresses and receipt keys.`}
         </p>
       )}
     </div>
@@ -574,12 +625,14 @@ function SourceActionsEditor({
 
 function CustomSourceEditor({
   initial,
+  supportsChecklistActions,
   actionProviders,
   preview,
   onBack,
   onSave,
 }: {
   initial: OpenItemsCustomSourceDraft | undefined;
+  supportsChecklistActions: boolean;
   actionProviders: readonly ServerProvider[] | null;
   preview: PreviewTarget | null;
   onBack: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -689,6 +742,7 @@ function CustomSourceEditor({
           ) : null}
           {!replace && actionProviders && (
             <SourceActionsEditor
+              supportsChecklistActions={supportsChecklistActions}
               providers={actionProviders}
               actions={actions ?? []}
               custom

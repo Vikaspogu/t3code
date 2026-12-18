@@ -7,6 +7,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { AppBarMenu, AppBarAction } from "../../components/ui/AppBar.types";
+import type { ConfirmDialogRequest } from "../../components/ui/Dialog.types";
+import type { serverEnvironment } from "../../state/server";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import {
@@ -44,6 +46,9 @@ const preferences = Atom.make<Preferences>({
     },
   ],
 });
+const syncedInboxes = Atom.make<
+  Atom.Type<ReturnType<typeof serverEnvironment.openItemsPreferencesAcross>>
+>(new Map());
 const availability = Atom.make<"online" | "loading" | "offline">("online");
 const inboxEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const monitoringEnabled = Atom.make(false).pipe(Atom.keepAlive);
@@ -72,6 +77,10 @@ const { filesId, giteaId } = vi.hoisted(() => ({
   giteaId: "19bf367a-79f9-434a-b302-bd8c941dad7f",
 }));
 const openThread = vi.hoisted(() => vi.fn());
+const saveInbox = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
+const scan = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
+const removeItem = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
+const confirmWork = vi.hoisted(() => vi.fn<(request: ConfirmDialogRequest) => void>());
 const { Children, Control, openURL, startWork, lookup, add, update } = vi.hoisted(() => ({
   update: vi.fn(async () => ({ _tag: "Success" })),
   lookup: vi.fn(async () => ({
@@ -138,7 +147,7 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/Button", () => ({ Button: Control }));
 vi.mock("../../components/ui/Chip", () => ({ Chip: Control }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: confirmWork }));
 vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => title,
 }));
@@ -161,9 +170,19 @@ vi.mock("../../components/ui/RowPressable", () => ({
     </button>
   ),
 }));
+vi.mock("../threads/CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
 vi.mock("../../components/ui/Sheet", () => ({
-  Sheet: ({ children, onClose }: { children: ReactNode; onClose: () => void }) => (
+  Sheet: ({
+    children,
+    onClose,
+    title,
+  }: {
+    title: string;
+    children: ReactNode;
+    onClose: () => void;
+  }) => (
     <section>
+      <h2>{title}</h2>
       {children}
       <button onClick={onClose}>Close</button>
     </section>
@@ -279,9 +298,7 @@ vi.mock("../../state/server", async () => {
       },
     ],
   });
-  const denied = Atom.make(false);
   const allowed = Atom.make(true);
-  const command = { permissionAtom: () => denied };
   const history = Atom.make(
     AsyncResult.success({
       inboxFeatures: true,
@@ -297,6 +314,8 @@ vi.mock("../../state/server", async () => {
   );
   return {
     serverEnvironment: {
+      openItemsPreferencesAcross: () => syncedInboxes,
+      updateOpenItemsPreferences: { run: saveInbox },
       configValueAtom: () => config,
       lookupOpenItems: { permissionAtom: () => allowed, run: lookup },
       addOpenItem: { permissionAtom: () => mayAdd, run: add },
@@ -304,8 +323,9 @@ vi.mock("../../state/server", async () => {
       openItemWork: () => workState,
       startOpenItemWork: { permissionAtom: () => allowed, run: startWork },
       updateOpenItem: { permissionAtom: () => inboxEnabled, run: update },
-      deleteOpenItem: command,
-      runScheduledTaskNow: command,
+      deleteOpenItem: { permissionAtom: () => inboxEnabled, run: removeItem },
+      runScheduledTaskNow: { permissionAtom: () => inboxEnabled, run: scan },
+      scheduledTasksLive: () => history,
     },
   };
 });
@@ -373,6 +393,7 @@ vi.mock("./open-items-state", async () => {
         items: rows,
         transitions: [],
         environmentIdByTransition: new Map(),
+        preferenceEnvironments: [],
         inboxEnvironments: new Set(get(inboxEnabled) ? ["home"] : []),
         monitoringEnvironments: new Set(get(monitoringEnabled) ? ["home"] : []),
         sourceHealthByEnvironment: new Map(
@@ -454,6 +475,13 @@ vi.mock("./open-items-state", async () => {
               origin: "https://git.example.org",
               actions: [
                 { id: "review", kind: "link", label: "Review at " + environmentId },
+                {
+                  id: "verify",
+                  kind: "checklist",
+                  label: "Review steps",
+                  titleContains: "Gitea",
+                  steps: ["Verify on " + environmentId],
+                },
                 {
                   id: "draft",
                   kind: "work",
@@ -555,12 +583,18 @@ it("scopes links and supervised work to the owning environment and server capabi
     expect(container.querySelector("section")?.textContent).not.toContain("Review at work");
     expect(container.querySelector("section")?.textContent).not.toContain("Done");
     press("Prepare reply");
+    expect(confirmWork).not.toHaveBeenCalled();
     expect(startWork).not.toHaveBeenCalled();
     press("Review at home");
     expect(openURL).toHaveBeenCalledExactlyOnceWith("https://git.example.org/issue/42");
     act(() => registry.set(sourceActionsEnabled, true));
     press("Review Gitea");
-    await act(async () => press("Prepare reply"));
+    press("Prepare reply");
+    expect(startWork).not.toHaveBeenCalled();
+    const [preview] = confirmWork.mock.calls[0]!;
+    expect(preview.title).toBe("Prepare reply");
+    expect(preview.message).toContain("Draft a private reply.");
+    await act(async () => preview.onConfirm());
     expect(startWork).toHaveBeenCalledExactlyOnceWith({
       environmentId: "home",
       input: {
@@ -582,7 +616,8 @@ it("scopes links and supervised work to the owning environment and server capabi
     expect(container.querySelector("section")?.textContent).toContain(
       "Gmail PDF received 2026-12-15T17:04:00-05:00 (part 2.1).",
     );
-    await act(async () => press("File attachment"));
+    press("File attachment");
+    await act(async () => confirmWork.mock.calls[1]![0].onConfirm());
     expect(startWork).toHaveBeenLastCalledWith({
       environmentId: "home",
       input: {
@@ -746,6 +781,8 @@ it("keeps the briefing and excluded summaries on one host and requires confirmat
   await press("Home");
   await press("Daily briefing");
   expect(text()).toContain("New and changed");
+  expect(text()).not.toContain("Check reservation AB1234");
+  await press("New and changed");
   expect(text()).toContain("Check reservation AB1234");
   expect(text()).not.toContain("Pack work laptop");
   await press("Check reservation AB1234");
@@ -780,6 +817,110 @@ it("keeps the briefing and excluded summaries on one host and requires confirmat
   expect(text()).not.toContain("Add as item");
   await press("Work");
   expect(text()).not.toContain("New and changed");
+});
+
+it("imports only the writable VM's local inbox once and applies its shared rules and filters", async () => {
+  using screen = mountInbox();
+  const { registry, container, button, press } = screen;
+  const home = EnvironmentId.make("home");
+  const work = EnvironmentId.make("work");
+  const local = registry.get(preferences).openItemsInbox![0]!;
+  const state = {
+    data: {
+      reviewed: [],
+      priorities: [],
+      rules: [
+        {
+          scope: JSON.stringify(["scan", "custom:" + giteaId]),
+          phrase: "Review",
+          priority: "today",
+          enabled: true,
+        },
+      ],
+      views: [
+        { name: "Desktop", tab: "needs-you", source: "all", deadline: "upcoming", changes: "new" },
+      ],
+    } as const,
+    priorities: new Map(),
+    reviewed: new Map(),
+    failed: false,
+    writable: false,
+  };
+  saveInbox.mockClear();
+  act(() => {
+    registry.set(preferences, { openItemsInbox: [local, { ...local, environmentId: work }] });
+    registry.set(
+      syncedInboxes,
+      new Map([
+        [home, state],
+        [work, state],
+      ]),
+    );
+  });
+  expect(saveInbox).not.toHaveBeenCalled();
+  expect(container.querySelector("header")?.textContent).not.toContain("My deadlines");
+  await press("Desktop");
+  expect(button("Review Gitea").textContent).toContain("Today");
+  expect(container.textContent).not.toContain("Review Tasks");
+  const connect = () =>
+    act(async () => {
+      registry.set(
+        syncedInboxes,
+        new Map([
+          [home, { ...state, writable: true }],
+          [work, state],
+        ]),
+      );
+    });
+  saveInbox.mockResolvedValueOnce({ _tag: "Failure" });
+  await connect();
+  expect(saveInbox).toHaveBeenCalledTimes(1);
+  expect(registry.get(preferences).openItemsInbox?.[0]?.imported).toBeUndefined();
+  act(() =>
+    registry.set(
+      syncedInboxes,
+      new Map([
+        [home, state],
+        [work, state],
+      ]),
+    ),
+  );
+  await connect();
+  await connect();
+  expect(saveInbox).toHaveBeenCalledTimes(2);
+  expect(saveInbox).toHaveBeenLastCalledWith({
+    environmentId: home,
+    input: {
+      kind: "import",
+      preferences: {
+        reviewed: local.reviewed,
+        rules: [],
+        priorities: [],
+        views: [
+          { name: "My deadlines", source: "all", tab: "all", deadline: "upcoming", changes: "all" },
+        ],
+      },
+    },
+  });
+  expect(
+    registry.get(preferences).openItemsInbox?.find((entry) => entry.environmentId === work)
+      ?.imported,
+  ).toBeUndefined();
+  expect(
+    registry.get(preferences).openItemsInbox?.find((entry) => entry.environmentId === home)
+      ?.imported,
+  ).toBe(true);
+  await press("Review Gitea");
+  await press("Can wait");
+  expect(saveInbox).toHaveBeenLastCalledWith({
+    environmentId: home,
+    input: { kind: "priority", id: "Gitea", priority: "low" },
+  });
+  await press("Close");
+  expect(saveInbox).toHaveBeenLastCalledWith({
+    environmentId: home,
+    input: { kind: "review", reviewed: [{ id: "Gitea", revision: expect.any(String) }] },
+  });
 });
 
 it("restores a single host's tools after loading and saves and deletes only its views", async () => {
@@ -826,6 +967,17 @@ it("restores a single host's tools after loading and saves and deletes only its 
   expect(saved()).toEqual([work, { ...home, views }]);
   expect(header()).not.toContain("Still open");
   expect(button("Save view").disabled).toBe(false);
+  await press("Changed");
+  await press("Mark filtered items reviewed");
+  expect(container.textContent).toContain("No items match these filters");
+  expect(container.textContent).not.toContain("Review Tasks");
+  expect(saved()?.[0]).toEqual(work);
+  expect(saved()?.[1]?.reviewed).toEqual([
+    { id: "Tasks", revision: expect.not.stringMatching(/^changed$/) },
+    { id: "Snoozed", revision: "older" },
+  ]);
+  await press("New");
+  expect(container.textContent).toContain("Review Gitea");
 });
 
 it("links only same-host records and guards links and manual edits with the reviewed revision", async () => {
@@ -1009,6 +1161,7 @@ it("isolates watch sources and restores archived items without exposing the snoo
       watch: { ...watch, condition: "Refund processed" },
     },
   });
+  await press("More");
   await press("Archive until activity");
   expect(update).toHaveBeenLastCalledWith({
     environmentId: "home",
@@ -1027,6 +1180,7 @@ it("isolates watch sources and restores archived items without exposing the snoo
   await press("Check reservation");
   expect(detail()).toContain(condition);
   expect(detail()).not.toContain("Wake");
+  await press("More");
   await press("Restore");
   expect(update).toHaveBeenLastCalledWith({
     environmentId: "home",
@@ -1046,6 +1200,33 @@ it("isolates watch sources and restores archived items without exposing the snoo
     environmentId: "home",
     input: { id: "trip", expectedUpdatedAt: updatedAt, watch: null, archived: false },
   });
+});
+
+it("previews a matching source checklist in its own environment before saving", async () => {
+  using screen = mountInbox();
+  const { registry, press, input, type } = screen;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(checklistsEnabled, true);
+  });
+  await press("Review Gitea");
+  await press("Review steps");
+  expect(input("Step 1").value).toBe("Verify on home");
+  await press("Discard edits");
+  expect(update).not.toHaveBeenCalled();
+  await press("Review steps");
+  type("Step 1", "Check tests");
+  await press("Save checklist");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: {
+      id: "Gitea",
+      expectedUpdatedAt: new Date(1).toISOString(),
+      checklist: { steps: [{ title: "Check tests", done: false }] },
+    },
+  });
+  expect(startWork).not.toHaveBeenCalled();
 });
 
 it("keeps checklist drafts on failure and scopes templates, revisions and progress to the owner", async () => {
@@ -1163,4 +1344,37 @@ it("opens the owning work thread even with a partial shell and never resubmits w
   expect(openThread).toHaveBeenLastCalledWith({ environmentId: "home", threadId: "recovered" });
   expect(startWork).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
+});
+
+it("only starts an explicit scan and keeps snoozing and dismissal cancellable", async () => {
+  using screen = mountInbox();
+  const { registry, container, press, button } = screen;
+  act(() => registry.set(inboxEnabled, true));
+  await press("Refresh");
+  expect(scan).not.toHaveBeenCalled();
+  await press("Run scan now");
+  expect(scan).toHaveBeenCalledExactlyOnceWith({ environmentId: "home", input: { id: "scan" } });
+  act(() => registry.set(sourceTasksStale, true));
+  expect(button("Run scan now").disabled).toBe(true);
+  await press("Review Gitea");
+  expect(container.querySelector("section h2")?.textContent).toBe("Review Gitea");
+  expect(container.querySelector("section")?.textContent).not.toContain("Dismiss");
+  await press("More");
+  await press("Dismiss");
+  expect(removeItem).not.toHaveBeenCalled();
+  const confirmation = confirmWork.mock.calls.at(-1)![0];
+  expect(confirmation.destructive).toBe(true);
+  await press("Snooze");
+  await press("Cancel");
+  expect(update).not.toHaveBeenCalled();
+  await press("Snooze");
+  await press("Tomorrow");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: {
+      id: "Gitea",
+      expectedUpdatedAt: new Date(1).toISOString(),
+      snoozedUntil: expect.any(String),
+    },
+  });
 });

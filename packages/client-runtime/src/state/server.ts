@@ -1918,6 +1918,41 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const openItemsPreferences = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:open-items:preferences",
+    tag: WS_METHODS.openItemsSubscribePreferences,
+  });
+  const updateOpenItemsPreferences = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:open-items:update-preferences",
+    tag: WS_METHODS.openItemsUpdatePreferences,
+    concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+  });
+  const openItemsPreferencesAcross = Atom.family((ids: string) => {
+    const sources = (JSON.parse(ids) as EnvironmentId[]).map((environmentId) => ({
+      environmentId,
+      live: openItemsPreferences({ environmentId, input: {} }),
+      permission: updateOpenItemsPreferences.permissionAtom(environmentId),
+    }));
+    return Atom.make(
+      (get) =>
+        new Map(
+          sources.map(({ environmentId, live, permission }) => {
+            const result = get(live);
+            const data = Option.getOrUndefined(AsyncResult.value(result));
+            return [
+              environmentId,
+              {
+                data,
+                failed: AsyncResult.isFailure(result),
+                writable: AsyncResult.isSuccess(result) && get(permission),
+                reviewed: new Map(data?.reviewed.map(({ id, revision }) => [id, revision])),
+                priorities: new Map(data?.priorities.map((p) => [p.id, p])),
+              },
+            ] as const;
+          }),
+        ),
+    ).pipe(Atom.withLabel(`environment-data:server:open-items:preferences-across:${ids}`));
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -2250,13 +2285,16 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    openItemsPreferencesAcross,
+    updateOpenItemsPreferences,
     openItemsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:open-items:live",
       tag: WS_METHODS.openItemsSubscribe,
     }),
-    scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    scheduledTasksLive: createEnvironmentSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
-      tag: WS_METHODS.scheduledTasksSubscribe,
+      subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.scheduledTasksSubscribe>) =>
+        subscribe(WS_METHODS.scheduledTasksSubscribe, { ...input, acceptChecklistActions: true }),
     }),
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
@@ -2674,12 +2712,19 @@ export function createServerEnvironmentAtoms<R, E>(
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",
       tag: WS_METHODS.scheduledTasksUpsert,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.scheduledTasksUpsert, { ...input, acceptChecklistActions: true }),
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
     setScheduledTaskEnabled: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:set-enabled",
       tag: WS_METHODS.scheduledTasksSetEnabled,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.scheduledTasksSetEnabled, {
+          ...input,
+          acceptChecklistActions: true,
+        }),
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
@@ -2707,10 +2752,17 @@ export function createServerEnvironmentAtoms<R, E>(
     runScheduledTaskNow: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:run-now",
       tag: WS_METHODS.scheduledTasksRunNow,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.scheduledTasksRunNow, { ...input, acceptChecklistActions: true }),
     }),
     rotateScheduledTaskWebhookToken: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:rotate-webhook-token",
       tag: WS_METHODS.scheduledTasksRotateWebhookToken,
+      execute: (input) =>
+        requestGuarded(WS_METHODS.scheduledTasksRotateWebhookToken, {
+          ...input,
+          acceptChecklistActions: true,
+        }),
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
