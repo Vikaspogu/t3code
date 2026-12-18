@@ -31,6 +31,7 @@ import {
   type OpenItemActionRequest,
   type OpenItemSourceAction,
   type OpenItemTransition,
+  type OpenItemUpdateInput,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -38,7 +39,7 @@ import { Linking, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
-import type { AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarMenu, AppBarAction } from "../../components/ui/AppBar.types";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -79,6 +80,8 @@ import {
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { OpenItemSourceMark } from "./OpenItemSourceMark";
+import { OpenItemCapture, OpenItemSearch, OpenItemRelated } from "./OpenItemTools";
+import { useInboxFilters } from "./useInboxFilters";
 import { useOpenItemsClock } from "./useOpenItemsClock";
 
 // Product names stay untranslated.
@@ -329,6 +332,9 @@ function OpenItemRow({
   inProgress,
   workStatus,
   needsReview,
+  reviewLabel,
+  onReviewed,
+  relatedItems,
   overdue,
   dueLabel,
   snoozedUntilLabel,
@@ -347,16 +353,14 @@ function OpenItemRow({
   readonly inProgress: boolean;
   readonly workStatus: OpenItemWorkStatus | null;
   readonly needsReview: boolean;
+  readonly reviewLabel: string | null;
+  readonly onReviewed: () => void;
+  readonly relatedItems: (() => readonly OpenItem[]) | null;
   readonly overdue: boolean;
   readonly dueLabel: string | null;
   readonly snoozedUntilLabel: string | null;
   readonly busy: boolean;
-  readonly onUpdate: (patch: {
-    status?: OpenItem["status"];
-    snoozedUntil?: string | null;
-    direction?: OpenItem["direction"];
-    inProgress?: boolean;
-  }) => void;
+  readonly onUpdate: (patch: Omit<OpenItemUpdateInput, "id">) => void;
   readonly onDismiss: () => void;
   readonly isCurrent: () => boolean;
   readonly onOpenThread: (() => void) | null;
@@ -376,6 +380,10 @@ function OpenItemRow({
   };
 
   const [showDetails, setShowDetails] = useState(false);
+  const closeDetails = () => {
+    setShowDetails(false);
+    if (isCurrent()) onReviewed();
+  };
   const task = showDetails
     ? sourceTasks.find(
         (entry) =>
@@ -401,6 +409,11 @@ function OpenItemRow({
   };
   const status = (
     <>
+      {reviewLabel ? (
+        <Text textRole="caption" className="text-primary-text">
+          {reviewLabel}
+        </Text>
+      ) : null}
       {inProgress ? <WorkStatusLabel status={workStatus} /> : null}
       {needsReview ? (
         <Text textRole="caption" className="text-warning-foreground">{gt`Needs review`}</Text>
@@ -525,7 +538,7 @@ function OpenItemRow({
             busy={busy}
             onStart={async (request) => {
               if (!busy && isCurrent()) {
-                setShowDetails(false);
+                closeDetails();
                 await onStartAction(request);
               }
             }}
@@ -537,7 +550,7 @@ function OpenItemRow({
             {...action}
             disabled={busy}
             onPress={() => {
-              setShowDetails(false);
+              closeDetails();
               if (!busy && isCurrent()) onPress();
             }}
           />
@@ -574,8 +587,11 @@ function OpenItemRow({
         }
       />
       {showDetails ? (
-        <Sheet title={source} onClose={() => setShowDetails(false)}>
-          <SheetScrollView contentContainerClassName="gap-4 px-5 pt-4">
+        <Sheet title={source} onClose={closeDetails}>
+          <SheetScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-4 px-5 pt-4"
+          >
             <View className="flex-row flex-wrap items-center gap-2">
               <View className="w-full flex-row items-baseline gap-3">
                 <Text
@@ -598,6 +614,14 @@ function OpenItemRow({
               ) : null}
             </View>
             {renderActions()}
+            {relatedItems ? (
+              <OpenItemRelated
+                item={item}
+                items={relatedItems()}
+                busy={busy}
+                onUpdate={canUpdate ? onUpdate : null}
+              />
+            ) : null}
           </SheetScrollView>
         </Sheet>
       ) : null}
@@ -736,12 +760,14 @@ function ThisWeekSection({
   transitions,
   items,
   environmentIdOf,
+  transitionEnvironmentIdOf,
   onReopen,
   now,
 }: {
   readonly transitions: ReadonlyArray<OpenItemTransition>;
   readonly items: ReadonlyArray<OpenItem>;
   readonly environmentIdOf: (item: OpenItem) => EnvironmentId;
+  readonly transitionEnvironmentIdOf: (transition: OpenItemTransition) => EnvironmentId;
   readonly onReopen: (item: OpenItem) => void;
   readonly now: Date;
 }) {
@@ -749,7 +775,9 @@ function ThisWeekSection({
   const history = openItemsThisWeek(transitions, now);
   // Done today already offers Reopen; older closes are only reachable here.
   const reopenable = new Map<string, OpenItem>(
-    items.filter((item) => item.status === "done").map((item) => [item.id, item]),
+    items
+      .filter((item) => item.status === "done")
+      .map((item) => [JSON.stringify([environmentIdOf(item), item.id]), item]),
   );
   if (history.length === 0) return null;
   const kindLabel = {
@@ -761,7 +789,7 @@ function ThisWeekSection({
     <ListSection title={gt`This week`}>
       {history.map((transition, index) => (
         <View
-          key={transition.id}
+          key={JSON.stringify([transitionEnvironmentIdOf(transition), transition.id])}
           className={
             index > 0 ? "gap-1 border-t border-border-subtle px-4 py-3" : "gap-1 px-4 py-3"
           }
@@ -774,9 +802,13 @@ function ThisWeekSection({
           </Text>
           {transition.kind === "closed"
             ? (() => {
-                const item = reopenable.get(transition.itemId);
+                const key = JSON.stringify([
+                  transitionEnvironmentIdOf(transition),
+                  transition.itemId,
+                ]);
+                const item = reopenable.get(key);
                 if (item === undefined) return null;
-                reopenable.delete(transition.itemId);
+                reopenable.delete(key);
                 return (
                   <HistoryReopenButton
                     environmentId={environmentIdOf(item)}
@@ -842,12 +874,17 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   const locale = useFormattingLocale();
   const formatTime = useMessageTimeFormatter();
   const visible = useHomeRouteVisible();
-  const { items, transitions, environmentIdByItem, isPending, failure } = useAtomValueWhileVisible(
-    openItemsAtom,
-    visible,
-  );
+  const {
+    items,
+    transitions,
+    environmentIdByItem,
+    environmentIdByTransition,
+    inboxEnvironments,
+    isPending,
+    failure,
+  } = useAtomValueWhileVisible(openItemsAtom, visible);
   const environmentIds = useAtomValue(openItemsEnvironmentIdsAtom);
-  const sourceTasks = useAtomValueWhileVisible(openItemsSourceTasksAtom, visible);
+  const allSources = useAtomValueWhileVisible(openItemsSourceTasksAtom, visible);
   const threads = useAtomValueWhileVisible(
     environmentThreadShells.visibleThreadShellsAtom,
     visible,
@@ -857,9 +894,34 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     visible,
   ).filter((thread) => environmentIds.includes(thread.environmentId));
   const now = useOpenItemsClock(items, (clock) => nextThreadWake(threads, clock));
-  const [selected, setFilter] = useState<SourceFilter>("all");
+  const inbox = useInboxFilters(environmentIds, items, environmentIdByItem, now);
+  const { selected, source: filter, filtered: visibleItems, scoped } = inbox;
+  const sourceTasks =
+    selected === null ? allSources : allSources.filter((entry) => entry.environmentId === selected);
+  const [tool, setTool] = useState<"add" | "search" | null>(null);
+  const canAdd = useAtomValue(
+    serverEnvironment.addOpenItem.permissionAtom(selected ?? environmentIds[0]!),
+  );
+  const canLookup = useAtomValue(
+    serverEnvironment.lookupOpenItems.permissionAtom(selected ?? environmentIds[0]!),
+  );
+  const actions: AppBarAction[] = [];
+  const enhanced = selected !== null && inboxEnvironments.has(selected);
+  if (enhanced) {
+    actions.push({
+      accessibilityLabel: gt`Search`,
+      icon: "magnifyingglass",
+      onPress: () => setTool("search"),
+    });
+    if (canAdd)
+      actions.push({
+        accessibilityLabel: gt`Add item`,
+        icon: "plus",
+        onPress: () => setTool("add"),
+      });
+  }
   const customLabels = new Map<SourceFilter, string>();
-  for (const item of items) {
+  for (const item of scoped) {
     if (item.source?.kind === "custom")
       customLabels.set(openItemSourceKey(item), item.source.label);
   }
@@ -867,9 +929,6 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     for (const source of entry.task.openItemsCustomSources ?? [])
       customLabels.set(customOpenItemKey(source.id), source.label);
   }
-  const filter = selected.startsWith("custom:") && !customLabels.has(selected) ? "all" : selected;
-  const visibleItems =
-    filter !== "all" ? items.filter((item) => openItemSourceKey(item) === filter) : items;
   const threadsByKey = new Map(
     allThreads.map((thread) => [scopedThreadKey(thread.environmentId, thread.id), thread] as const),
   );
@@ -888,8 +947,13 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       visibleInProgressThreadKeys.add(scopedThreadKey(workThread.environmentId, workThread.id));
     }
   }
-  const allWaiting = agentsWaiting(threads, now);
-  const waiting = (filter === "all" || filter === "t3" ? allWaiting : []).filter(
+  const allWaiting =
+    selected === null
+      ? agentsWaiting(threads, now)
+      : agentsWaiting(threads, now).filter(({ thread }) => thread.environmentId === selected);
+  const waiting = (
+    !inbox.filterLabel && (filter === "all" || filter === "t3") ? allWaiting : []
+  ).filter(
     ({ thread }) =>
       !visibleInProgressThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
   );
@@ -903,10 +967,10 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   const sourceFilters = SOURCE_FILTERS.filter((value) => {
     if (value === "all" || value === filter) return true;
     if (value === "t3") {
-      return allWaiting.length > 0 || items.some((item) => openItemSourceKey(item) === "t3");
+      return allWaiting.length > 0 || scoped.some((item) => openItemSourceKey(item) === "t3");
     }
     return (
-      items.some((item) => openItemSourceKey(item) === value) ||
+      scoped.some((item) => openItemSourceKey(item) === value) ||
       sourceTasks.some((entry) => scheduledTaskOpenItemsSources(entry.task).includes(value))
     );
   });
@@ -914,23 +978,27 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     id,
     title,
     selected: filter === id,
-    onPress: () => setFilter(id),
+    onPress: () => inbox.setSource(id),
   });
   const filters = [
     ...sourceFilters.map((id) => filterItem(id, id === "all" ? gt`All` : SOURCE_LABEL[id])),
     ...Array.from(customLabels, ([id, title]) => filterItem(id, title)),
   ];
-  const activeFilter = filter === "all" ? undefined : filters.find((option) => option.selected);
-  const filterMenu: AppBarMenu | undefined =
-    filters.length > 1
-      ? {
-          title: gt`Filter by source`,
-          icon: activeFilter
-            ? "line.3.horizontal.decrease.circle.fill"
-            : "line.3.horizontal.decrease",
-          items: filters,
-        }
-      : undefined;
+  const activeFilter =
+    inbox.viewName ??
+    [
+      inbox.filterLabel,
+      filter === "all"
+        ? null
+        : (filters.find((option) => option.selected)?.title ?? gt`Unavailable`),
+    ]
+      .filter(Boolean)
+      .join(" / ");
+  const filterMenu: AppBarMenu = {
+    title: gt`Filters`,
+    icon: activeFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
+    items: [...inbox.menu, ...filters],
+  };
   const formatDate = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
 
   const update = useAtomCommand(serverEnvironment.updateOpenItem, { reportFailure: false });
@@ -959,15 +1027,49 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   };
 
   return (
-    <OpenItemsPage headerTrailing={headerTrailing} filterMenu={filterMenu}>
+    <OpenItemsPage headerTrailing={headerTrailing} filterMenu={filterMenu} actions={actions}>
+      {inbox.saveSheet}
+      {visible && enhanced && tool === "add" && canAdd ? (
+        <OpenItemCapture
+          key={selected}
+          environmentId={selected}
+          environmentLabel={inbox.hostLabel!}
+          onClose={() => setTool(null)}
+          isCurrent={isCurrent}
+        />
+      ) : null}
+      {visible && enhanced && tool === "search" ? (
+        <OpenItemSearch
+          key={JSON.stringify([selected, canLookup])}
+          environmentId={selected}
+          canLookup={canLookup}
+          isPending={(item) => busyKeys.has(`${selected}:${item.id}`)}
+          onReopen={(item) =>
+            void run(`${selected}:${item.id}`, () =>
+              update({
+                environmentId: selected,
+                input: { id: item.id, status: "open", expectedUpdatedAt: item.updatedAt },
+              }),
+            )
+          }
+          environmentLabel={inbox.hostLabel!}
+          onClose={() => setTool(null)}
+          isCurrent={isCurrent}
+        />
+      ) : null}
+      {environmentIds.length > 1 && inbox.hostLabel ? (
+        <View className="self-start pt-2">
+          <Chip label={inbox.hostLabel} selected trailingIcon="xmark" onPress={inbox.clearHost} />
+        </View>
+      ) : null}
       {activeFilter ? (
         <View className="self-start pt-2">
           <Chip
-            label={activeFilter.title}
+            label={activeFilter}
             selected
             trailingIcon="xmark"
-            accessibilityLabel={`${gt`Clear filter`}, ${activeFilter.title}`}
-            onPress={() => setFilter("all")}
+            accessibilityLabel={`${gt`Clear filter`}, ${activeFilter}`}
+            onPress={inbox.reset}
           />
         </View>
       ) : null}
@@ -1019,6 +1121,14 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   inProgress={section.key === "in-progress"}
                   workStatus={openItemWorkStatus(workThread)}
                   needsReview={groups.needsReview.has(item)}
+                  reviewLabel={inbox.reviewLabel(item)}
+                  onReviewed={() => inbox.markReviewed(item)}
+                  relatedItems={
+                    inboxEnvironments.has(environmentId)
+                      ? () =>
+                          scoped.filter((other) => environmentIdByItem.get(other) === environmentId)
+                      : null
+                  }
                   busy={busyKeys.has(itemKey)}
                   onUpdate={(patch) =>
                     void run(
@@ -1086,18 +1196,25 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
           detail={gt`Items that need follow-up appear here.`}
         />
       ) : null}
-      <ThisWeekSection
-        transitions={transitions}
-        items={items}
-        environmentIdOf={(item) => environmentIdByItem.get(item)!}
-        onReopen={(item) => {
-          const environmentId = environmentIdByItem.get(item)!;
-          void run(`${environmentId}:${item.id}`, () =>
-            update({ environmentId, input: { id: item.id, status: "open" } }),
-          );
-        }}
-        now={now}
-      />
+      {!activeFilter ? (
+        <ThisWeekSection
+          transitions={
+            selected === null
+              ? transitions
+              : transitions.filter((entry) => environmentIdByTransition.get(entry) === selected)
+          }
+          items={scoped}
+          environmentIdOf={(item) => environmentIdByItem.get(item)!}
+          transitionEnvironmentIdOf={(entry) => environmentIdByTransition.get(entry)!}
+          onReopen={(item) => {
+            const environmentId = environmentIdByItem.get(item)!;
+            void run(`${environmentId}:${item.id}`, () =>
+              update({ environmentId, input: { id: item.id, status: "open" } }),
+            );
+          }}
+          now={now}
+        />
+      ) : null}
       <SourcesSection sources={sourceTasks} />
     </OpenItemsPage>
   );
@@ -1120,11 +1237,13 @@ function OpenItemsPage({
   headerOnly,
   headerTrailing,
   filterMenu,
+  actions,
   children,
 }: {
   readonly headerOnly?: boolean;
   readonly headerTrailing?: ReactNode;
   readonly filterMenu?: AppBarMenu | undefined;
+  readonly actions?: readonly AppBarAction[];
   readonly children: ReactNode;
 }) {
   const gt = useGT();
@@ -1134,6 +1253,7 @@ function OpenItemsPage({
       title={gt`Open items`}
       workspaceRoot
       trailing={headerTrailing}
+      actions={actions}
       menus={filterMenu ? [filterMenu] : undefined}
     >
       {headerOnly ? null : (

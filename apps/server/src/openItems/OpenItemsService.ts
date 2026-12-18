@@ -4,7 +4,10 @@ import {
   ProjectId,
   ThreadId,
   OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE,
+  OPEN_ITEM_SEARCH_PAGE_SIZE,
   OpenItem,
+  OpenItemRepeat,
+  OpenItemSearchInput,
   OpenItemSource,
   OpenItemReportProposal,
   OpenItemTransition,
@@ -350,10 +353,60 @@ const nextRevision = (previous: string, now: string) =>
     ? now
     : DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(previous), { milliseconds: 1 }));
 
+// Always count from the original wall time. February's shorter month must not move a March 31 reminder.
+function nextOccurrence(repeat: OpenItemRepeat, anchorAt: string, dueAt: string, now: string) {
+  const anchor = DateTime.makeZonedUnsafe(anchorAt, { timeZone: repeat.timeZone });
+  const cutoff = DateTime.setZone(
+    DateTime.max(DateTime.makeUnsafe(dueAt), DateTime.makeUnsafe(now)),
+    anchor.zone,
+  );
+  const start = DateTime.toDate(anchor);
+  const end = DateTime.toDate(cutoff);
+  const days = (end.getTime() - start.getTime()) / 86_400_000;
+  const years = end.getUTCFullYear() - start.getUTCFullYear();
+  const [unit, elapsed] = (
+    {
+      daily: ["days", days],
+      weekly: ["weeks", days / 7],
+      monthly: ["months", years * 12 + end.getUTCMonth() - start.getUTCMonth()],
+      yearly: ["years", years],
+    } as const
+  )[repeat.frequency];
+  const count = Math.max(1, Math.floor(elapsed));
+  const candidate = DateTime.add(anchor, { [unit]: count });
+  const next = DateTime.isGreaterThan(candidate, cutoff)
+    ? candidate
+    : DateTime.add(anchor, { [unit]: count + 1 });
+  const instant = DateTime.formatIso(next);
+  if (!/^\d{4}-/.test(instant)) throw new RangeError("Repeat date exceeds the supported range.");
+  return instant;
+}
+
+const validRepeat = (item: OpenItem) =>
+  !item.repeat ||
+  (!item.source &&
+    item.dueAt !== null &&
+    Option.isSome(DateTime.zoneMakeNamed(item.repeat.timeZone)));
+
 const StoredOpenItem = Schema.Struct({
   ...OpenItem.fields,
   source: Schema.optionalKey(Schema.NullOr(Schema.fromJsonString(OpenItemSource))),
+  repeat: Schema.NullOr(Schema.fromJsonString(OpenItemRepeat)),
+  relatedItemIds: Schema.fromJsonString(Schema.Array(OpenItemId)),
+  excludedItemIds: Schema.fromJsonString(Schema.Array(OpenItemId)),
 });
+
+function toItem(row: typeof StoredOpenItem.Type): OpenItem {
+  const { workRevision, repeat, counterparty, relatedItemIds, excludedItemIds, ...item } = row;
+  return {
+    ...item,
+    ...(workRevision == null ? {} : { workRevision }),
+    ...(repeat === null ? {} : { repeat }),
+    ...(counterparty == null ? {} : { counterparty }),
+    ...(relatedItemIds.length ? { relatedItemIds } : {}),
+    ...(excludedItemIds.length ? { excludedItemIds } : {}),
+  };
+}
 
 const formatSlackMessageTs = (value: string) =>
   /^\d{16,}$/.test(value) ? `${value.slice(0, -6)}.${value.slice(-6)}` : value;
@@ -635,6 +688,12 @@ const itemColumns = (sql: SqlClient.SqlClient) => sql`
   direction AS "direction",
   status AS "status",
   due_at AS "dueAt",
+  counterparty,
+  repeat_json AS "repeat",
+  (SELECT json_group_array(target_id) FROM open_item_links
+    WHERE item_id = open_items.id AND related = 1) AS "relatedItemIds",
+  (SELECT json_group_array(target_id) FROM open_item_links
+    WHERE item_id = open_items.id AND related = 0) AS "excludedItemIds",
   snoozed_until AS "snoozedUntil",
   thread_id AS "threadId",
   project_id AS "projectId",
@@ -693,6 +752,23 @@ const make = Effect.gen(function* () {
       FROM open_items
       WHERE status = 'open' OR closed_at >= ${closedSince}
       ORDER BY created_at, id
+    `,
+  });
+
+  const searchRows = SqlSchema.findAll({
+    Request: OpenItemSearchInput,
+    Result: StoredOpenItem,
+    execute: ({ query, offset }) => sql`
+      SELECT ${itemColumns(sql)}, ${itemWorkColumns(sql)}
+      FROM open_items
+      WHERE instr(lower(title), lower(${query}))
+         OR instr(lower(counterparty), lower(${query}))
+         OR instr(lower(json_extract(source_json, '$.excerpt')), lower(${query}))
+         OR instr(lower(json_extract(source_json, '$.label')), lower(${query}))
+         OR instr(lower(json_extract(source_json, '$.conversationKey')), lower(${query}))
+         OR instr(lower(json_extract(source_json, '$.recordId')), lower(${query}))
+      ORDER BY updated_at DESC, id DESC
+      LIMIT ${OPEN_ITEM_SEARCH_PAGE_SIZE + 1} OFFSET ${offset ?? 0}
     `,
   });
 
@@ -793,6 +869,16 @@ const make = Effect.gen(function* () {
   });
 
   const list = Effect.fn("OpenItemsService.list")(function* (input: OpenItemListInput) {
+    if (input.search && !input.slackStatusOnly) {
+      const rows = yield* searchRows(input.search).pipe(
+        Effect.mapError(failWith("Could not search open items.")),
+      );
+      return {
+        items: rows.slice(0, OPEN_ITEM_SEARCH_PAGE_SIZE).map(toItem),
+        hasMore: rows.length > OPEN_ITEM_SEARCH_PAGE_SIZE,
+        inboxFeatures: true,
+      } satisfies OpenItemListResult;
+    }
     const slackSocketStatus = Option.isSome(slackSocket)
       ? yield* slackSocket.value
           .getStatus()
@@ -808,9 +894,8 @@ const make = Effect.gen(function* () {
       { concurrency: 1 },
     ).pipe(Effect.mapError(failWith("Could not list open items.")));
     return {
-      items: items.map(({ workRevision, ...item }) =>
-        workRevision == null ? item : { ...item, workRevision },
-      ),
+      items: items.map(toItem),
+      inboxFeatures: true,
       transitions: transitions.map(({ closedBy, evidence, ...row }) => ({
         ...row,
         ...(closedBy ? { closedBy } : {}),
@@ -850,7 +935,7 @@ const make = Effect.gen(function* () {
     if (row._tag === "None") {
       return yield* new OpenItemError({ message: "That item no longer exists.", itemId: id });
     }
-    return row.value;
+    return toItem(row.value);
   });
 
   const subscribe = (input: OpenItemListInput = {}) =>
@@ -1297,13 +1382,18 @@ const make = Effect.gen(function* () {
     if (!created) return yield* workState(id, reservation);
     return yield* launchWork(id, reservation);
   });
-  const add = Effect.fn("OpenItemsService.add")(function* (input: OpenItemAddInput) {
+  const insertItem = Effect.fn("OpenItemsService.insertItem")(function* (
+    input: OpenItemAddInput,
+    now: string,
+    previous?: { id: OpenItemId; anchorAt: string },
+  ) {
     const uuid = yield* uuidV4.pipe(Effect.mapError(failWith("Could not generate an item id.")));
-    const now = yield* nowIso;
     const item: OpenItem = {
       id: OpenItemId.make(`open-item:${uuid}`),
       title: input.title,
       direction: input.direction,
+      ...(input.counterparty == null ? {} : { counterparty: input.counterparty }),
+      ...(input.repeat == null ? {} : { repeat: input.repeat }),
       status: "open",
       dueAt: input.dueAt ?? null,
       snoozedUntil: null,
@@ -1316,18 +1406,74 @@ const make = Effect.gen(function* () {
       updatedAt: now,
       closedAt: null,
     };
+    if (!validRepeat(item)) {
+      return yield* new OpenItemError({
+        message: "Repeating items need a due date and a valid time zone.",
+      });
+    }
     yield* sql`
       INSERT INTO open_items (
-        id, title, direction, status, due_at, snoozed_until, thread_id, project_id, source_json,
+        id, title, direction, status, due_at, thread_id, project_id,
+        counterparty, repeat_json, repeat_anchor_at, repeat_previous_id,
         created_at, updated_at, closed_at
       ) VALUES (
         ${item.id}, ${item.title}, ${item.direction}, ${item.status}, ${item.dueAt},
-        ${item.snoozedUntil}, ${item.threadId}, ${item.projectId}, ${item.source === null || item.source === undefined ? null : encodeJson(item.source)}, ${item.createdAt}, ${item.updatedAt},
+        ${item.threadId}, ${item.projectId}, ${item.counterparty ?? null},
+        ${item.repeat ? encodeJson(item.repeat) : null}, ${item.repeat ? (previous?.anchorAt ?? item.dueAt) : null},
+        ${previous?.id ?? null}, ${item.createdAt}, ${item.updatedAt},
         ${item.closedAt}
       )
     `.pipe(Effect.mapError(failWith("Could not save the item.")));
+    return item;
+  });
+
+  const add = Effect.fn("OpenItemsService.add")(function* (input: OpenItemAddInput) {
+    const item = yield* insertItem(input, yield* nowIso);
     yield* notifyChanged;
     return { item };
+  });
+
+  const setLink = Effect.fn("OpenItemsService.setLink")(function* (
+    item: OpenItem,
+    link: NonNullable<OpenItemUpdateInput["link"]>,
+    now: string,
+  ) {
+    if (link.id === item.id) {
+      return yield* new OpenItemError({
+        message: "Choose a different item to link.",
+        itemId: item.id,
+      });
+    }
+    const peer = yield* requireItem(link.id);
+    const related = link.related ? 1 : 0;
+    yield* sql`
+      INSERT INTO open_item_links (item_id, target_id, related)
+      VALUES (${item.id}, ${peer.id}, ${related}), (${peer.id}, ${item.id}, ${related})
+      ON CONFLICT(item_id, target_id) DO UPDATE SET related = excluded.related
+    `;
+    yield* sql`UPDATE open_items SET updated_at = ${nextRevision(peer.updatedAt, now)} WHERE id = ${peer.id}`;
+  });
+
+  const undoRepeat = Effect.fn("OpenItemsService.undoRepeat")(function* (id: OpenItemId) {
+    const [successor] = yield* sql<{ id: string }>`
+      SELECT id FROM open_items WHERE repeat_previous_id = ${id}
+    `;
+    if (!successor) return;
+    // A work reservation can exist before the claim stamps in_progress_at or changes the revision.
+    const removed = yield* sql`
+      DELETE FROM open_items
+      WHERE id = ${successor.id} AND status = 'open' AND created_at = updated_at
+        AND in_progress_at IS NULL AND snoozed_until IS NULL
+        AND NOT EXISTS (SELECT 1 FROM open_item_work WHERE item_id = ${successor.id})
+        AND NOT EXISTS (SELECT 1 FROM open_item_links WHERE item_id = ${successor.id})
+      RETURNING id
+    `;
+    if (!removed.length) {
+      return yield* new OpenItemError({
+        message: "The next occurrence has changed. Review it before reopening this one.",
+        itemId: id,
+      });
+    }
   });
 
   const update = Effect.fn("OpenItemsService.update")(function* (input: OpenItemUpdateInput) {
@@ -1336,6 +1482,15 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const current = yield* requireItem(input.id);
+          if (
+            input.expectedUpdatedAt !== undefined &&
+            current.updatedAt !== input.expectedUpdatedAt
+          ) {
+            return yield* new OpenItemError({
+              message: "The item has changed. Review it and try again.",
+              itemId: input.id,
+            });
+          }
           const now = yield* nowIso;
           const status = input.status ?? current.status;
           const snoozedUntil =
@@ -1361,6 +1516,8 @@ const make = Effect.gen(function* () {
               ? { source: { ...current.source, titleEdited: true } }
               : {}),
             direction: input.direction ?? current.direction,
+            ...(input.counterparty !== undefined ? { counterparty: input.counterparty } : {}),
+            ...(input.repeat !== undefined ? { repeat: input.repeat } : {}),
             status,
             dueAt: input.dueAt === undefined ? current.dueAt : input.dueAt,
             snoozedUntil,
@@ -1371,11 +1528,26 @@ const make = Effect.gen(function* () {
             // Done stamps the close time once; Reopen clears it.
             closedAt: status === "open" ? null : (current.closedAt ?? now),
           };
-          yield* sql`
+          if (!validRepeat(next)) {
+            return yield* new OpenItemError({
+              message:
+                "Only a manually created item with a due date and a valid time zone can repeat.",
+              itemId: next.id,
+            });
+          }
+          const reanchor =
+            current.dueAt !== next.dueAt ||
+            current.repeat?.frequency !== next.repeat?.frequency ||
+            current.repeat?.timeZone !== next.repeat?.timeZone;
+          if (input.link) yield* setLink(current, input.link, now);
+          const [saved] = yield* sql<{ anchor: string | null }>`
             UPDATE open_items SET
               title = ${next.title},
               source_json = COALESCE(${next.source !== current.source ? encodeJson(next.source) : null}, source_json),
               direction = ${next.direction},
+              counterparty = ${next.counterparty ?? null},
+              repeat_json = ${next.repeat ? encodeJson(next.repeat) : null},
+              repeat_anchor_at = CASE WHEN ${reanchor ? 1 : 0} THEN ${next.repeat ? next.dueAt : null} ELSE repeat_anchor_at END,
               status = ${next.status},
               due_at = ${next.dueAt},
               due_at_overridden = CASE WHEN ${input.dueAt !== undefined ? 1 : 0} THEN 1 ELSE due_at_overridden END,
@@ -1385,11 +1557,22 @@ const make = Effect.gen(function* () {
               updated_at = ${next.updatedAt},
               closed_at = ${next.closedAt}
             WHERE id = ${next.id}
+            RETURNING repeat_anchor_at AS anchor
           `.pipe(Effect.mapError(failWith("Could not update the item.", next.id)));
           if (status !== current.status) {
             yield* recordTransition(next, status === "done" ? "closed" : "reopened", now);
+            const { repeat, dueAt } = next;
+            if (status === "open") yield* undoRepeat(next.id);
+            else if (repeat && dueAt) {
+              const anchorAt = saved?.anchor ?? dueAt;
+              const nextDueAt = yield* Effect.try({
+                try: () => nextOccurrence(repeat, anchorAt, dueAt, now),
+                catch: failWith("Could not calculate the next occurrence.", next.id),
+              });
+              yield* insertItem({ ...next, dueAt: nextDueAt }, now, { id: next.id, anchorAt });
+            }
           }
-          return next;
+          return input.link ? yield* requireItem(input.id) : next;
         }),
       )
       .pipe(

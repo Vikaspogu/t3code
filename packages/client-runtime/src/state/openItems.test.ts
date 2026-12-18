@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   agentsWaiting,
+  getOpenItemRelationships,
+  openItemReviewRevision,
+  parseOpenItemCapture,
   groupOpenItems,
   isOpenItemInProgress,
   openItemWorkNeedsAttention,
@@ -51,6 +54,69 @@ it("never broadens the Open items scope while loading or when a pinned server is
 
 describe("open items", () => {
   const now = local(2026, 3, 10, 12);
+
+  it("distinguishes meaningful edits from a check or a snooze without storing text", () => {
+    const original = item("Call the clinic");
+    const revision = openItemReviewRevision(original);
+    expect(revision).not.toContain(original.title);
+    expect(
+      openItemReviewRevision({
+        ...original,
+        updatedAt: now.toISOString(),
+        snoozedUntil: now.toISOString(),
+      }),
+    ).toBe(revision);
+    expect(openItemReviewRevision({ ...original, dueAt: now.toISOString() })).not.toBe(revision);
+  });
+
+  it("relates strong references, honours a rejection and never groups by words alone", () => {
+    const original = item("Review OPS-728 or booking #XJ8F9Z", {
+      relatedItemIds: [OpenItemId.make("Manually linked")],
+      excludedItemIds: [OpenItemId.make("Cancel booking #XJ8F9Z")],
+    });
+    const others = [
+      "Manually linked",
+      "See OPS-728",
+      "Confirmation XJ8F9Z",
+      "Review OPS-7289",
+      "Cancel booking #XJ8F9Z",
+      "Review booking",
+      "Read OPS-728-FORK",
+    ].map((title) => item(title));
+    expect(
+      getOpenItemRelationships(original, [original, ...others]).map((entry) => [
+        entry.item.title,
+        entry.suggested,
+      ]),
+    ).toEqual([
+      ["Manually linked", false],
+      ["See OPS-728", true],
+      ["Confirmation XJ8F9Z", true],
+    ]);
+    expect(
+      getOpenItemRelationships(item("Check org/api#25"), [
+        item("See org/ui#25"),
+        item("Review org/api#25"),
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it("offers an editable capture preview without guessing dates or people", () => {
+    expect(parseOpenItemCapture("Pay rent tomorrow every month", now)).toEqual({
+      title: "Pay rent",
+      dueDate: "2026-03-11",
+      frequency: "monthly",
+    });
+    expect(parseOpenItemCapture("Waiting on Lee: travel dates by Friday", now)).toEqual({
+      title: "travel dates",
+      direction: "waiting_on_other",
+      counterparty: "Lee",
+      dueDate: "2026-03-13",
+    });
+    expect(parseOpenItemCapture("Check ticket 2026-02-30", now)).toBeNull();
+    expect(parseOpenItemCapture("Find tomorrow's tickets", now)).toBeNull();
+    expect(parseOpenItemCapture("Call dentist on 2027-03-05", now)?.dueDate).toBe("2027-03-05");
+  });
 
   it("treats a date-only due date as the end of that local day", () => {
     const dueAt = openItemDueAtFromLocalDate("2026-03-10");

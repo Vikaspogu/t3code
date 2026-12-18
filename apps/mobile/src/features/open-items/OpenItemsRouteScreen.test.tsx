@@ -1,11 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
-import type { OpenItemWorkState } from "@t3tools/contracts";
+import { EnvironmentId, type OpenItemWorkState } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { AppBarMenu } from "../../components/ui/AppBar.types";
+import type { AppBarMenu, AppBarAction } from "../../components/ui/AppBar.types";
+import type { Preferences } from "../../persistence/mobile-preferences";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import {
   OpenItemsBadgeContext,
@@ -14,7 +15,26 @@ import {
 import { OpenItemsRouteScreen } from "./OpenItemsRouteScreen";
 
 const counts = Atom.make({ items: 2, agents: 0 });
+const trip = Atom.make<{
+  updatedAt: string;
+  relatedItemIds?: readonly string[];
+  excludedItemIds?: readonly string[];
+} | null>(null);
+const preferences = Atom.make<Preferences>({
+  openItemsInbox: [
+    {
+      environmentId: EnvironmentId.make("home"),
+      reviewed: [
+        { id: "Tasks", revision: "changed" },
+        { id: "Snoozed", revision: "older" },
+      ],
+      views: [{ name: "My deadlines", source: "all", filter: "upcoming" }],
+    },
+  ],
+});
 const availability = Atom.make<"online" | "loading" | "offline">("online");
+const inboxEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const withWork = Atom.make(false).pipe(Atom.keepAlive);
 const sourceActionsEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const workState = Atom.make((get) =>
   AsyncResult.success<OpenItemWorkState>({
@@ -23,7 +43,23 @@ const workState = Atom.make((get) =>
   }),
 );
 
-const { Children, Control, openURL, startWork } = vi.hoisted(() => ({
+const { Children, Control, openURL, startWork, lookup, add, update } = vi.hoisted(() => ({
+  update: vi.fn(async () => ({ _tag: "Success" })),
+  lookup: vi.fn(async () => ({
+    _tag: "Success",
+    value: {
+      status: "ok",
+      partial: true,
+      unavailableSources: ["Test events"],
+      records: Array.from({ length: 51 }, (_, index) => ({
+        id: String(index),
+        source: "Test trips",
+        title: "Flight " + String(index + 1),
+        cancelled: index === 0,
+      })),
+    },
+  })),
+  add: vi.fn(async () => ({ _tag: "Success" })),
   openURL: vi.fn(async (_url: string) => {}),
   startWork: vi.fn(async () => ({ _tag: "Success", value: { status: "open_thread" } })),
   Children: ({ children }: { children?: ReactNode }) => children,
@@ -41,7 +77,31 @@ const { Children, Control, openURL, startWork } = vi.hoisted(() => ({
     </button>
   ),
 }));
-vi.mock("react-native", () => ({ View: Children, Linking: { openURL } }));
+vi.mock("react-native", () => ({
+  View: Children,
+  Linking: { openURL },
+  TextInput: ({
+    value,
+    onChangeText,
+    accessibilityLabel,
+    editable,
+    maxLength,
+  }: {
+    editable?: boolean;
+    maxLength?: number;
+    value: string;
+    onChangeText: (value: string) => void;
+    accessibilityLabel: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      disabled={editable === false}
+      maxLength={maxLength}
+      onChange={(event) => onChangeText(event.currentTarget.value.slice(0, maxLength))}
+    />
+  ),
+}));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ isFocused: () => true }) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/RelativeTime", () => ({ RelativeTime: () => null }));
@@ -73,20 +133,58 @@ vi.mock("../../components/ui/SheetScrollView", () => ({ SheetScrollView: Childre
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./OpenItemSourceMark", () => ({ OpenItemSourceMark: () => null }));
 vi.mock("../settings/components/SettingsScreen", () => ({
-  SettingsScreen: ({ children, menus }: { children: ReactNode; menus?: AppBarMenu[] }) => (
+  SettingsScreen: ({
+    children,
+    menus,
+    actions,
+  }: {
+    children: ReactNode;
+    menus?: AppBarMenu[];
+    actions?: AppBarAction[];
+  }) => (
     <>
       <header>
-        {menus?.[0]?.items.map((entry) =>
-          "onPress" in entry ? (
-            <Control key={entry.id} label={entry.title} onPress={entry.onPress} />
-          ) : null,
-        )}
+        {actions?.map((action) => (
+          <Control
+            key={action.accessibilityLabel}
+            label={action.accessibilityLabel}
+            onPress={action.onPress}
+          />
+        ))}
+        {menus?.[0]?.items
+          .flatMap((entry) => ("items" in entry ? entry.items : [entry]))
+          .map((entry) =>
+            "onPress" in entry ? (
+              <Control
+                key={entry.id}
+                label={entry.title}
+                onPress={entry.onPress}
+                disabled={entry.disabled}
+              />
+            ) : null,
+          )}
       </header>
       {children}
     </>
   ),
 }));
 vi.mock("../../i18n/formattingLocale", () => ({ useFormattingLocale: () => "en-US" }));
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    mobilePreferencesAtom: Atom.make((get) => AsyncResult.success(get(preferences))),
+    saveMobilePreferences: { preferences: true },
+  };
+});
+vi.mock("../../state/presentation", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentIdentitiesAtom: Atom.make([
+      { environmentId: "home", label: "Home" },
+      { environmentId: "work", label: "Work" },
+    ]),
+  };
+});
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
@@ -129,19 +227,43 @@ vi.mock("../../state/server", async () => {
   const denied = Atom.make(false);
   const allowed = Atom.make(true);
   const command = { permissionAtom: () => denied };
+  const history = Atom.make(
+    AsyncResult.success({
+      inboxFeatures: true,
+      items: [
+        {
+          id: "closed",
+          title: "Earlier trip",
+          status: "done",
+          updatedAt: new Date(0).toISOString(),
+        },
+      ],
+    }),
+  );
   return {
     serverEnvironment: {
       configValueAtom: () => config,
+      lookupOpenItems: { permissionAtom: () => allowed, run: lookup },
+      addOpenItem: { permissionAtom: () => allowed, run: add },
+      openItemsLive: () => history,
       openItemWork: () => workState,
       startOpenItemWork: { permissionAtom: () => allowed, run: startWork },
-      updateOpenItem: command,
+      updateOpenItem: { permissionAtom: () => inboxEnabled, run: update },
       deleteOpenItem: command,
       runScheduledTaskNow: command,
     },
   };
 });
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: { run?: () => void }) => command.run ?? vi.fn(),
+  useAtomCommand: (command: { preferences?: boolean; run?: () => void }) => {
+    const registry = use(RegistryContext);
+    if (!command.preferences) return command.run ?? vi.fn();
+    return async ({ transform }: { transform: (current: Preferences) => Partial<Preferences> }) => {
+      const current = registry.get(preferences);
+      registry.set(preferences, { ...current, ...transform(current) });
+      return { _tag: "Success" };
+    };
+  },
 }));
 vi.mock("../settings/settings-navigation", () => ({}));
 vi.mock("../threads/useMessageTimeFormatter", () => ({ useMessageTimeFormatter: () => String }));
@@ -163,12 +285,13 @@ vi.mock("./open-items-state", async () => {
         verifiedBy: key + "A".repeat(42),
       },
     })),
+    { label: "Snoozed", sourceId: "2", recordId: "43" },
   ].map((source) => ({
     id: source.label,
     title: `Review ${source.label}`,
     threadId: null,
     dueAt: source.label === "Gitea" ? new Date(2026, 4, 12, 12).toISOString() : null,
-    snoozedUntil: null,
+    snoozedUntil: source.label === "Snoozed" ? new Date(60_000).toISOString() : null,
     status: "open",
     direction: "needs_me",
     createdAt: new Date(0).toISOString(),
@@ -181,18 +304,33 @@ vi.mock("./open-items-state", async () => {
     },
   }));
   return {
-    openItemsAtom: Atom.make((get) => ({
-      items: items.slice(0, get(counts).items),
-      transitions: [],
-      environmentIdByItem: new Map(items.map((item) => [item, "home"])),
-      isPending: false,
-      failure: null,
-    })),
+    openItemsAtom: Atom.make((get) => {
+      const current = get(trip);
+      const rows = current
+        ? [
+            { id: "trip", title: "Check reservation AB1234", ...current },
+            { id: "ticket", title: "Boarding pass for reservation AB1234" },
+            { id: "bag", title: "Pack carry-on" },
+            { id: "work", title: "Pack work laptop for reservation AB1234" },
+          ].map((row) => ({ ...items[0]!, source: null, ...row }))
+        : items.slice(0, get(counts).items);
+      return {
+        items: rows,
+        transitions: [],
+        environmentIdByTransition: new Map(),
+        inboxEnvironments: new Set(get(inboxEnabled) ? ["home"] : []),
+        environmentIdByItem: new Map(
+          rows.map((item) => [item, item.id === "work" ? "work" : "home"]),
+        ),
+        isPending: false,
+        failure: null,
+      };
+    }),
     openItemsScopeAtom: Atom.make((get) => ({
       status: get(availability) === "loading" ? "loading" : "ready",
     })),
     openItemsEnvironmentIdsAtom: Atom.make((get) =>
-      get(availability) === "online" ? ["home"] : [],
+      get(availability) === "online" ? (get(withWork) ? ["work", "home"] : ["home"]) : [],
     ),
     openItemsSourceTasksAtom: Atom.make(
       ["work", "home"].map((environmentId) => ({
@@ -382,4 +520,234 @@ it("scopes links and supervised work to the owning environment and server capabi
     registry.dispose();
     vi.unstubAllGlobals();
   }
+});
+
+function mountInbox(initialStatus: "online" | "loading" = "online") {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  registry.set(availability, initialStatus);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <RegistryContext value={registry}>
+        <OpenItemsRouteScreen />
+      </RegistryContext>,
+    ),
+  );
+  const button = (label: string) => {
+    const buttons = [...container.querySelectorAll("button")];
+    const match =
+      buttons.findLast((element) => element.textContent === label) ??
+      buttons.find((element) => element.textContent?.startsWith(label));
+    expect(match, label).toBeDefined();
+    return match!;
+  };
+  const press = async (label: string) => {
+    const target = button(label);
+    expect(target.disabled, label).toBe(false);
+    await act(async () => target.click());
+  };
+  const input = (label: string) => {
+    const target = container.querySelector<HTMLInputElement>(
+      `section input[aria-label="${label}"]`,
+    );
+    expect(target, label).not.toBeNull();
+    return target!;
+  };
+  const type = (label: string, text: string) =>
+    act(() => {
+      const field = input(label);
+      expect(field.disabled, label).toBe(false);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  return {
+    container,
+    registry,
+    button,
+    press,
+    input,
+    type,
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      registry.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it("keeps item history separate from explicit, single-environment lookups and confirmed capture", async () => {
+  using screen = mountInbox();
+  const { container, registry, press, input, type } = screen;
+  expect(container.querySelector("header")?.textContent).not.toContain("Search");
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(counts, { items: 5, agents: 0 });
+  });
+  expect(container.querySelector("header")?.textContent).not.toContain("Search");
+  await press("Home");
+  await press("Changed");
+  expect(container.textContent).not.toContain("Review Snoozed");
+  expect(container.textContent).toContain("Review Tasks");
+  expect(container.textContent).not.toContain("Review Gitea");
+  await press("My deadlines");
+  expect(container.textContent).not.toContain("Review Tasks");
+  expect(container.textContent).toContain("Review Gitea");
+  await press("Search");
+  const query = "t".repeat(256);
+  expect(input("Search").maxLength).toBe(256);
+  type("Search", query);
+  expect(input("Search").value).toBe(query);
+  type("Search", query + "x");
+  expect(input("Search").value).toBe(query);
+  await press("Search item history");
+  expect(container.querySelector("section")?.textContent).toContain("Earlier trip");
+  expect(lookup).not.toHaveBeenCalled();
+  await press("Search connected sources");
+  expect(lookup).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { query, confirmed: true },
+  });
+  expect(container.textContent).toContain("Test events");
+  expect(container.textContent).toContain("Cancelled");
+  expect(container.textContent).toContain("Flight 50");
+  expect(container.textContent).not.toContain("Flight 51");
+  await press("Next");
+  expect(container.textContent).toContain("Flight 51");
+  expect(lookup).toHaveBeenCalledTimes(1);
+  await press("Close");
+  await press("Search");
+  expect(container.textContent).not.toContain("Flight 51");
+  await press("Close");
+  await press("Add item");
+  type("Title", "Waiting on Lee: confirm trip 2027-03-14 every month");
+  await press("Use suggested details");
+  expect(add).not.toHaveBeenCalled();
+  await press("Add item");
+  expect(add).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: {
+      title: "confirm trip",
+      direction: "waiting_on_other",
+      counterparty: "Lee",
+      dueAt: new Date(2027, 2, 14, 23, 59, 59, 999).toISOString(),
+      repeat: {
+        frequency: "monthly",
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
+    },
+  });
+  await press("Work");
+  expect(container.textContent).not.toContain("My deadlines");
+  expect(container.textContent).not.toContain("Review Gitea");
+  expect(container.querySelector("header")?.textContent).not.toContain("Search");
+});
+
+it("restores a single host's tools after loading and saves and deletes only its views", async () => {
+  using screen = mountInbox("loading");
+  const { registry, container, press, button, type } = screen;
+  const home = registry.get(preferences).openItemsInbox![0]!;
+  const views = [
+    ...home.views,
+    ...Array.from({ length: 10 }, (_, i) => ({
+      name: "Other " + i,
+      source: "custom:" + i,
+      filter: "all" as const,
+    })),
+  ];
+  const work = { ...home, environmentId: EnvironmentId.make("work") };
+  act(() => {
+    registry.set(inboxEnabled, true);
+    registry.set(preferences, { openItemsInbox: [{ ...home, views }, work] });
+  });
+  const header = () => container.querySelector("header")?.textContent;
+  expect(container.textContent).toContain("Loading open items");
+  for (const label of ["Search", "Add item", "My deadlines"]) expect(header()).not.toContain(label);
+  act(() => registry.set(availability, "online"));
+  for (const label of ["Search", "Add item", "My deadlines"]) expect(header()).toContain(label);
+  await press("No deadline");
+  await press("Save view");
+  type("View name", "  ");
+  expect(button("Save").disabled).toBe(true);
+  type("View name", " My deadlines ");
+  expect(button("Save").disabled).toBe(true);
+  type("View name", "  Still open  ");
+  await press("Save");
+  const saved = () => registry.get(preferences).openItemsInbox;
+  expect(saved()).toEqual([
+    work,
+    { ...home, views: [...views, { name: "Still open", source: "all", filter: "undated" }] },
+  ]);
+  await press("Changed");
+  expect(button("Save view").disabled).toBe(true);
+  await press("Still open");
+  expect(container.textContent).toContain("Review Tasks");
+  expect(container.textContent).not.toContain("Review Gitea");
+  await press("Delete view");
+  expect(saved()).toEqual([work, { ...home, views }]);
+  expect(header()).not.toContain("Still open");
+  expect(button("Save view").disabled).toBe(false);
+});
+
+it("links only same-host records and guards links and manual edits with the reviewed revision", async () => {
+  using screen = mountInbox();
+  const { registry, container, press, type } = screen;
+  const first = new Date(10).toISOString();
+  const second = new Date(20).toISOString();
+  const third = new Date(30).toISOString();
+  const fourth = new Date(40).toISOString();
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(trip, { updatedAt: first });
+  });
+  await press("Check reservation AB1234");
+  const detail = () => container.querySelector("section")?.textContent;
+  expect(detail()).toContain("Suggested");
+  expect(detail()).toContain("Boarding pass");
+  expect(detail()).not.toContain("Pack work laptop");
+  expect(update).not.toHaveBeenCalled();
+  await press("Link");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: first, link: { id: "ticket", related: true } },
+  });
+  act(() => registry.set(trip, { updatedAt: second, relatedItemIds: ["ticket"] }));
+  expect(detail()).not.toContain("Suggested");
+  await press("Unlink");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: second, link: { id: "ticket", related: false } },
+  });
+  act(() => registry.set(trip, { updatedAt: third, excludedItemIds: ["ticket"] }));
+  expect(detail()).not.toContain("Boarding pass");
+  await press("Link another item");
+  type("Search by title", "Pack");
+  expect(detail()).toContain("Pack carry-on");
+  expect(detail()).not.toContain("Pack work laptop");
+  await press("Link");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: third, link: { id: "bag", related: true } },
+  });
+  await press("Edit");
+  type("Title", "Check the departure gate");
+  type("Person (optional)", "Lee");
+  // A newer server event must not silently advance the revision captured when Edit was tapped.
+  act(() => registry.set(trip, { updatedAt: fourth, relatedItemIds: ["bag"] }));
+  await press("Save");
+  expect(update).toHaveBeenCalledTimes(4);
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: {
+      id: "trip",
+      expectedUpdatedAt: third,
+      title: "Check the departure gate",
+      counterparty: "Lee",
+      dueAt: null,
+      repeat: null,
+    },
+  });
 });

@@ -148,6 +148,118 @@ it.layer(layer)("OpenItemsService", (it) => {
     }),
   );
 
+  it.effect(
+    "links local items symmetrically and rejects stale edits before changing either side",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const { item: first } = yield* service.add({
+          title: "Trip invoice",
+          direction: "needs_me",
+        });
+        const { item: second } = yield* service.add({
+          title: "Trip receipt",
+          direction: "needs_me",
+        });
+        const edit = { id: first.id, expectedUpdatedAt: first.updatedAt };
+        const linked = yield* service.update({ ...edit, link: { id: second.id, related: true } });
+        assert.deepStrictEqual(linked.item.relatedItemIds, [second.id]);
+        const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const peer = snapshot?.items.find((item) => item.id === second.id);
+        assert.deepStrictEqual(peer?.relatedItemIds, [first.id]);
+        assert.notStrictEqual(peer?.updatedAt, second.updatedAt);
+        yield* service.update({ ...edit, status: "done" }).pipe(Effect.flip);
+        yield* service
+          .update({ id: second.id, link: { id: second.id, related: true } })
+          .pipe(Effect.flip);
+        const detached = yield* service.update({
+          id: second.id,
+          link: { id: first.id, related: false },
+        });
+        assert.deepStrictEqual(detached.item.excludedItemIds, [first.id]);
+        const [unlinked] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        assert.deepStrictEqual(
+          unlinked?.items.find((item) => item.id === first.id)?.excludedItemIds,
+          [second.id],
+        );
+        yield* service.delete({ id: second.id });
+        yield* service
+          .update({ id: first.id, link: { id: second.id, related: true } })
+          .pipe(Effect.flip);
+        const remaining = yield* service.update({ id: first.id, title: "Revised invoice" });
+        assert.strictEqual(remaining.item.status, "open");
+        assert.isEmpty(remaining.item.excludedItemIds ?? []);
+        yield* service.delete({ id: first.id });
+      }),
+  );
+
+  it.effect("repeats from the original local day, undoing only untouched successors", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const repeat = { frequency: "monthly", timeZone: "America/New_York" } as const;
+      const input = {
+        title: "Renew pass",
+        direction: "waiting_on_other",
+        counterparty: "Alex",
+        repeat,
+      } as const;
+      yield* service.add(input).pipe(Effect.flip);
+      yield* service
+        .add({
+          ...input,
+          dueAt: "2027-02-01T04:59:59.999Z",
+          repeat: { ...repeat, timeZone: "Invalid/Zone" },
+        })
+        .pipe(Effect.flip);
+      const { item } = yield* service.add({ ...input, dueAt: "2027-02-01T04:59:59.999Z" });
+      const active = service.subscribe().pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.map(
+          ([snapshot]) =>
+            snapshot?.items.filter((row) => row.status === "open" && row.title === input.title) ??
+            [],
+        ),
+      );
+      yield* service.update({ id: item.id, status: "done" });
+      yield* service.update({ id: item.id, status: "done" });
+      const pending = yield* active;
+      assert.lengthOf(pending, 1);
+      assert.strictEqual(pending[0]?.dueAt, "2027-03-01T04:59:59.999Z");
+      assert.strictEqual(pending[0]?.counterparty, "Alex");
+      assert.deepStrictEqual(pending[0]?.repeat, repeat);
+      yield* service.update({ id: item.id, status: "open" });
+      assert.deepStrictEqual(
+        (yield* active).map((row) => row.id),
+        [item.id],
+      );
+      yield* service.update({ id: item.id, status: "done" });
+      const [february] = yield* active;
+      assert(february);
+      yield* service.update({ id: february.id, status: "done" });
+      const [march] = yield* active;
+      assert(march);
+      assert.strictEqual(march.dueAt, "2027-04-01T03:59:59.999Z");
+      yield* service.update({ id: march.id, counterparty: "Sam" });
+      yield* service.update({ id: february.id, status: "open" }).pipe(Effect.flip);
+      assert.strictEqual((yield* active)[0]?.counterparty, "Sam");
+      yield* service.update({ id: march.id, status: "done" });
+      const [april] = yield* active;
+      assert(april);
+      const { reservation } = yield* service.reserveWork(april.id, {
+        projectId: ProjectId.make("project:docs"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("pi"), model: "test" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        instruction: "Read the renewal instructions.",
+      });
+      yield* service.update({ id: march.id, status: "open" }).pipe(Effect.flip);
+      assert.strictEqual((yield* service.readWork(april.id))?.commandId, reservation.commandId);
+      for (const id of [april.id, march.id, february.id, item.id]) yield* service.delete({ id });
+    }),
+  );
+
   it.effect("freezes one work request under concurrent starts and revokes it on close", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -1073,7 +1185,7 @@ it.layer(layer)("OpenItemsService", (it) => {
     }),
   );
 
-  it.effect("closed items leave the list after the closed window", () =>
+  it.effect("closed items leave the list but stay searchable in bounded history pages", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
       const kept = yield* service.add({ title: "Still open", direction: "waiting_on_other" });
@@ -1085,7 +1197,47 @@ it.layer(layer)("OpenItemsService", (it) => {
       yield* TestClock.adjust(Duration.days(OpenItems.OPEN_ITEMS_CLOSED_WINDOW_DAYS + 1));
       assert.deepStrictEqual(yield* listTitles, ["Still open:open"]);
 
+      const search = (query: string, offset = 0) =>
+        service.subscribe({ search: { query, offset } }).pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.map(([page]) => page!),
+        );
+      const historic = yield* search("FINISHED");
+      assert.deepStrictEqual(
+        historic.items.map((item) => item.id),
+        [closed.item.id],
+      );
+      assert.isFalse(historic.hasMore);
+      for (const invalid of ["", "  ", "x".repeat(257)]) yield* search(invalid).pipe(Effect.flip);
+      yield* search("Finished", -1).pipe(Effect.flip);
+      const query = "%_".padEnd(256, "x");
+      const records = yield* Effect.forEach(
+        Array.from({ length: 51 }, (_, i) => i),
+        (i) => service.add({ title: query + i, direction: "needs_me" }),
+      );
+      yield* service.update({
+        id: kept.item.id,
+        title: "ab" + query.slice(2),
+        counterparty: "Airline",
+      });
+      const first = yield* search(query);
+      const second = yield* search(query, 50);
+      assert.lengthOf(first.items, 50);
+      assert.isTrue(first.hasMore);
+      assert.lengthOf(second.items, 1);
+      assert.isFalse(second.hasMore);
+      assert.sameMembers(
+        [...first.items, ...second.items].map((row) => row.id),
+        records.map(({ item }) => item.id),
+      );
+      assert.deepStrictEqual(
+        (yield* search("airline")).items.map((row) => row.id),
+        [kept.item.id],
+      );
+      for (const { item } of records) yield* service.delete({ id: item.id });
       yield* service.delete({ id: kept.item.id });
+      yield* service.delete({ id: closed.item.id });
     }),
   );
 

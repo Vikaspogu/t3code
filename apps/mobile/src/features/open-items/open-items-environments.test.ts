@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -138,7 +139,7 @@ it("waits for the initial pin and never opens a second server unless explicitly 
   }
 });
 
-it("merges every environment's items and transitions, and keeps pending and failure", () => {
+it("keeps cached items but enables inbox features only for settled, supported environments", () => {
   const laptop = EnvironmentId.make("laptop");
   const server = EnvironmentId.make("server");
   const item = (id: string, status: OpenItem["status"]): OpenItem => ({
@@ -154,6 +155,8 @@ it("merges every environment's items and transitions, and keeps pending and fail
     closedAt: status === "open" ? null : "2026-03-02T00:00:00.000Z",
   });
   const laptopItem = item("laptop-open", "open");
+  const cached = (id: string) =>
+    AsyncResult.success({ items: [item(id, "open")], inboxFeatures: true });
   const cause = Cause.fail("offline");
   const transition: OpenItemTransition = {
     id: "t1",
@@ -167,18 +170,30 @@ it("merges every environment's items and transitions, and keeps pending and fail
     [laptop, AsyncResult.success({ items: [laptopItem, item("laptop-done", "done")] })],
     [
       server,
-      AsyncResult.success({ items: [item("server-open", "open")], transitions: [transition] }),
+      AsyncResult.success({
+        items: [item("server-open", "open")],
+        transitions: [transition],
+        inboxFeatures: true,
+      }),
     ],
     [EnvironmentId.make("loading"), AsyncResult.initial()],
-    [EnvironmentId.make("broken"), AsyncResult.failure(cause)],
+    [EnvironmentId.make("refreshing"), AsyncResult.waiting(cached("refreshing-open"))],
+    [
+      EnvironmentId.make("broken"),
+      AsyncResult.failure(cause, { previousSuccess: Option.some(cached("broken-open")) }),
+    ],
   ]);
 
   expect(merged.items.map((entry) => entry.id)).toEqual([
     "laptop-open",
     "laptop-done",
     "server-open",
+    "refreshing-open",
+    "broken-open",
   ]);
   expect(merged.environmentIdByItem.get(laptopItem)).toBe(laptop);
+  expect([...merged.inboxEnvironments]).toEqual([server]);
+  expect(merged.environmentIdByTransition.get(transition)).toBe(server);
   expect(merged.transitions).toEqual([transition]);
   expect(merged.isPending).toBe(true);
   expect(merged.failure).toBe(cause);

@@ -1,7 +1,18 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import { useSyncExternalStore } from "react";
+import {
+  isOpenItemSnoozed,
+  openItemReviewRevision,
+} from "@t3tools/client-runtime/state/open-items";
+import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
+import { Schema } from "effect";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { OPEN_ITEMS_LAST_SEEN_STORAGE_KEY } from "../components/openItems/openItemsBoard.logic";
+import {
+  isOpenItemUnseen,
+  OPEN_ITEMS_LAST_SEEN_STORAGE_KEY,
+} from "../components/openItems/openItemsBoard.logic";
+
+import { useLocalStorage } from "../hooks/useLocalStorage";
+import { useStableCallback } from "../hooks/useStableCallback";
 
 export type OpenItemsLastSeenMap = Readonly<Record<string, number>>;
 
@@ -106,10 +117,12 @@ export function lookupOpenItemsLastSeenAt(
   return value !== undefined ? value : null;
 }
 
-export function buildOpenItemsWatermarks(
-  items: ReadonlyArray<{ readonly id: string; readonly createdAt: string }>,
+export function buildOpenItemsWatermarks<
+  T extends { readonly id: string; readonly createdAt: string },
+>(
+  items: ReadonlyArray<T>,
   environmentIds: ReadonlyArray<EnvironmentId>,
-  resolveEnvironmentId: (item: { readonly id: string }) => EnvironmentId | null,
+  resolveEnvironmentId: (item: T) => EnvironmentId | null,
 ): Map<EnvironmentId | null, number> {
   const watermarks = new Map<EnvironmentId | null, number>();
   for (const envId of environmentIds) {
@@ -236,4 +249,88 @@ export function resetOpenItemsLastSeenForTest(): void {
   memoryWatermarks = EMPTY_MAP;
   cachedRaw = undefined;
   cachedSnapshot = EMPTY_MAP;
+}
+
+const ReviewRevisions = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String));
+type ReviewRevisions = typeof ReviewRevisions.Type;
+
+export function useOpenItemReviews(
+  items: readonly OpenItem[],
+  loadedEnvironmentIds: readonly EnvironmentId[],
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+  now: Date,
+) {
+  const [baseline] = useState(readOpenItemsLastSeenMap);
+  const [reviews, setReviews] = useLocalStorage<ReviewRevisions, ReviewRevisions>(
+    "t3code:open-items:reviews:v1",
+    {},
+    ReviewRevisions,
+  );
+
+  const ownerOnFocus = useStableCallback(resolveEnvironmentId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize local review history and badge watermarks only while this window is visible
+  useEffect(() => {
+    if (loadedEnvironmentIds.length === 0) return;
+    const markIfVisible = () => {
+      if (document.visibilityState === "hidden" || !document.hasFocus()) return;
+      const unseeded = loadedEnvironmentIds.filter((id) => reviews[id] === undefined);
+      if (unseeded.length) {
+        setReviews((current) => {
+          const next = { ...current };
+          for (const id of unseeded) {
+            if (current[id] !== undefined) continue;
+            const initial: Record<string, string> = {};
+            for (const item of items) {
+              if (ownerOnFocus(item) === id && !isOpenItemUnseen(item, baseline[id] ?? null, now)) {
+                initial[item.id] = openItemReviewRevision(item);
+              }
+            }
+            next[id] = initial;
+          }
+          return next;
+        });
+      }
+      markOpenItemsSeenBatch(buildOpenItemsWatermarks(items, loadedEnvironmentIds, ownerOnFocus));
+    };
+    markIfVisible();
+    window.addEventListener("focus", markIfVisible);
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => {
+      window.removeEventListener("focus", markIfVisible);
+      document.removeEventListener("visibilitychange", markIfVisible);
+    };
+  }, [items, loadedEnvironmentIds, ownerOnFocus, baseline, now, reviews, setReviews]);
+
+  const changeOf = (item: OpenItem): "new" | "changed" | null => {
+    const id = resolveEnvironmentId(item);
+    if (id === null || item.status !== "open" || isOpenItemSnoozed(item, now)) return null;
+    const previous = reviews[id];
+    if (!previous) return isOpenItemUnseen(item, baseline[id] ?? null, now) ? "new" : null;
+    if (previous[item.id] === undefined) return "new";
+    return previous[item.id] === openItemReviewRevision(item) ? null : "changed";
+  };
+  const markReviewed = (entries: readonly OpenItem[]) => {
+    setReviews((current) => {
+      const next = { ...current };
+      const updated = new Map<EnvironmentId, Record<string, string>>();
+      for (const item of entries) {
+        const id = resolveEnvironmentId(item);
+        if (id === null) continue;
+        let digest = updated.get(id);
+        if (!digest) {
+          digest = {};
+          for (const row of items) {
+            const revision = current[id]?.[row.id];
+            if (revision !== undefined && resolveEnvironmentId(row) === id)
+              digest[row.id] = revision;
+          }
+          updated.set(id, digest);
+          next[id] = digest;
+        }
+        digest[item.id] = openItemReviewRevision(item);
+      }
+      return next;
+    });
+  };
+  return { changeOf, markReviewed };
 }

@@ -14,6 +14,7 @@ import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
+  type OpenItemRepeat,
   type OpenItemSourceHealth,
   type OpenItemsSlackSocketStatus,
   customOpenItemKey,
@@ -75,6 +76,7 @@ import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { OpenItemCommitment } from "./OpenItemCommitment";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -93,9 +95,11 @@ export type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
 
 export type OpenItemTitleEdit = {
-  readonly id: OpenItem["id"];
+  readonly itemKey: string;
   readonly title?: string;
   readonly dueDate?: string;
+  readonly repeat?: OpenItemRepeat | null;
+  readonly counterparty?: string;
   readonly saving: boolean;
   // Each opened editor gets its own session, so a late save can only close the editor that sent it.
   readonly session: symbol;
@@ -268,12 +272,14 @@ export function OpenItemTitleEditor({
   setEdit,
   onSave,
   saveOnBlur = true,
+  allowCommitment = false,
 }: {
   readonly item: OpenItem;
   readonly edit: OpenItemTitleEdit;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
   readonly onSave: OpenItemActions["update"];
   readonly saveOnBlur?: boolean;
+  readonly allowCommitment?: boolean;
 }) {
   const gt = useGT();
   const patch = (next: Partial<OpenItemTitleEdit> | null) =>
@@ -285,16 +291,26 @@ export function OpenItemTitleEditor({
   const dueDate = edit.dueDate ?? currentDate;
   const dateChanged = item.status === "open" && dueDate !== currentDate;
   const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
-  const invalidDate = dateChanged && dueDate !== "" && dueAt === null;
+  const repeat = edit.repeat === undefined ? (item.repeat ?? null) : edit.repeat;
+  const person = edit.counterparty ?? item.counterparty ?? "";
+  const personChanged = person.trim() !== (item.counterparty ?? "");
+  const invalidDate =
+    (dateChanged && dueDate !== "" && dueAt === null) || (repeat !== null && !dueAt);
   const save = async () => {
     const trimmed = title.trim();
     if (edit.saving || invalidDate) return;
-    if (trimmed.length === 0 || (trimmed === item.title && !dateChanged)) return patch(null);
+    if (
+      trimmed.length === 0 ||
+      (trimmed === item.title && !dateChanged && !personChanged && edit.repeat === undefined)
+    )
+      return patch(null);
     patch({ saving: true });
     const saved = await onSave({
       id: item.id,
       ...(trimmed !== item.title ? { title: trimmed } : {}),
       ...(dateChanged ? { dueAt } : {}),
+      ...(personChanged ? { counterparty: person.trim() || null } : {}),
+      ...(edit.repeat !== undefined ? { repeat } : {}),
     });
     patch(saved ? null : { saving: false });
   };
@@ -336,6 +352,19 @@ export function OpenItemTitleEditor({
                 onChange={(event) => patch({ dueDate: event.currentTarget.value })}
               />
             </div>
+          ) : null}
+          {allowCommitment && item.status === "open" ? (
+            <OpenItemCommitment
+              counterparty={person}
+              repeat={repeat}
+              disabled={edit.saving}
+              canRepeat={!item.source}
+              onCounterparty={(counterparty) => patch({ counterparty })}
+              onRepeat={(next) => patch({ repeat: next })}
+            />
+          ) : null}
+          {repeat && !dueAt ? (
+            <span className="text-destructive">{gt`Choose a due date to repeat this item.`}</span>
           ) : null}
           <Button
             type="button"

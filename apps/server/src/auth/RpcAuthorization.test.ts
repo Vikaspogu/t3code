@@ -49,6 +49,15 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires operate permission on both sides for an explicit historical lookup", () => {
+    expect(clientRpcRequiredScopes(WS_METHODS.openItemsLookup, undefined)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+    expect(requiredScopeForRpcMethod(WS_METHODS.openItemsLookup)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+  });
+
   it("requires operate permission on both sides before starting a draft Open items check", () => {
     const method = WS_METHODS.openItemsPreview;
     expect(clientRpcRequiredScopes(method, undefined)).toEqual([AuthOrchestrationOperateScope]);

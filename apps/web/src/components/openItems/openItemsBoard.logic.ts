@@ -2,7 +2,6 @@ import {
   openItemSourceKey as openItemOrigin,
   compareInProgress,
   compareOpen,
-  openItemDueState,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -372,7 +371,8 @@ export function retryDurationParts(retryInMs: number): RetryDurationParts {
 
 export type OpenItemPriority = "now" | "today" | "low";
 
-export const OPEN_ITEM_PRIORITY_ORDER: ReadonlyArray<OpenItemPriority> = ["now", "today", "low"];
+export const OPEN_ITEM_PRIORITY_ORDER = ["now", "today", "upcoming", "undated", "low"] as const;
+export type OpenItemBand = (typeof OPEN_ITEM_PRIORITY_ORDER)[number];
 
 export interface OpenItemPriorityOverrideEntry {
   readonly priority: OpenItemPriority;
@@ -391,12 +391,12 @@ export function openItemSelectionKey(
   return `${environmentId ?? ""}:${itemId}`;
 }
 
-/** Due-date priority rule: overdue or due soon -> now, later deadline -> low, none -> today. */
-export function classifyOpenItemPriority(item: OpenItem, now: Date): OpenItemPriority {
-  const dueState = openItemDueState(item, now);
-  if (dueState === "overdue" || dueState === "due_soon") return "now";
-  if (dueState === "later") return "low";
-  return "today";
+export function classifyOpenItemPriority(item: OpenItem, now: Date): Exclude<OpenItemBand, "low"> {
+  if (item.dueAt === null) return "undated";
+  const due = at(item.dueAt);
+  if (due <= now.getTime()) return "now";
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  return due < tomorrow.getTime() ? "today" : "upcoming";
 }
 
 const OPEN_ITEM_PRIORITY_OVERRIDE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -412,7 +412,7 @@ export function resolveOpenItemPriority(
   item: OpenItem,
   now: Date,
   override: OpenItemPriorityOverrideEntry | undefined,
-): { readonly priority: OpenItemPriority; readonly isManual: boolean } {
+): { readonly priority: OpenItemBand; readonly isManual: boolean } {
   if (isFreshPriorityOverride(override, now.getTime())) {
     return { priority: override.priority, isManual: true };
   }
@@ -474,11 +474,7 @@ export function nextPriorityOverrideExpiryMs(
   return earliest;
 }
 
-export interface PriorityGroupedNeedsYou {
-  readonly now: ReadonlyArray<OpenItem>;
-  readonly today: ReadonlyArray<OpenItem>;
-  readonly low: ReadonlyArray<OpenItem>;
-}
+export type PriorityGroupedNeedsYou = Readonly<Record<OpenItemBand, ReadonlyArray<OpenItem>>>;
 
 export function groupNeedsYouByPriority(
   items: ReadonlyArray<OpenItem>,
@@ -486,21 +482,19 @@ export function groupNeedsYouByPriority(
   overrides: OpenItemPriorityOverrides,
   resolveEnvironmentId: (item: OpenItem) => string | null | undefined,
 ): PriorityGroupedNeedsYou {
-  const nowItems: OpenItem[] = [];
-  const todayItems: OpenItem[] = [];
-  const lowItems: OpenItem[] = [];
+  const grouped: Record<OpenItemBand, OpenItem[]> = {
+    now: [],
+    today: [],
+    upcoming: [],
+    undated: [],
+    low: [],
+  };
   for (const item of items) {
     const key = openItemSelectionKey(resolveEnvironmentId(item), item.id);
     const { priority } = resolveOpenItemPriority(item, now, overrides[key]);
-    if (priority === "now") {
-      nowItems.push(item);
-    } else if (priority === "low") {
-      lowItems.push(item);
-    } else {
-      todayItems.push(item);
-    }
+    grouped[priority].push(item);
   }
-  return { now: nowItems, today: todayItems, low: lowItems };
+  return grouped;
 }
 
 export interface DoneItemEntry {
@@ -530,21 +524,28 @@ export function buildDoneItemsProjection(input: {
   readonly now: Date;
   readonly sourceFilter: OpenItemsSourceFilter;
   readonly resolveEnvironmentId: (item: OpenItem) => string | null | undefined;
+  readonly resolveTransitionEnvironmentId: (
+    transition: OpenItemTransition,
+  ) => string | null | undefined;
 }): DoneItemsProjection {
   const { items, transitions, now, sourceFilter, resolveEnvironmentId } = input;
   const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   const weekTransitions = openItemsWeekHistory(transitions, now);
 
-  const itemById = new Map<OpenItem["id"], OpenItem>();
+  const itemKey = (item: OpenItem) => openItemSelectionKey(resolveEnvironmentId(item), item.id);
+  const transitionKey = (entry: OpenItemTransition) =>
+    openItemSelectionKey(input.resolveTransitionEnvironmentId(entry), entry.itemId);
+  const itemById = new Map<string, OpenItem>();
   for (const item of items) {
-    itemById.set(item.id, item);
+    itemById.set(itemKey(item), item);
   }
 
-  const transitionsByItemId = new Map<OpenItem["id"], OpenItemTransition[]>();
+  const transitionsByItemId = new Map<string, OpenItemTransition[]>();
   for (const transition of weekTransitions) {
-    const list = transitionsByItemId.get(transition.itemId);
+    const key = transitionKey(transition);
+    const list = transitionsByItemId.get(key);
     if (list === undefined) {
-      transitionsByItemId.set(transition.itemId, [transition]);
+      transitionsByItemId.set(key, [transition]);
     } else {
       list.push(transition);
     }
@@ -557,13 +558,13 @@ export function buildDoneItemsProjection(input: {
     )
     .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? ""));
 
-  const consumedTransitionIds = new Set<string>();
+  const consumed = new Set<OpenItemTransition>();
   const entries: DoneItemEntry[] = [];
 
   for (const item of doneItems) {
     const closedAt = item.closedAt!;
     const closedMs = at(closedAt);
-    const itemTransitions = transitionsByItemId.get(item.id) ?? [];
+    const itemTransitions = transitionsByItemId.get(itemKey(item)) ?? [];
     // Transitions are newest-first; stop at any reopen so prior close cycles never attach.
     let matched: OpenItemTransition | undefined;
     for (const transition of itemTransitions) {
@@ -577,7 +578,7 @@ export function buildDoneItemsProjection(input: {
       }
     }
     if (matched !== undefined) {
-      consumedTransitionIds.add(matched.id);
+      consumed.add(matched);
     }
     const evidence = matched?.evidence?.trim();
     entries.push({
@@ -593,12 +594,12 @@ export function buildDoneItemsProjection(input: {
   let filteredOutUnattributedActivityCount = 0;
 
   for (const transition of weekTransitions) {
-    if (consumedTransitionIds.has(transition.id)) continue;
+    if (consumed.has(transition)) continue;
     if (sourceFilter === "all") {
       activity.push(transition);
       continue;
     }
-    const liveItem = itemById.get(transition.itemId);
+    const liveItem = itemById.get(transitionKey(transition));
     if (liveItem === undefined) {
       filteredOutUnattributedActivityCount += 1;
       continue;
@@ -703,7 +704,7 @@ export function paginateOpenItems<T>(
 
 export function pageForPriorityBand(
   grouped: PriorityGroupedNeedsYou,
-  targetBand: OpenItemPriority,
+  targetBand: OpenItemBand,
   pageSize: number = OPEN_ITEMS_PAGE_SIZE,
 ): number {
   const safePageSize = Math.max(1, Math.floor(pageSize));

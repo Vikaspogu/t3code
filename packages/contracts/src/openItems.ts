@@ -18,6 +18,9 @@ import type { ScheduledTask } from "./scheduledTask.ts";
 import type { ServerProvider } from "./server.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
+export const OPEN_ITEM_COUNTERPARTY_MAX_LENGTH = 120;
+export const OPEN_ITEM_SEARCH_MAX_LENGTH = 256;
+export const OPEN_ITEM_SEARCH_PAGE_SIZE = 50;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
 export const OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE = 20;
 
@@ -337,8 +340,22 @@ export const OpenItemSource = Schema.Union([
   OpenItemCustomSource,
 ]);
 
+export const OpenItemRepeat = Schema.Struct({
+  frequency: Schema.Literals(["daily", "weekly", "monthly", "yearly"]),
+  timeZone: customText(128).check(Schema.isPattern(/^[A-Za-z]/u)),
+});
+export type OpenItemRepeat = typeof OpenItemRepeat.Type;
+
+const commitmentFields = {
+  counterparty: Schema.optionalKey(Schema.NullOr(customText(OPEN_ITEM_COUNTERPARTY_MAX_LENGTH))),
+  repeat: Schema.optionalKey(Schema.NullOr(OpenItemRepeat)),
+};
+
 export const OpenItem = Schema.Struct({
+  ...commitmentFields,
   id: OpenItemId,
+  relatedItemIds: Schema.optionalKey(Schema.Array(OpenItemId)),
+  excludedItemIds: Schema.optionalKey(Schema.Array(OpenItemId)),
   title: OpenItemTitle,
   direction: OpenItemDirection,
   status: OpenItemStatus,
@@ -471,8 +488,49 @@ export function isOpenItemActionProviderReady(
   );
 }
 
+export const OpenItemSearchInput = Schema.Struct({
+  query: customText(OPEN_ITEM_SEARCH_MAX_LENGTH),
+  offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export const OPEN_ITEM_LOOKUP_LIMIT = 100;
+export const OpenItemsLookupInput = Schema.Struct({
+  query: customText(OPEN_ITEM_SEARCH_MAX_LENGTH),
+  confirmed: Schema.Literal(true),
+});
+export type OpenItemsLookupInput = typeof OpenItemsLookupInput.Type;
+
+const LookupRecord = Schema.Struct({
+  id: customText(128),
+  source: customText(80),
+  title: customText(OPEN_ITEM_TITLE_MAX_LENGTH),
+  occurredAt: Schema.optionalKey(OpenItemDate),
+  excerpt: Schema.optionalKey(customText(280)),
+  cancelled: Schema.optionalKey(Schema.Boolean),
+});
+export const OpenItemsLookupResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("ok"),
+    records: Schema.Array(LookupRecord).check(
+      Schema.isMaxLength(OPEN_ITEM_LOOKUP_LIMIT),
+      Schema.makeFilter((records) => new Set(records.map(({ id }) => id)).size === records.length, {
+        expected: "distinct lookup record IDs",
+      }),
+    ),
+    partial: Schema.Boolean,
+    unavailableSources: Schema.optionalKey(
+      Schema.Array(customText(80)).check(Schema.isMaxLength(10)),
+    ),
+  }),
+  Schema.Struct({
+    status: Schema.Literals(["unsupported", "failed", "invalid", "timeout", "blocked"]),
+  }),
+]);
+export type OpenItemsLookupResult = typeof OpenItemsLookupResult.Type;
+
 export const OpenItemListInput = Schema.Struct({
   slackStatusOnly: Schema.optionalKey(Schema.Boolean),
+  search: Schema.optionalKey(OpenItemSearchInput),
 });
 export type OpenItemListInput = typeof OpenItemListInput.Type;
 
@@ -533,8 +591,10 @@ export const OpenItemsSlackSocketStatus = Schema.Struct({
 export type OpenItemsSlackSocketStatus = typeof OpenItemsSlackSocketStatus.Type;
 
 export const OpenItemListResult = Schema.Struct({
-  /** Every open item, plus items closed within the server's recent window. */
+  /** All open and recently closed items, or a page of matches across the full history. */
   items: ForwardCompatibleArray(OpenItem),
+  inboxFeatures: Schema.optionalKey(Schema.Literal(true)),
+  hasMore: Schema.optionalKey(Schema.Boolean),
   /** Close, reopen, and dismiss events in the same recent window. */
   transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
   sourceHealth: Schema.optionalKey(ForwardCompatibleArray(OpenItemSourceHealth)),
@@ -543,6 +603,7 @@ export const OpenItemListResult = Schema.Struct({
 export type OpenItemListResult = typeof OpenItemListResult.Type;
 
 export const OpenItemAddInput = Schema.Struct({
+  ...commitmentFields,
   title: OpenItemTitle,
   direction: OpenItemDirection,
   dueAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
@@ -553,7 +614,10 @@ export type OpenItemAddInput = typeof OpenItemAddInput.Type;
 
 /** Edit, Done, Reopen, Snooze and Unsnooze are all partial updates; absent keys stay unchanged. */
 export const OpenItemUpdateInput = Schema.Struct({
+  ...commitmentFields,
   id: OpenItemId,
+  expectedUpdatedAt: Schema.optionalKey(OpenItemDate),
+  link: Schema.optionalKey(Schema.Struct({ id: OpenItemId, related: Schema.Boolean })),
   title: Schema.optionalKey(OpenItemTitle),
   direction: Schema.optionalKey(OpenItemDirection),
   status: Schema.optionalKey(OpenItemStatus),

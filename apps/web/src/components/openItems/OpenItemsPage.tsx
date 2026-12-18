@@ -3,6 +3,7 @@ import {
   agentsWaiting,
   isOpenItemInProgress,
   openItemDueAtFromLocalDate,
+  parseOpenItemCapture,
   openItemsWeek,
   openItemWorkNeedsAttention,
   openItemWorkStatus,
@@ -12,6 +13,7 @@ import {
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
   type OpenItemDirection,
+  type OpenItemRepeat,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -34,8 +36,9 @@ import {
   XIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 
+import { OpenItemCommitment } from "./OpenItemCommitment";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -43,12 +46,7 @@ import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import {
-  buildOpenItemsWatermarks,
-  markOpenItemsSeenBatch,
-  type OpenItemsLastSeenMap,
-  readOpenItemsLastSeenMap,
-} from "../../state/openItemsSeen";
+import { useOpenItemReviews } from "../../state/openItemsSeen";
 import {
   useProjects,
   useQuietThreadShell,
@@ -85,6 +83,7 @@ import {
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
   sourceLabels,
+  type OpenItemBand,
   type OpenItemPriority,
   type OpenItemPriorityOverrides,
   openItemSelectionKey,
@@ -107,6 +106,9 @@ import {
   OpenItemThreadLink,
   type OpenItemTitleEdit,
 } from "./OpenItemsShared";
+import { OpenItemSearch } from "./OpenItemSearch";
+import { useOpenItemSelection } from "./OpenItemSelection";
+import { DEFAULT_INBOX_FILTERS, type InboxFilters, OpenItemViews } from "./OpenItemViews";
 import {
   type OpenItemSnoozeMenuTarget,
   type OpenItemsTab,
@@ -175,17 +177,42 @@ function OpenItemsBoard({
     environmentIds: scopeEnvironmentIds,
     enabled,
     unavailable,
-    items,
+    items: allItems,
     itemEnvironmentById,
-    transitions,
-    sourceHealth,
+    transitions: allTransitions,
+    sourceHealth: allSourceHealth,
     sourceHealthByEnvironment,
     loadedEnvironmentIds,
     slackSocketByEnvironment,
     error,
     isPending,
   } = openItems;
-  const scopeEnvironmentSet = new Set(scopeEnvironmentIds);
+  const [filters, setFilters] = useState<InboxFilters>(DEFAULT_INBOX_FILTERS);
+  const hosts = filters.environmentId === null ? scopeEnvironmentIds : [filters.environmentId];
+  const scopeEnvironmentSet = new Set(hosts);
+  const featureHosts = (openItems.inboxFeatureEnvironmentIds ?? []).filter((id) =>
+    scopeEnvironmentSet.has(id),
+  );
+  const resolveEnvironmentId = (item: OpenItem): EnvironmentId | null =>
+    openItems.itemEnvironmentByObject?.get(item) ??
+    itemEnvironmentById?.get(item.id) ??
+    environmentId;
+  const resolveTransitionEnvironmentId = (entry: (typeof allTransitions)[number]) =>
+    openItems.transitionEnvironmentByObject?.get(entry) ?? environmentId;
+  const items =
+    filters.environmentId === null
+      ? allItems
+      : allItems.filter((item) => resolveEnvironmentId(item) === filters.environmentId);
+  const transitions =
+    filters.environmentId === null
+      ? allTransitions
+      : allTransitions.filter(
+          (entry) => resolveTransitionEnvironmentId(entry) === filters.environmentId,
+        );
+  const sourceHealth =
+    filters.environmentId === null
+      ? allSourceHealth
+      : (sourceHealthByEnvironment.get(filters.environmentId) ?? []);
   const threads = useVisibleThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
@@ -202,30 +229,28 @@ function OpenItemsBoard({
   );
   const now = useOpenItemsClock(items, threads, priorityOverrides);
   const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
-  const actions = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
-  const [visitBaselineMap] = useState<OpenItemsLastSeenMap>(() => readOpenItemsLastSeenMap());
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advance per-environment localStorage seen watermarks while /open-items is visible
-  useEffect(() => {
-    if (loadedEnvironmentIds.length === 0) return;
-    const markIfVisible = () => {
-      if (document.visibilityState === "hidden" || !document.hasFocus()) return;
-      markOpenItemsSeenBatch(
-        buildOpenItemsWatermarks(
-          items,
-          loadedEnvironmentIds,
-          (item) => itemEnvironmentById?.get(item.id as OpenItem["id"]) ?? environmentId,
-        ),
-      );
-    };
-    markIfVisible();
-    window.addEventListener("focus", markIfVisible);
-    document.addEventListener("visibilitychange", markIfVisible);
-    return () => {
-      window.removeEventListener("focus", markIfVisible);
-      document.removeEventListener("visibilitychange", markIfVisible);
-    };
-  }, [items, loadedEnvironmentIds, itemEnvironmentById, environmentId]);
+  const { changeOf, markReviewed } = useOpenItemReviews(
+    items,
+    loadedEnvironmentIds.filter((id) => scopeEnvironmentSet.has(id)),
+    resolveEnvironmentId,
+    now,
+  );
+  const mutations = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
+  const actions: OpenItemActions = {
+    ...mutations,
+    update: (input, onSuccess) =>
+      mutations.update(input, (updated) => {
+        if (
+          input.title !== undefined ||
+          input.dueAt !== undefined ||
+          input.repeat !== undefined ||
+          input.counterparty !== undefined
+        ) {
+          markReviewed([updated]);
+        }
+        onSuccess?.(updated);
+      }),
+  };
 
   const [tabState, setTabState] = useState<{
     readonly syncedInitialTab: OpenItemsTab | undefined;
@@ -263,13 +288,14 @@ function OpenItemsBoard({
     : tabState.explicitTab;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusItem ?? null);
   const [detailOpen, setDetailOpen] = useState(focusItem !== undefined);
-  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemPriority>>(
-    () => new Set(),
-  );
+  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemBand>>(() => new Set());
   const [snoozeMenuTarget, setSnoozeMenuTarget] = useState<OpenItemSnoozeMenuTarget | null>(null);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const [removalIntent, setRemovalIntent] = useState<RemovalIntent | null>(null);
 
+  const captureHost = draftThreadId === null ? filters.environmentId : null;
+  const canCapture =
+    actions.canWrite && (captureHost === null || actions.addEnvironmentIds.includes(captureHost));
   const [addOpen, setAddOpen] = useState(draftThreadId !== null);
   const [seenDraftThreadId, setSeenDraftThreadId] = useState<ThreadId | null>(draftThreadId);
   if (draftThreadId !== seenDraftThreadId) {
@@ -301,8 +327,6 @@ function OpenItemsBoard({
   );
   const navigationVersionRef = useRef(0);
 
-  const resolveEnvironmentId = (item: OpenItem): EnvironmentId | null =>
-    itemEnvironmentById?.get(item.id) ?? environmentId;
   const focusedItem =
     focusItem === undefined
       ? undefined
@@ -333,13 +357,27 @@ function OpenItemsBoard({
   const labels = sourceLabels(items, sourceHealth);
   const effectiveFilter =
     sourceFilter === "all" || origins.includes(sourceFilter) ? sourceFilter : "all";
-  const filteredItems = filterOpenItemsBySource(items, effectiveFilter);
+  const hasItemFilters = filters.deadline !== "all" || filters.changes !== "all";
+  const viewItems = hasItemFilters
+    ? items.filter(
+        (item) =>
+          (filters.deadline === "all" ||
+            classifyOpenItemPriority(item, now) === filters.deadline) &&
+          (filters.changes === "all" || changeOf(item) === filters.changes),
+      )
+    : items;
+  const viewKeys = hasItemFilters
+    ? new Set(viewItems.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)))
+    : null;
+  const filteredItems = filterOpenItemsBySource(viewItems, effectiveFilter);
   const board = groupOpenItemsBoard(filteredItems, now, { workStatusOf });
   const inProgressHasAttention = board.inProgress.some((item) =>
     openItemWorkNeedsAttention(workStatusOf(item)),
   );
   const rawWaitingThreads =
-    effectiveFilter === "all" || effectiveFilter === "t3" ? agentsWaiting(threads, now) : [];
+    !hasItemFilters && (effectiveFilter === "all" || effectiveFilter === "t3")
+      ? agentsWaiting(threads, now)
+      : [];
   const needsYouByPriority = groupNeedsYouByPriority(
     board.needsYou,
     now,
@@ -347,8 +385,14 @@ function OpenItemsBoard({
     resolveEnvironmentId,
   );
   const doneProjection = buildDoneItemsProjection({
-    items,
-    transitions,
+    items: viewItems,
+    transitions:
+      viewKeys === null
+        ? transitions
+        : transitions.filter((entry) =>
+            viewKeys.has(openItemSelectionKey(resolveTransitionEnvironmentId(entry), entry.itemId)),
+          ),
+    resolveTransitionEnvironmentId,
     now,
     sourceFilter: effectiveFilter,
     resolveEnvironmentId,
@@ -363,11 +407,19 @@ function OpenItemsBoard({
   const pagedNeedsYouByPriority = {
     now: needsYouPage.items.filter((entry) => entry.band === "now").map((entry) => entry.item),
     today: needsYouPage.items.filter((entry) => entry.band === "today").map((entry) => entry.item),
+    upcoming: needsYouPage.items
+      .filter((entry) => entry.band === "upcoming")
+      .map((entry) => entry.item),
+    undated: needsYouPage.items
+      .filter((entry) => entry.band === "undated")
+      .map((entry) => entry.item),
     low: needsYouPage.items.filter((entry) => entry.band === "low").map((entry) => entry.item),
   };
   const needsYouBandTotals = {
     now: needsYouByPriority.now.length,
     today: needsYouByPriority.today.length,
+    upcoming: needsYouByPriority.upcoming.length,
+    undated: needsYouByPriority.undated.length,
     low: needsYouByPriority.low.length,
   };
   const inProgressPage = paginateOpenItems(board.inProgress, page);
@@ -426,6 +478,13 @@ function OpenItemsBoard({
           ? [...waitingPage.items]
           : donePage.items.map((entry) => entry.item);
 
+  const bulk = useOpenItemSelection(
+    hosts.length === 1 && featureHosts.length === 1 ? featureHosts[0] : undefined,
+    visibleItems,
+    itemEnvironmentById,
+    actions,
+  );
+  const unreviewed = visibleItems.filter((item) => changeOf(item) !== null);
   const visibleKeys = visibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
   );
@@ -467,6 +526,17 @@ function OpenItemsBoard({
   const selectedItem =
     effectiveSelectedKey === null ? null : (allInspectableByKey.get(effectiveSelectedKey) ?? null);
   const selectedEnvironmentId = selectedItem === null ? null : resolveEnvironmentId(selectedItem);
+  const inboxItems =
+    selectedEnvironmentId !== null &&
+    selectedItem !== null &&
+    featureHosts.includes(selectedEnvironmentId) &&
+    itemEnvironmentById.get(selectedItem.id) === selectedEnvironmentId
+      ? items.filter(
+          (item) =>
+            resolveEnvironmentId(item) === selectedEnvironmentId &&
+            itemEnvironmentById.get(item.id) === selectedEnvironmentId,
+        )
+      : undefined;
   const selectedDoneMeta =
     effectiveSelectedKey === null ? null : (doneEntryByKey.get(effectiveSelectedKey) ?? null);
   const selectedWorkStatus =
@@ -481,8 +551,8 @@ function OpenItemsBoard({
   const isEmpty =
     !isPending &&
     error === null &&
-    items.length === 0 &&
-    transitions.length === 0 &&
+    allItems.length === 0 &&
+    allTransitions.length === 0 &&
     waitingThreads.length === 0;
 
   const registerRowButton = (key: string, element: HTMLButtonElement | null) => {
@@ -501,6 +571,7 @@ function OpenItemsBoard({
   };
 
   const selectTab = (nextTab: OpenItemsTab) => {
+    bulk.cancel();
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
     setTabState({
@@ -527,6 +598,7 @@ function OpenItemsBoard({
   };
 
   const handlePageChange = (nextPage: number) => {
+    bulk.cancel();
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
     clearUrlTab();
@@ -537,7 +609,7 @@ function OpenItemsBoard({
     setRemovalIntent(null);
   };
 
-  const handleJumpToBand = (band: OpenItemPriority) => {
+  const handleJumpToBand = (band: OpenItemBand) => {
     let offset = 0;
     for (const candidate of OPEN_ITEM_PRIORITY_ORDER) {
       if (candidate === band) break;
@@ -613,6 +685,9 @@ function OpenItemsBoard({
   };
 
   const handleSelectItem = (key: string, openDetail: boolean) => {
+    const target = allInspectableByKey.get(key);
+    if (target && openDetail && filters.changes === "all" && changeOf(target))
+      markReviewed([target]);
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
     setSelectedKey(key);
@@ -765,7 +840,8 @@ function OpenItemsBoard({
     focusRow(key);
   };
 
-  const handleToggleBand = (band: OpenItemPriority) => {
+  const handleToggleBand = (band: OpenItemBand) => {
+    bulk.cancel();
     const nextCollapsed = new Set(collapsedBands);
     if (nextCollapsed.has(band)) {
       nextCollapsed.delete(band);
@@ -784,7 +860,7 @@ function OpenItemsBoard({
     }
   };
 
-  const handleExpandBand = (band: OpenItemPriority) => {
+  const handleExpandBand = (band: OpenItemBand) => {
     setCollapsedBands((current) => {
       if (!current.has(band)) return current;
       const next = new Set(current);
@@ -802,6 +878,12 @@ function OpenItemsBoard({
       event.altKey ||
       isEditableKeyboardTarget(event.target)
     ) {
+      return;
+    }
+    if (event.key === "Escape" && bulk.rowSelection !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      bulk.cancel();
       return;
     }
     if (event.key === "Escape" && detailOpen) {
@@ -837,6 +919,7 @@ function OpenItemsBoard({
       if (nextKey !== null) {
         const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
         if (nextPage !== activePagination.page) {
+          bulk.cancel();
           clearUrlTab();
           setPage(nextPage);
         }
@@ -867,6 +950,7 @@ function OpenItemsBoard({
       if (nextKey !== null) {
         const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
         if (nextPage !== activePagination.page) {
+          bulk.cancel();
           clearUrlTab();
           setPage(nextPage);
         }
@@ -898,6 +982,15 @@ function OpenItemsBoard({
     const canWrite = actions.canWriteItem ? actions.canWriteItem(actionItem.id) : actions.canWrite;
 
     if (event.repeat) return;
+    if (bulk.handleKey(event.key, actionItem)) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === "r" && changeOf(actionItem)) {
+      event.preventDefault();
+      markReviewed([actionItem]);
+      return;
+    }
 
     if (event.key === "e" && !isDone && canWrite) {
       event.preventDefault();
@@ -1001,6 +1094,7 @@ function OpenItemsBoard({
   };
 
   const changeSource = (value: OpenItemsSourceFilter) => {
+    bulk.cancel();
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
     clearUrlTab();
@@ -1134,7 +1228,7 @@ function OpenItemsBoard({
                 ) : null}
                 <OpenItemsSourceHealth
                   environmentId={environmentId}
-                  environmentIds={scopeEnvironmentIds}
+                  environmentIds={hosts}
                   sourceHealth={sourceHealth}
                   sourceHealthByEnvironment={sourceHealthByEnvironment}
                   slackSocketByEnvironment={slackSocketByEnvironment}
@@ -1142,7 +1236,7 @@ function OpenItemsBoard({
                   headerAlert={sourceAlertLabel}
                   now={sourceHealthNow}
                 />
-                {actions.canWrite && environmentId !== null ? (
+                {canCapture && environmentId !== null ? (
                   <Button
                     type="button"
                     size="compact"
@@ -1255,6 +1349,21 @@ function OpenItemsBoard({
                 </Menu>
               </div>
 
+              <OpenItemSearch environmentIds={featureHosts} />
+              {bulk.trigger}
+              <OpenItemViews
+                environmentIds={scopeEnvironmentIds}
+                filters={filters}
+                source={effectiveFilter}
+                origins={origins}
+                tab={activeTab}
+                onReview={unreviewed.length > 0 ? () => markReviewed(unreviewed) : undefined}
+                onChange={(next, origin, tab) => {
+                  setFilters(next);
+                  setSourceFilter(origin);
+                  selectTab(tab);
+                }}
+              />
               {origins.length > 1 || effectiveFilter !== "all" ? (
                 <Menu>
                   <MenuTrigger
@@ -1309,17 +1418,24 @@ function OpenItemsBoard({
               ) : null}
             </div>
 
+            {bulk.toolbar}
             <div
               data-open-items-scroll-body=""
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [@media(min-height:28rem)]:overflow-hidden"
             >
-              {actions.canWrite && environmentId !== null ? (
+              {canCapture && environmentId !== null ? (
                 <div hidden={!addOpen} className="shrink-0 border-b bg-muted/20 px-5 py-3">
                   <OpenItemAddForm
-                    key={draftThreadId ?? "manual"}
-                    environmentId={environmentId}
+                    key={JSON.stringify([draftThreadId, captureHost])}
+                    environmentId={captureHost ?? environmentId}
                     draftThreadId={draftThreadId}
-                    actions={actions}
+                    inboxFeatureEnvironmentIds={openItems.inboxFeatureEnvironmentIds ?? []}
+                    now={now}
+                    actions={
+                      captureHost === null
+                        ? actions
+                        : { ...actions, addEnvironmentIds: [captureHost] }
+                    }
                   />
                 </div>
               ) : null}
@@ -1362,6 +1478,7 @@ function OpenItemsBoard({
                     tab={activeTab}
                     sourceFilter={effectiveFilter}
                     sourceFilterLabel={filterLabel ?? ""}
+                    viewFiltered={hasItemFilters || filters.environmentId !== null}
                     detailHidden={detailHidden}
                     needsYouByPriority={pagedNeedsYouByPriority}
                     needsYouBandTotals={needsYouBandTotals}
@@ -1386,7 +1503,10 @@ function OpenItemsBoard({
                     onSelect={handleSelectItem}
                     onBackToList={handleBackToList}
                     onSetPriority={handleSetPriority}
-                    onResetSourceFilter={() => changeSource("all")}
+                    onResetSourceFilter={() => {
+                      setFilters(DEFAULT_INBOX_FILTERS);
+                      changeSource("all");
+                    }}
                     now={now}
                     actions={actions}
                     edit={edit}
@@ -1395,11 +1515,14 @@ function OpenItemsBoard({
                     onSnoozeMenuTargetChange={setSnoozeMenuTarget}
                     detailContainerRef={detailContainerRef}
                     resolveEnvironmentId={resolveEnvironmentId}
+                    resolveTransitionEnvironmentId={resolveTransitionEnvironmentId}
                     onBeforeRemoveSelected={handleBeforeRemoveSelected}
                     onAfterRemoveSelected={handleAfterRemoveSelected}
                     registerRowButton={registerRowButton}
                     onListKeyDown={handleListKeyDown}
-                    unseenBaselineByEnvironment={visitBaselineMap}
+                    inboxItems={inboxItems}
+                    selection={bulk.rowSelection}
+                    changeOf={changeOf}
                     waitingSection={waitingSection}
                   />
                   <footer className="hidden shrink-0 items-center gap-3.5 border-t px-5 py-2 text-muted-foreground text-xs @min-[48rem]/open-items:flex">
@@ -1415,6 +1538,14 @@ function OpenItemsBoard({
                     <span className="inline-flex items-center gap-1">
                       <Kbd>s</Kbd>
                       <span>{gt`Snooze`}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>x</Kbd>
+                      <span>{gt`Select`}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Kbd>r</Kbd>
+                      <span>{gt`Reviewed`}</span>
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <Kbd>1–3</Kbd>
@@ -1536,10 +1667,14 @@ function OpenItemsWeekSummary({
 }
 
 function OpenItemAddForm({
+  now,
+  inboxFeatureEnvironmentIds,
   environmentId,
   draftThreadId,
   actions,
 }: {
+  readonly now: Date;
+  readonly inboxFeatureEnvironmentIds: readonly EnvironmentId[];
   readonly environmentId: EnvironmentId;
   readonly draftThreadId: ThreadId | null;
   readonly actions: OpenItemActions;
@@ -1556,6 +1691,8 @@ function OpenItemAddForm({
   const title = typedTitle ?? draftThread?.title ?? "";
   const [direction, setDirection] = useState<OpenItemDirection>("needs_me");
   const [dueDate, setDueDate] = useState("");
+  const [repeat, setRepeat] = useState<OpenItemRepeat | null>(null);
+  const [person, setPerson] = useState("");
   const [threadId, setThreadId] = useState(draftThreadId);
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null | undefined>(
@@ -1606,7 +1743,9 @@ function OpenItemAddForm({
   const selectedProject = targetProjects.find((entry) => entry.id === projectId) ?? null;
 
   const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
-  const dueDateInvalid = dueDate !== "" && dueAt === null;
+  const supported = inboxFeatureEnvironmentIds.includes(targetEnvironmentId);
+  const dueDateInvalid = (dueDate !== "" || (supported && repeat !== null)) && dueAt === null;
+  const suggestion = supported && typedTitle ? parseOpenItemCapture(typedTitle, now) : null;
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -1616,6 +1755,8 @@ function OpenItemAddForm({
     const added = await actions.add(
       {
         title: trimmed,
+        ...(supported && person.trim() ? { counterparty: person.trim() } : {}),
+        ...(supported && repeat ? { repeat } : {}),
         direction,
         dueAt,
         threadId,
@@ -1627,6 +1768,8 @@ function OpenItemAddForm({
     if (!added || !form.current) return;
     setTitle("");
     setDueDate("");
+    setPerson("");
+    setRepeat(null);
     setThreadId(null);
     setSelectedProjectId(undefined);
     // Drop ?threadId so a later "Add to Open items" for the same thread prefills again.
@@ -1652,7 +1795,10 @@ function OpenItemAddForm({
         value={title}
         maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
         readOnly={pending}
-        onChange={(event) => setTitle(event.currentTarget.value)}
+        onChange={(event) => {
+          setSelectedEnvironmentId(targetEnvironmentId);
+          setTitle(event.currentTarget.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
@@ -1660,6 +1806,32 @@ function OpenItemAddForm({
           }
         }}
       />
+      {suggestion ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Button
+            size="compact"
+            type="button"
+            variant="outline"
+            disabled={pending}
+            onClick={() => {
+              setTitle(suggestion.title);
+              if (suggestion.direction) setDirection(suggestion.direction);
+              if (suggestion.counterparty) setPerson(suggestion.counterparty);
+              if (suggestion.dueDate) setDueDate(suggestion.dueDate);
+              if (suggestion.frequency)
+                setRepeat({
+                  frequency: suggestion.frequency,
+                  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                });
+            }}
+          >{gt`Use suggested details`}</Button>
+          <span className="min-w-0 truncate text-muted-foreground">
+            {[suggestion.title, suggestion.dueDate, suggestion.counterparty]
+              .filter(Boolean)
+              .join(" / ")}
+          </span>
+        </div>
+      ) : null}
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
         <ToggleGroup
           aria-label={gt`Who owes the next step`}
@@ -1681,6 +1853,10 @@ function OpenItemAddForm({
               onValueChange={(value) => {
                 const match = writableEnvironmentIds.find((id) => id === value);
                 if (match !== undefined) {
+                  if (match !== targetEnvironmentId) {
+                    setPerson("");
+                    setRepeat(null);
+                  }
                   setSelectedEnvironmentId(match);
                   setSelectedProjectId(null);
                 }
@@ -1750,6 +1926,19 @@ function OpenItemAddForm({
             onChange={(event) => setDueDate(event.currentTarget.value)}
           />
         </div>
+        {supported ? (
+          <OpenItemCommitment
+            counterparty={person}
+            repeat={repeat}
+            canRepeat
+            disabled={pending}
+            onCounterparty={setPerson}
+            onRepeat={setRepeat}
+          />
+        ) : null}
+        {supported && repeat && !dueAt ? (
+          <span className="text-destructive">{gt`Choose a due date to repeat this item.`}</span>
+        ) : null}
         <div className="ms-auto shrink-0">
           <Button
             type="submit"

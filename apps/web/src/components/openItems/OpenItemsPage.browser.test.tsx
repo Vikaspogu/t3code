@@ -48,6 +48,9 @@ import {
 const state = vi.hoisted(() => ({
   items: [] as Array<OpenItem>,
   environmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  loadedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  inboxFeatureEnvironmentIds: [] as EnvironmentId[],
+  itemOwners: new Map<OpenItem, EnvironmentId>(),
   hosts: [] as Array<{ environmentId: EnvironmentId; label: string; isPrimary: boolean }>,
   addTargetEnvironments: [] as Array<EnvironmentId | undefined>,
   transitions: [] as Array<OpenItemTransition>,
@@ -65,6 +68,9 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   startWorkCommand: vi.fn(),
   startWorkCmd: Symbol("startWork"),
+  lookupCommand: vi.fn(),
+  lookupCmd: Symbol("lookup"),
+  searchItems: vi.fn(),
   canWrite: true,
   workResult: null as AsyncResult.AsyncResult<OpenItemWorkState, Error> | null,
   workResults: new Map<string, AsyncResult.AsyncResult<OpenItemWorkState, Error>>(),
@@ -130,14 +136,16 @@ vi.mock(import("../../state/openItems"), async (original) => {
       unavailable: state.environmentIds?.length === 0,
       environmentIds: state.environmentIds ?? [environmentId],
       enabled: state.environmentIds?.length !== 0,
-      loadedEnvironmentIds: state.environmentIds?.slice(0, 1) ?? [environmentId],
+      inboxFeatureEnvironmentIds: state.inboxFeatureEnvironmentIds,
+      itemEnvironmentByObject: useSyncExternalStore(subscribe, () => state.itemOwners),
+      transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
+      loadedEnvironmentIds: state.loadedEnvironmentIds ??
+        state.environmentIds?.slice(0, 1) ?? [environmentId],
       items: useSyncExternalStore(subscribe, () => state.items),
       itemEnvironmentById: new Map(
         state.items.map((item) => [
           item.id,
-          state.environmentIds === null
-            ? environmentId
-            : (state.environmentIds[0] ?? environmentId),
+          state.itemOwners.get(item) ?? state.environmentIds?.[0] ?? environmentId,
         ]),
       ),
       transitions: state.transitions,
@@ -163,6 +171,8 @@ vi.mock(import("../../state/openItems"), async (original) => {
             id: OpenItemId.make(`item-${state.items.length + 1}`),
             title: input.title,
             direction: input.direction,
+            ...(input.repeat ? { repeat: input.repeat } : {}),
+            ...(input.counterparty ? { counterparty: input.counterparty } : {}),
             status: "open",
             dueAt: input.dueAt ?? null,
             snoozedUntil: null,
@@ -174,8 +184,16 @@ vi.mock(import("../../state/openItems"), async (original) => {
           },
         ]);
       },
-      update: ({ id, ...patch }: OpenItemUpdateInput) =>
-        commit(
+      update: (
+        { id, expectedUpdatedAt, ...patch }: OpenItemUpdateInput,
+        onSuccess?: (item: OpenItem) => void,
+      ) => {
+        if (
+          expectedUpdatedAt &&
+          state.items.find((entry) => entry.id === id)?.updatedAt !== expectedUpdatedAt
+        )
+          return Promise.resolve(false);
+        return commit(
           state.items.map((item) => {
             if (item.id !== id) return item;
             const nextStatus = patch.status ?? item.status;
@@ -193,10 +211,11 @@ vi.mock(import("../../state/openItems"), async (original) => {
             } else if (patch.inProgress === false || patch.direction !== undefined) {
               nextInProgressAt = null;
             }
-            const { inProgress: _ignored, ...restPatch } = patch;
+            const { inProgress: _ignored, link, ...restPatch } = patch;
             return {
               ...item,
               ...restPatch,
+              ...(link ? { relatedItemIds: link.related ? [link.id] : [] } : {}),
               snoozedUntil: nextSnoozedUntil,
               inProgressAt: nextInProgressAt,
               updatedAt: new Date(Date.parse(item.updatedAt) + 1).toISOString(),
@@ -208,7 +227,12 @@ vi.mock(import("../../state/openItems"), async (original) => {
                     : null,
             };
           }),
-        ),
+        ).then((ok) => {
+          const item = state.items.find((entry) => entry.id === id);
+          if (ok && item) onSuccess?.(item);
+          return ok;
+        });
+      },
       remove: (id: OpenItemId) => commit(state.items.filter((item) => item.id !== id)),
     }),
   };
@@ -291,6 +315,14 @@ vi.mock(import("../../state/server"), async (original) => {
     ),
   );
   const startAllowed = Atom.make(true);
+  const historical = Atom.make(
+    AsyncResult.success({
+      inboxFeatures: true,
+      items: [
+        { id: "old", title: "Old itinerary", status: "done", closedAt: "2023-11-03T13:00:00Z" },
+      ],
+    }),
+  );
   const startDenied = Atom.make(false);
   const noRuntimeLimits = Atom.make(AsyncResult.success({ limits: [] }));
   return {
@@ -302,6 +334,14 @@ vi.mock(import("../../state/server"), async (original) => {
         workAtoms(`${input.id}:${input.revision ?? ""}`),
       providerRuntimeModeLimits: ({ input }: { input: { cwd: string } }) =>
         state.limitsByCwd.get(input.cwd) ?? noRuntimeLimits,
+      openItemsLive: (request: unknown) => {
+        state.searchItems(request);
+        return historical;
+      },
+      lookupOpenItems: {
+        __cmd: state.lookupCmd,
+        permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
+      },
       startOpenItemWork: {
         __cmd: state.startWorkCmd,
         permissionAtom: () => (state.canWrite ? startAllowed : startDenied),
@@ -322,6 +362,7 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) => {
+    if (command.__cmd === state.lookupCmd) return state.lookupCommand;
     if (command.__cmd === state.startWorkCmd) return state.startWorkCommand;
     if (command.__cmd === state.configureSlackCmd) return state.configureSlackCommand;
     if (command.__cmd === state.disconnectSlackCmd) return state.disconnectSlackCommand;
@@ -369,6 +410,9 @@ describe("OpenItemsPage", () => {
     state.projects = [];
     state.limitsByCwd.clear();
     state.environmentIds = null;
+    state.loadedEnvironmentIds = null;
+    state.inboxFeatureEnvironmentIds = [];
+    state.itemOwners.clear();
     state.transitions = [];
     state.sourceHealth = [];
     state.tasks = [];
@@ -380,6 +424,8 @@ describe("OpenItemsPage", () => {
     state.workResult = null;
     state.workResults.clear();
     state.startWorkCommand.mockReset();
+    state.lookupCommand.mockReset();
+    state.searchItems.mockReset();
     state.failNextWrite = false;
     state.lastWrite = null;
     state.navigate.mockClear();
@@ -431,6 +477,122 @@ describe("OpenItemsPage", () => {
       to: "/$environmentId/$threadId",
       params: { environmentId: "primary", threadId: "thread-1" },
     });
+  });
+
+  it("keeps history local until asked, then pages partial evidence on just one machine", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [primary, remote];
+    state.inboxFeatureEnvironmentIds = [primary, remote];
+    state.hosts = [
+      { environmentId: primary, label: "First", isPrimary: true },
+      { environmentId: remote, label: "Second", isPrimary: false },
+    ];
+    state.lookupCommand.mockResolvedValue({
+      _tag: "Success",
+      value: {
+        status: "ok",
+        partial: true,
+        unavailableSources: ["Schedule"],
+        records: Array.from({ length: 51 }, (_, i) => ({
+          id: String(i),
+          title: "Trip " + (i + 1),
+          source: "Travel",
+          cancelled: i === 0,
+        })),
+      },
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Search items and sources" }));
+    const dialog = page.getByRole("dialog", { name: "Search items and sources" });
+    const input = dialog.getByLabelText("Search query");
+    await userEvent.fill(input, "itinerary");
+    expect(state.searchItems).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog.getByText("Old itinerary")).toBeVisible();
+    expect(state.searchItems).toHaveBeenCalledWith({
+      environmentId: primary,
+      input: { search: { query: "itinerary", offset: 0 } },
+    });
+    expect(state.lookupCommand).not.toHaveBeenCalled();
+    await userEvent.click(dialog.getByRole("button", { name: "Search connected sources" }));
+    expect(state.lookupCommand).toHaveBeenCalledExactlyOnceWith(
+      { environmentId: primary, input: { query: "itinerary", confirmed: true } },
+      { signal: expect.any(AbortSignal) },
+    );
+    await expect.element(dialog.getByText("Cancelled")).toBeVisible();
+    await expect.element(dialog.getByText("Unavailable sources: Schedule")).toBeVisible();
+    await expect.element(dialog.getByText(/Partial results/)).toBeVisible();
+    expect(dialog.getByRole("listitem").all()).toHaveLength(50);
+    await userEvent.click(dialog.getByRole("button", { name: "Next" }));
+    await expect.element(dialog.getByText("Trip 51")).toBeVisible();
+    expect(dialog.getByRole("listitem").all()).toHaveLength(1);
+    await userEvent.click(dialog.getByLabelText("Machine"));
+    await userEvent.click(page.getByRole("option", { name: /Second/ }));
+    await expect.element(dialog.getByText("Trip 51")).not.toBeInTheDocument();
+    await expect.element(dialog.getByLabelText("Search query")).toHaveValue("");
+    expect(state.lookupCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides connected lookup from a read-only session", async () => {
+    await using _env = await openTestEnv();
+    state.inboxFeatureEnvironmentIds = [EnvironmentId.make("primary")];
+    state.canWrite = false;
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Search items and sources" }));
+    await expect.element(page.getByLabelText("Search query")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Search connected sources" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("previews a recurring reminder and waits for Add before creating it", async () => {
+    await using _env = await openTestEnv();
+    state.inboxFeatureEnvironmentIds = [EnvironmentId.make("primary")];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    await userEvent.fill(screen.getByLabelText("New open item"), "Pay rent tomorrow every month");
+    await userEvent.click(screen.getByRole("button", { name: "Use suggested details" }));
+    await expect.element(screen.getByLabelText("New open item")).toHaveValue("Pay rent");
+    const tomorrow = new Date(2026, 11, 4, 23, 59, 59, 999);
+    await expect.element(screen.getByLabelText("Due date")).toHaveValue("2026-12-04");
+    await expect.element(screen.getByLabelText("Repeat")).toHaveTextContent("Monthly");
+    expect(state.items).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", { name: "Add", exact: true }));
+    expect(state.items).toMatchObject([
+      { title: "Pay rent", dueAt: tomorrow.toISOString(), repeat: { frequency: "monthly" } },
+    ]);
+  });
+
+  it("links a completed item on the same machine without exposing other hosts", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [primary, remote];
+    state.inboxFeatureEnvironmentIds = [primary, remote];
+    const unrelated = makeItem("remote-email", {
+      title: "Private document",
+      status: "done",
+      closedAt: state.now.toISOString(),
+    });
+    state.itemOwners.set(unrelated, remote);
+    state.items = [
+      makeItem("task", { title: "Plan trip" }),
+      makeItem("email", {
+        title: "Train ticket",
+        status: "done",
+        closedAt: state.now.toISOString(),
+      }),
+      unrelated,
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Link item" }));
+    await expect.element(page.getByRole("button", { name: "Train ticket" })).toBeVisible();
+    expect(page.getByRole("button", { name: "Private document" }).query()).toBeNull();
+    await userEvent.click(page.getByRole("button", { name: "Train ticket" }));
+    await userEvent.click(screen.getByRole("button", { name: "Unlink" }));
+    await expect.element(screen.getByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
   });
 
   it("adds an item, marks it done, and reopens it from the Done tab", async () => {
@@ -601,6 +763,27 @@ describe("OpenItemsPage", () => {
 
     expect(state.items).toHaveLength(1);
     expect(state.navigate).not.toHaveBeenCalled();
+  });
+
+  it("isolates an unsaved edit when the same id arrives from a different machine", async () => {
+    await using _env = await openTestEnv();
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [EnvironmentId.make("primary"), remote];
+    state.items = [makeItem("shared", { title: "Personal reminder" })];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
+    await userEvent.fill(detail.getByLabelText("Open item title"), "Private draft");
+
+    const other = makeItem("shared", { title: "Work reminder" });
+    await act(() => {
+      state.itemOwners.set(other, remote);
+      state.items = [other];
+      for (const listener of state.listeners) listener();
+    });
+    expect(detail.getByLabelText("Open item title").query()).toBeNull();
+    await expect.element(detail.getByRole("heading", { name: "Work reminder" })).toBeVisible();
   });
 
   it("keeps an unsaved title edit when the item moves to Waiting on others", async () => {
@@ -803,6 +986,83 @@ describe("OpenItemsPage", () => {
     await expect
       .element(activityRegion.getByRole("button", { name: "Expand" }))
       .toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("applies keyboard selection to eligible rows and undoes only successful, unchanged writes", async () => {
+    await using _env = await openTestEnv();
+    state.inboxFeatureEnvironmentIds = [EnvironmentId.make("primary")];
+    state.items = [
+      makeItem("first", { title: "First selected" }),
+      makeItem("second", { title: "Second selected" }),
+      makeItem("third", { title: "Third selected" }),
+      makeItem("repeat", {
+        title: "Recurring reminder",
+        repeat: { frequency: "daily", timeZone: "UTC" },
+      }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: /First selected/ }));
+    await userEvent.keyboard("x");
+    await expect
+      .element(screen.getByRole("checkbox", { name: "Select First selected" }))
+      .toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Select Recurring reminder" }).query()).toBeNull();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select page" }));
+    state.failNextWrite = true;
+    await userEvent.click(screen.getByRole("button", { name: "Mark done" }));
+    await expect.element(screen.getByText("2 updated")).toBeVisible();
+    expect(state.items.filter((entry) => entry.status === "done")).toHaveLength(2);
+    const changed = state.items.find((entry) => entry.status === "done")!;
+    await act(() => {
+      state.items = state.items.map((item) =>
+        item === changed
+          ? { ...item, updatedAt: new Date(Date.parse(item.updatedAt) + 1).toISOString() }
+          : item,
+      );
+      for (const listener of state.listeners) listener();
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await expect.element(screen.getByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+    expect(state.items.filter((entry) => entry.status === "done").map((entry) => entry.id)).toEqual(
+      [changed.id],
+    );
+    expect(state.items.find((entry) => entry.id === "repeat")?.status).toBe("open");
+  });
+
+  it("persists a named deadline view on just its own machine and can remove it", async () => {
+    await using _env = await openTestEnv();
+    state.items = [
+      makeItem("undated", { title: "No deadline" }),
+      makeItem("later", { title: "Next week", dueAt: new Date(2026, 11, 10).toISOString() }),
+    ];
+    {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+      await userEvent.click(page.getByRole("button", { name: "Upcoming", exact: true }));
+      await userEvent.fill(page.getByLabelText("View name"), "My week");
+      await userEvent.click(page.getByRole("button", { name: "Save view" }));
+      await expect
+        .element(page.getByRole("button", { name: "My week", exact: true }))
+        .toBeVisible();
+    }
+    state.environmentIds = [EnvironmentId.make("other")];
+    {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+      await expect.element(page.getByLabelText("View name")).toBeVisible();
+      expect(page.getByRole("button", { name: "My week", exact: true }).query()).toBeNull();
+    }
+    state.environmentIds = null;
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "My week", exact: true }));
+    await expect.element(screen.getByRole("button", { name: /Next week/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: /No deadline/ }).query()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Delete view My week" }));
+    await expect
+      .element(page.getByRole("button", { name: "My week", exact: true }))
+      .not.toBeInTheDocument();
   });
 
   it("supports keyboard triage, priority overrides, and keeps selection when a mutation fails", async () => {
@@ -2183,6 +2443,42 @@ describe("OpenItemsPage", () => {
     });
   });
 
+  it("advances the seen timestamp for the latest owner when the window regains focus", async () => {
+    await using _env = await openTestEnv();
+    using focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [primary, remote];
+    state.loadedEnvironmentIds = state.environmentIds;
+    const earlier = new Date(2026, 11, 3, 8).getTime();
+    resetOpenItemsLastSeenForTest();
+    markOpenItemsSeen(primary, earlier);
+    markOpenItemsSeen(remote, earlier);
+    await using _screen = await render(<OpenItemsPage draftThreadId={null} />);
+
+    focus.mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+    const item = makeItem("shared", { title: "Review the itinerary" });
+    await act(() => {
+      state.items = [item];
+      state.itemOwners = new Map([[item, primary]]);
+      for (const listener of state.listeners) listener();
+    });
+    await act(() => {
+      state.itemOwners = new Map([[item, remote]]);
+      for (const listener of state.listeners) listener();
+    });
+    expect(readOpenItemsLastSeenAt(primary)).toBe(earlier);
+    expect(readOpenItemsLastSeenAt(remote)).toBe(earlier);
+
+    await act(() => {
+      focus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(readOpenItemsLastSeenAt(primary)).toBe(earlier);
+    expect(readOpenItemsLastSeenAt(remote)).toBe(Date.parse(item.createdAt));
+  });
+
   it("marks newly arrived items as New on visit and advances the seen timestamp", async () => {
     await using _env = await openTestEnv();
     using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -2213,6 +2509,23 @@ describe("OpenItemsPage", () => {
         new Date(2026, 11, 3, 9, 30).getTime(),
       );
     });
+    await userEvent.click(freshRow);
+    await expect.element(freshRow.getByText("New")).not.toBeInTheDocument();
+    await act(() => {
+      state.items = state.items.map((item) => ({
+        ...item,
+        updatedAt: new Date(2026, 11, 3, 10, 30).toISOString(),
+        ...(item.id === "fresh-item" ? { dueAt: new Date(2026, 11, 4, 10).toISOString() } : {}),
+      }));
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(freshRow.getByText("Changed")).toBeVisible();
+    expect(olderRow.getByText("Changed").query()).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Changed", exact: true }));
+    await expect.element(olderRow).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Mark page reviewed" }));
+    await expect.element(freshRow).not.toBeInTheDocument();
     expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
   });
 

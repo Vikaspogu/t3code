@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
@@ -9,17 +10,23 @@ import {
 import { assert, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import { ServerConfig } from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { lookupOpenItems } from "./OpenItemsLookup.ts";
 import * as OpenItems from "./OpenItemsService.ts";
 
 const openItemMethods = [
   WS_METHODS.openItemsSubscribe,
+  WS_METHODS.openItemsLookup,
   WS_METHODS.openItemsAdd,
   WS_METHODS.openItemsUpdate,
   WS_METHODS.openItemsDelete,
@@ -37,7 +44,8 @@ const handlers = group
     Effect.gen(function* () {
       const openItems = yield* OpenItems.OpenItemsService;
       return group.of({
-        [WS_METHODS.openItemsSubscribe]: () => openItems.subscribe(),
+        [WS_METHODS.openItemsSubscribe]: (input) => openItems.subscribe(input),
+        [WS_METHODS.openItemsLookup]: (input) => lookupOpenItems(input),
         [WS_METHODS.openItemsAdd]: (input) => openItems.add(input),
         [WS_METHODS.openItemsUpdate]: (input) => openItems.update(input),
         [WS_METHODS.openItemsDelete]: (input) => openItems.delete(input),
@@ -47,6 +55,12 @@ const handlers = group
   .pipe(
     Layer.provideMerge(OpenItems.layer),
     Layer.provide(Layer.merge(SqlitePersistence.layerMemory, SecureRandom.layerWebCrypto)),
+    Layer.provideMerge(
+      Layer.merge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-open-items-lookup-" }),
+        ServerSettingsService.layerTest({ openItemsEnabled: true }),
+      ).pipe(Layer.provideMerge(NodeServices.layer)),
+    ),
   );
 
 const clientWith = (scopes: ReadonlyArray<AuthEnvironmentScope>) =>
@@ -76,6 +90,7 @@ it.layer(handlers)("Open items RPCs", (it) => {
         ),
         yield* Effect.flip(reader[WS_METHODS.openItemsUpdate]({ id: item.id, status: "done" })),
         yield* Effect.flip(reader[WS_METHODS.openItemsDelete]({ id: item.id })),
+        yield* Effect.flip(reader[WS_METHODS.openItemsLookup]({ query: "trip", confirmed: true })),
       ];
       for (const error of refusals) {
         expect(error).toMatchObject({
@@ -119,3 +134,94 @@ it.layer(handlers)("Open items RPCs", (it) => {
       }).pipe(Effect.scoped),
   );
 });
+
+it.live.skipIf(process.getuid === undefined)(
+  "requires confirmation, enabled settings and an owner-only regular lookup executable",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* ServerConfig;
+      const reader = path.join(baseDir, "open-items-lookup");
+      const lookup = (yield* operatorClient)[WS_METHODS.openItemsLookup];
+      const request = { query: "trip", confirmed: true } as const;
+      assert.deepStrictEqual(yield* lookup(request), { status: "unsupported" });
+      yield* fs.writeFileString(reader, "#!/bin/sh\ncat > invoked\nexit 1\n");
+      yield* fs.chmod(reader, 0o750);
+      assert.deepStrictEqual(yield* lookup(request), { status: "blocked" });
+      yield* fs.chmod(reader, 0o700);
+      for (const input of [{ query: "trip" }, { query: "trip", confirmed: false }]) {
+        // @ts-expect-error Simulate a caller bypassing the client confirmation.
+        assert.deepStrictEqual(yield* lookupOpenItems(input), { status: "invalid" });
+      }
+      for (const query of ["   ", "x".repeat(257)]) {
+        assert.deepStrictEqual(yield* lookupOpenItems({ query, confirmed: true }), {
+          status: "invalid",
+        });
+      }
+      const settings = yield* ServerSettingsService;
+      yield* settings.updateSettings({ openItemsEnabled: false });
+      assert.deepStrictEqual(yield* lookup(request), { status: "blocked" });
+      yield* settings.updateSettings({ openItemsEnabled: true });
+      const managed = ServerSettingsService.layerTest(
+        { openItemsEnabled: true },
+        { organization: "Example", lockedSettings: [], limits: {} },
+      );
+      assert.deepStrictEqual(yield* lookupOpenItems(request).pipe(Effect.provide(managed)), {
+        status: "blocked",
+      });
+      yield* fs.rename(reader, reader + "-target");
+      yield* fs.symlink(reader + "-target", reader);
+      assert.deepStrictEqual(yield* lookup(request), { status: "blocked" });
+      assert.isFalse(yield* fs.exists(path.join(baseDir, "invoked")));
+    }).pipe(Effect.provide(handlers)),
+);
+
+it.live.skipIf(process.getuid === undefined)(
+  "sends literal lookup text only on stdin and rejects failed, ambiguous or unbounded results",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* ServerConfig;
+      const reader = path.join(baseDir, "open-items-lookup");
+      const response = path.join(baseDir, "response");
+      yield* fs.writeFileString(
+        reader,
+        '#!/bin/sh\n[ "$#" -eq 0 ] || exit 2\ncat > request\ncat response\n',
+      );
+      yield* fs.chmod(reader, 0o700);
+      const lookup = (yield* operatorClient)[WS_METHODS.openItemsLookup];
+      const query = '--flag "$(echo literal)" ; & | \\ * ☃'.padEnd(256, "x");
+      const request = { query, confirmed: true } as const;
+      assert.deepStrictEqual(yield* lookup(request), { status: "failed" });
+      const record = { source: "Calendar", title: "Trip", occurredAt: "2028-02-29T12:00:00Z" };
+      const records = Array.from({ length: 100 }, (_, i) => ({ ...record, id: String(i) }));
+      const result = {
+        status: "ok",
+        records,
+        partial: true,
+        unavailableSources: ["Mail"],
+      } as const;
+      yield* fs.writeFileString(response, JSON.stringify(result));
+      assert.deepStrictEqual(yield* lookup(request), result);
+      assert.deepStrictEqual(JSON.parse(yield* fs.readFileString(path.join(baseDir, "request"))), {
+        query,
+        limit: 100,
+      });
+      for (const malformed of [
+        "not JSON",
+        JSON.stringify({ ...result, records: [...records, { ...record, id: "100" }] }),
+        JSON.stringify({
+          ...result,
+          records: [{ ...record, id: "1", occurredAt: "2027-02-29T12:00:00Z" }],
+        }),
+        JSON.stringify({ ...result, records: [{ ...record, id: "1", extra: "unexpected" }] }),
+        JSON.stringify({ status: "ok", records: [] }),
+        JSON.stringify({ ...result, records: [records[0], records[0]] }),
+      ]) {
+        yield* fs.writeFileString(response, malformed);
+        assert.deepStrictEqual(yield* lookup(request), { status: "invalid" });
+      }
+    }).pipe(Effect.provide(handlers)),
+);

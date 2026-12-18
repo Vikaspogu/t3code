@@ -108,6 +108,9 @@ export function useOpenItems() {
     return {
       ...scope,
       loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
+      inboxFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
+      itemEnvironmentByObject: new Map<OpenItem, EnvironmentId>(),
+      transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
       items: NO_OPEN_ITEMS,
       itemEnvironmentById: EMPTY_ITEM_ENVIRONMENTS,
       transitions: NO_OPEN_ITEM_TRANSITIONS,
@@ -122,6 +125,10 @@ export function useOpenItems() {
 
   const items: OpenItem[] = [];
   const loadedEnvironmentIds: EnvironmentId[] = [];
+  const inboxFeatureEnvironmentIds: EnvironmentId[] = [];
+  const itemEnvironmentByObject = new Map<OpenItem, EnvironmentId>();
+  const transitionEnvironmentByObject = new Map<OpenItemTransition, EnvironmentId>();
+  const ambiguousIds = new Set<OpenItemId>();
   const itemEnvironmentById = new Map<OpenItemId, EnvironmentId>();
   const transitions: OpenItemTransition[] = [];
   const sourceHealth: OpenItemSourceHealth[] = [];
@@ -141,12 +148,18 @@ export function useOpenItems() {
     }
     if (!AsyncResult.isSuccess(result)) continue;
     loadedEnvironmentIds.push(envId);
+    if (result.value.inboxFeatures) inboxFeatureEnvironmentIds.push(envId);
     hasSettled = true;
     for (const item of result.value.items) {
       items.push(item);
+      itemEnvironmentByObject.set(item, envId);
+      if (itemEnvironmentById.has(item.id)) ambiguousIds.add(item.id);
       itemEnvironmentById.set(item.id, envId);
     }
-    if (result.value.transitions !== undefined) transitions.push(...result.value.transitions);
+    for (const transition of result.value.transitions ?? []) {
+      transitions.push(transition);
+      transitionEnvironmentByObject.set(transition, envId);
+    }
     const envHealth = result.value.sourceHealth ?? NO_OPEN_ITEM_SOURCE_HEALTH;
     sourceHealth.push(...envHealth);
     sourceHealthByEnvironment.set(envId, envHealth);
@@ -155,9 +168,14 @@ export function useOpenItems() {
     }
   }
 
+  // An ID alone cannot safely route a mutation when two connected servers share a snapshot.
+  for (const id of ambiguousIds) itemEnvironmentById.delete(id);
   return {
     ...scope,
     loadedEnvironmentIds,
+    inboxFeatureEnvironmentIds,
+    itemEnvironmentByObject,
+    transitionEnvironmentByObject,
     items: items.length > 0 ? items : NO_OPEN_ITEMS,
     itemEnvironmentById:
       itemEnvironmentById.size > 0 ? itemEnvironmentById : EMPTY_ITEM_ENVIRONMENTS,
@@ -352,9 +370,10 @@ export function useOpenItemActions(
       }
       return false;
     },
-    update: async (input: OpenItemUpdateInput) => {
+    update: async (input: OpenItemUpdateInput, onSuccess?: (item: OpenItem) => void) => {
       const target = resolveItemEnvironmentId(input.id);
       if (target === null || !isCurrent()) return false;
+      if (input.link && resolveItemEnvironmentId(input.link.id) !== target) return false;
       const result = await updateCommand({ environmentId: target, input });
       if (!isCurrent()) return false;
       if (result._tag === "Success") {
@@ -385,6 +404,7 @@ export function useOpenItemActions(
           );
           return false;
         }
+        onSuccess?.(result.value.item);
         return true;
       }
       if (!isAtomCommandInterrupted(result)) {

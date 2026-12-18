@@ -70,6 +70,24 @@ export const IssueSavedView = Schema.Struct({
 });
 export type IssueSavedView = typeof IssueSavedView.Type;
 const isIssueSavedView = Schema.is(IssueSavedView);
+export const OpenItemsInbox = Schema.Struct({
+  environmentId: EnvironmentId,
+  views: Schema.Array(
+    Schema.Struct({
+      name: Schema.NonEmptyString.check(Schema.isMaxLength(40)),
+      source: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+      filter: Schema.Literals(["all", "new", "changed", "overdue", "today", "upcoming", "undated"]),
+    }),
+  ).check(Schema.isMaxLength(12)),
+  reviewed: Schema.Array(
+    Schema.Struct({
+      id: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
+      revision: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    }),
+  ).check(Schema.isMaxLength(512)),
+});
+export type OpenItemsInbox = typeof OpenItemsInbox.Type;
+const isOpenItemsInbox = Schema.is(OpenItemsInbox);
 const isHostPressureDismissal = Schema.is(HostPressureDismissal);
 
 const ThreadListFilters = Schema.Struct({
@@ -144,6 +162,7 @@ export interface Preferences {
   /** Absent for existing paired users; null until a fresh install chooses its first environment. */
   readonly openItemsEnvironmentId?: EnvironmentId | null;
   readonly openItemsPreferenceUnavailable?: true;
+  readonly openItemsInbox?: ReadonlyArray<OpenItemsInbox>;
   readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -348,6 +367,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
+    openItemsInbox?: ReadonlyArray<OpenItemsInbox>;
   } = {};
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
@@ -616,6 +636,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (Array.isArray(parsed.issueSavedViews)) {
     preferences.issueSavedViews = parsed.issueSavedViews.filter(isIssueSavedView);
+  }
+  if (Array.isArray(parsed.openItemsInbox)) {
+    preferences.openItemsInbox = parsed.openItemsInbox.filter(isOpenItemsInbox);
   }
   return preferences;
 }

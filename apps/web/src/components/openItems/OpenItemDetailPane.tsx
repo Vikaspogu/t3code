@@ -49,6 +49,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   type DoneItemEntry,
   OPEN_ITEM_SOURCE_NAMES,
+  type OpenItemBand,
   type OpenItemPriority,
 } from "./openItemsBoard.logic";
 import {
@@ -63,12 +64,15 @@ import {
   OpenItemTitleEditor,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
+import { useRepeatLabels } from "./OpenItemCommitment";
+import { OpenItemRelationships } from "./OpenItemRelationships";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
 import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
 
 export function OpenItemDetailPane({
   item,
   itemKey,
+  inboxItems,
   environmentId,
   now,
   actions,
@@ -92,7 +96,8 @@ export function OpenItemDetailPane({
   readonly actions: OpenItemActions;
   readonly edit: OpenItemTitleEdit | null;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly priority: OpenItemPriority | null;
+  readonly priority: OpenItemBand | null;
+  readonly inboxItems?: readonly OpenItem[] | undefined;
   readonly isManualPriority: boolean;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
@@ -104,6 +109,7 @@ export function OpenItemDetailPane({
   readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
 }) {
   const gt = useGT();
+  const repeatLabels = useRepeatLabels();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
   const allProjects = useProjects();
@@ -143,7 +149,7 @@ export function OpenItemDetailPane({
     !inProgress &&
     (item.direction === "needs_me" || item.direction === "maybe");
   const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
-  const itemEdit = edit?.id === item.id ? edit : null;
+  const itemEdit = canWrite && edit?.itemKey === itemKey ? edit : null;
   const host =
     environmentId === null
       ? undefined
@@ -180,7 +186,7 @@ export function OpenItemDetailPane({
   const runRemovalMutation = (mutation: () => Promise<boolean>, clearEditDraft = false) => {
     const token = onBeforeRemoveSelected(itemKey);
     if (clearEditDraft) {
-      setEdit((current) => (current?.id === item.id ? null : current));
+      setEdit((current) => (current?.itemKey === itemKey ? null : current));
     }
     void mutation().then((ok) => {
       onAfterRemoveSelected(itemKey, ok, token);
@@ -189,7 +195,7 @@ export function OpenItemDetailPane({
 
   const startEdit = () =>
     setEdit((current) =>
-      current?.id === item.id ? current : { id: item.id, saving: false, session: Symbol("edit") },
+      current?.itemKey === itemKey ? current : { itemKey, saving: false, session: Symbol("edit") },
     );
 
   const moveTo = (direction: "needs_me" | "waiting_on_other") => {
@@ -350,7 +356,7 @@ export function OpenItemDetailPane({
                   <PencilIcon aria-hidden />
                   {gt`Edit`}
                 </MenuItem>
-                {item.dueAt !== null && !isDone ? (
+                {item.dueAt !== null && !isDone && !item.repeat ? (
                   <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
                     <CalendarX2Icon aria-hidden />
                     {gt`Clear due date`}
@@ -374,6 +380,7 @@ export function OpenItemDetailPane({
           edit={itemEdit}
           setEdit={setEdit}
           saveOnBlur={false}
+          allowCommitment={inboxItems !== undefined}
           onSave={actions.update}
         />
       ) : (
@@ -393,6 +400,22 @@ export function OpenItemDetailPane({
         </p>
       ) : null}
 
+      {!itemEdit && (item.repeat || item.counterparty) ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {item.counterparty ? (
+            <span>
+              {item.direction === "waiting_on_other"
+                ? gt`Waiting on ${{ person: item.counterparty }}`
+                : gt`For ${{ person: item.counterparty }}`}
+            </span>
+          ) : null}
+          {item.repeat ? (
+            <Badge variant="outline" size="sm">
+              {repeatLabels[item.repeat.frequency]}
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
       {doneMeta?.evidence ? (
         <div className="rounded-lg border-l-2 border-info/60 bg-muted/35 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
           <p className="whitespace-pre-wrap break-words">
@@ -600,6 +623,15 @@ export function OpenItemDetailPane({
             )
           ) : null}
         </div>
+      ) : null}
+      {inboxItems ? (
+        <OpenItemRelationships
+          key={itemKey}
+          item={item}
+          items={inboxItems}
+          actions={actions}
+          canWrite={canWrite}
+        />
       ) : null}
     </aside>
   );

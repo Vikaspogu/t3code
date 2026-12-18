@@ -152,6 +152,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.openItemsUpdate]: "openItems",
   [WS_METHODS.openItemsDelete]: "openItems",
   [WS_METHODS.openItemsRetrySource]: "openItems",
+  [WS_METHODS.openItemsLookup]: "openItems",
   [WS_METHODS.openItemsPreview]: "openItems",
   [WS_METHODS.openItemsSlackConfigure]: "openItems",
   [WS_METHODS.openItemsSlackDisconnect]: "openItems",

@@ -357,16 +357,18 @@ describe("nextSourceHealthWake", () => {
 });
 
 describe("priority classification and overrides", () => {
-  it("classifies overdue and due-soon items as now, later deadlines as low, and undated items as today", () => {
+  it("separates overdue, local today, upcoming and undated items at midnight", () => {
     const overdue = item("overdue", { dueAt: iso(new Date(2026, 11, 2, 12, 0)) });
     const dueSoon = item("soon", { dueAt: iso(new Date(2026, 11, 3, 23, 59)) });
     const later = item("later", { dueAt: iso(new Date(2026, 11, 10, 12, 0)) });
     const undated = item("undated", { dueAt: null });
 
     expect(classifyOpenItemPriority(overdue, now)).toBe("now");
-    expect(classifyOpenItemPriority(dueSoon, now)).toBe("now");
-    expect(classifyOpenItemPriority(later, now)).toBe("low");
-    expect(classifyOpenItemPriority(undated, now)).toBe("today");
+    expect(classifyOpenItemPriority(dueSoon, now)).toBe("today");
+    const midnight = item("midnight", { dueAt: iso(new Date(2026, 11, 4, 0, 0)) });
+    expect(classifyOpenItemPriority(midnight, now)).toBe("upcoming");
+    expect(classifyOpenItemPriority(later, now)).toBe("upcoming");
+    expect(classifyOpenItemPriority(undated, now)).toBe("undated");
   });
 
   it("applies manual overrides per environment + item id, prunes expired entries, and enforces cap even on backward clock skew", () => {
@@ -401,7 +403,7 @@ describe("priority classification and overrides", () => {
     const sixteenDaysMs = 16 * 24 * 60 * 60 * 1000;
     const expiredEntry = { priority: "now" as const, updatedAt: baseMs - sixteenDaysMs };
     expect(resolveOpenItemPriority(item("item-1"), now, expiredEntry)).toEqual({
-      priority: "today",
+      priority: "undated",
       isManual: false,
     });
 
@@ -412,7 +414,7 @@ describe("priority classification and overrides", () => {
       () => "env-a",
     );
     expect(groupedWithExpired.now).toEqual([]);
-    expect(groupedWithExpired.today.map((entry) => entry.id)).toEqual(["item-1"]);
+    expect(groupedWithExpired.undated.map((entry) => entry.id)).toEqual(["item-1"]);
 
     const pruned = setOpenItemPriorityOverride(
       { "env-a:stale": expiredEntry, "env-a:fresh": { priority: "low", updatedAt: baseMs } },
@@ -442,7 +444,7 @@ describe("priority classification and overrides", () => {
     const exactBoundaryMs = baseMs - 10_000 + 14 * 24 * 60 * 60 * 1000;
     expect(
       resolveOpenItemPriority(item("item-1"), new Date(exactBoundaryMs), overrides["env-a:sooner"]),
-    ).toEqual({ priority: "today", isManual: false });
+    ).toEqual({ priority: "undated", isManual: false });
     expect(
       nextPriorityOverrideExpiryMs({ "env-a:sooner": overrides["env-a:sooner"] }, exactBoundaryMs),
     ).toBe(Number.POSITIVE_INFINITY);
@@ -460,15 +462,34 @@ describe("priority classification and overrides", () => {
 
     const envAGrouped = groupNeedsYouByPriority([itemA, itemB], now, overrides, () => "env-a");
     expect(envAGrouped.now).toEqual([]);
-    expect(envAGrouped.today.map((entry) => entry.id)).toEqual(["shared-id", "other-id"]);
+    expect(envAGrouped.undated.map((entry) => entry.id)).toEqual(["shared-id", "other-id"]);
 
     const envBGrouped = groupNeedsYouByPriority([itemA, itemB], now, overrides, () => "env-b");
     expect(envBGrouped.now.map((entry) => entry.id)).toEqual(["shared-id"]);
-    expect(envBGrouped.today.map((entry) => entry.id)).toEqual(["other-id"]);
+    expect(envBGrouped.undated.map((entry) => entry.id)).toEqual(["other-id"]);
   });
 });
 
 describe("buildDoneItemsProjection", () => {
+  it("never borrows evidence from a different environment with the same item id", () => {
+    const closed = item("shared", { status: "done", closedAt: iso(now) });
+    const other = {
+      ...transition("shared", now),
+      closedBy: "agent" as const,
+      evidence: "Other host",
+    };
+    const result = buildDoneItemsProjection({
+      items: [closed],
+      transitions: [other],
+      now,
+      sourceFilter: "all",
+      resolveEnvironmentId: () => "work",
+      resolveTransitionEnvironmentId: () => "personal",
+    });
+    expect(result.entries[0]?.evidence).toBeUndefined();
+    expect(result.activity).toEqual([other]);
+  });
+
   it("deduplicates live done items against matching close transitions without duplicating in activity", () => {
     const closedTime = new Date(2026, 11, 2, 11, 0);
     const doneItem = item("pr-1", {
@@ -499,6 +520,7 @@ describe("buildDoneItemsProjection", () => {
       now,
       sourceFilter: "all",
       resolveEnvironmentId: () => "env-1",
+      resolveTransitionEnvironmentId: () => "env-1",
     });
 
     expect(projection.entries).toHaveLength(1);
@@ -537,6 +559,7 @@ describe("buildDoneItemsProjection", () => {
       now,
       sourceFilter: "all",
       resolveEnvironmentId: () => "env-1",
+      resolveTransitionEnvironmentId: () => "env-1",
     });
 
     expect(projection.entries).toHaveLength(1);
@@ -559,6 +582,7 @@ describe("buildDoneItemsProjection", () => {
       now,
       sourceFilter: "slack",
       resolveEnvironmentId: () => "env-1",
+      resolveTransitionEnvironmentId: () => "env-1",
     });
 
     expect(projection.entries).toEqual([]);
@@ -639,11 +663,15 @@ describe("paginateOpenItems", () => {
 
     const grouped = {
       now: list.slice(0, 2),
-      today: list.slice(2, 12),
+      today: list.slice(2, 9),
+      upcoming: list.slice(9, 11),
+      undated: list.slice(11, 12),
       low: list.slice(12, 14),
     };
     expect(pageForPriorityBand(grouped, "now", 10)).toBe(1);
     expect(pageForPriorityBand(grouped, "today", 10)).toBe(1);
+    expect(pageForPriorityBand(grouped, "upcoming", 10)).toBe(1);
+    expect(pageForPriorityBand(grouped, "undated", 10)).toBe(2);
     expect(pageForPriorityBand(grouped, "low", 10)).toBe(2);
   });
 });

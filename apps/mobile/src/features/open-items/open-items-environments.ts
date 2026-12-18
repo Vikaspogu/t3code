@@ -21,6 +21,7 @@ export function mergeOpenItemsResults<E>(
         {
           readonly items: ReadonlyArray<OpenItem>;
           readonly transitions?: ReadonlyArray<OpenItemTransition>;
+          readonly inboxFeatures?: boolean;
         } | null,
         E
       >,
@@ -30,6 +31,8 @@ export function mergeOpenItemsResults<E>(
   const items: OpenItem[] = [];
   const transitions: OpenItemTransition[] = [];
   const environmentIdByItem = new Map<OpenItem, EnvironmentId>();
+  const environmentIdByTransition = new Map<OpenItemTransition, EnvironmentId>();
+  const inboxEnvironments = new Set<EnvironmentId>();
   let isPending = false;
   let failure: Cause.Cause<E> | null = null;
 
@@ -37,14 +40,28 @@ export function mergeOpenItemsResults<E>(
     if (result._tag === "Failure") failure ??= result.cause;
     if (result._tag === "Initial") isPending = true;
     const snapshot = AsyncResult.getOrElse(result, () => null);
+    if (result._tag === "Success" && !result.waiting && snapshot?.inboxFeatures) {
+      inboxEnvironments.add(environmentId);
+    }
     for (const item of snapshot?.items ?? []) {
       items.push(item);
       environmentIdByItem.set(item, environmentId);
     }
-    transitions.push(...(snapshot?.transitions ?? []));
+    for (const transition of snapshot?.transitions ?? []) {
+      transitions.push(transition);
+      environmentIdByTransition.set(transition, environmentId);
+    }
   }
 
-  return { items, transitions, environmentIdByItem, isPending, failure };
+  return {
+    items,
+    transitions,
+    environmentIdByItem,
+    environmentIdByTransition,
+    inboxEnvironments,
+    isPending,
+    failure,
+  };
 }
 
 export interface OpenItemsSourceTask {

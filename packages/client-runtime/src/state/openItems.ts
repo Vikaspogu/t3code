@@ -5,6 +5,7 @@ import {
   type OpenItem,
   type ServerSettings,
 } from "@t3tools/contracts";
+import * as Hash from "effect/Hash";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
@@ -78,7 +79,7 @@ export function openItemDueState(item: OpenItem, now: Date): OpenItemDueState {
   return left <= OPEN_ITEM_DUE_SOON_MS ? "due_soon" : "later";
 }
 
-function isOpenItemSnoozed(item: OpenItem, now: Date): boolean {
+export function isOpenItemSnoozed(item: OpenItem, now: Date): boolean {
   return item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 }
 
@@ -299,4 +300,116 @@ export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenIt
     ),
     openLongest: [...open].sort((a, b) => at(a.createdAt) - at(b.createdAt)).slice(0, 3),
   };
+}
+
+export function openItemReviewRevision(item: OpenItem) {
+  const source = item.source;
+  return Hash.string(
+    JSON.stringify([
+      item.title,
+      item.dueAt,
+      item.counterparty,
+      item.repeat?.frequency,
+      item.repeat?.timeZone,
+      source?.excerpt,
+      source?.url,
+      source?.kind === "custom" ? source.recordId : source?.messageId,
+      source?.actionIds,
+      source?.kind === "custom" ? source.pdfReceipt?.signature : null,
+    ]),
+  ).toString(36);
+}
+
+function itemReferences(item: OpenItem) {
+  const source = item.source;
+  const keys = new Set<string>();
+  let text = item.title;
+  if (source) {
+    text += " " + source.excerpt;
+    if (source.kind !== "custom") {
+      keys.add(JSON.stringify([source.scheduledTaskId, source.kind, source.conversationKey]));
+      if (source.kind !== "slack" && source.kind !== "outlook")
+        text += " " + source.conversationKey;
+    }
+  }
+  for (const [key] of text.matchAll(/(?<![\w-])[A-Z][A-Z0-9_]{1,20}-\d{1,12}(?![\w-])/gu))
+    keys.add("issue:" + key);
+  for (const [key] of text.matchAll(/(?<![\w./-])[\w.-]{1,80}\/[\w.-]{1,100}#\d{1,12}(?![\w-])/gu))
+    keys.add("repo:" + key.toLowerCase());
+  for (const [, code] of text.matchAll(
+    /\b(?:booking|reservation|confirmation|pnr|order)\s*(?:number|code|ref)?[\s:#-]+([a-z0-9]{6,24})(?![\w-])/giu,
+  )) {
+    if (code && /\d/u.test(code)) keys.add("reference:" + code.toUpperCase());
+  }
+  return keys;
+}
+
+// The caller supplies the owning server's items. Suggestions never change either item.
+export function getOpenItemRelationships(item: OpenItem, items: readonly OpenItem[]) {
+  const references = itemReferences(item);
+  const related: { item: OpenItem; suggested: boolean }[] = [];
+  for (const other of items) {
+    if (
+      other.id === item.id ||
+      item.excludedItemIds?.includes(other.id) ||
+      other.excludedItemIds?.includes(item.id)
+    )
+      continue;
+    if (item.relatedItemIds?.includes(other.id) || other.relatedItemIds?.includes(item.id))
+      related.push({ item: other, suggested: false });
+    else if (references.size > 0 && [...itemReferences(other)].some((key) => references.has(key)))
+      related.push({ item: other, suggested: true });
+  }
+  return related;
+}
+
+const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const frequencies = { day: "daily", week: "weekly", month: "monthly", year: "yearly" } as const;
+
+export function parseOpenItemCapture(text: string, now: Date) {
+  let title = text.trim();
+  const parsed: {
+    title: string;
+    dueDate?: string;
+    frequency?: (typeof frequencies)[keyof typeof frequencies];
+    direction?: "needs_me" | "waiting_on_other";
+    counterparty?: string;
+  } = { title };
+  const commitment = /^(waiting (?:on|for)|i owe)\s+([^:\n]{1,120}):\s*(.+)$/iu.exec(title);
+  if (commitment?.[2]?.trim() && commitment[3]) {
+    parsed.direction = commitment[1]?.toLowerCase() === "i owe" ? "needs_me" : "waiting_on_other";
+    parsed.counterparty = commitment[2].trim();
+    title = commitment[3].trim();
+  }
+  const repeat = /\s+every (day|week|month|year)$/iu.exec(title);
+  if (repeat?.[1]) {
+    parsed.frequency = frequencies[repeat[1].toLowerCase() as keyof typeof frequencies];
+    title = title.slice(0, repeat.index).trim();
+  }
+  const date =
+    /\s+(?:(?:due|on|by)\s+)?(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})$/iu.exec(
+      title,
+    );
+  if (date?.[1]) {
+    const token = date[1].toLowerCase();
+    let dueDate = token;
+    if (!token.includes("-")) {
+      const days =
+        token === "today"
+          ? 0
+          : token === "tomorrow"
+            ? 1
+            : (weekdays.indexOf(token) - now.getDay() + 7) % 7;
+      const due = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 12);
+      dueDate = [
+        due.getFullYear(),
+        String(due.getMonth() + 1).padStart(2, "0"),
+        String(due.getDate()).padStart(2, "0"),
+      ].join("-");
+    }
+    if (!openItemDueAtFromLocalDate(dueDate)) return null;
+    parsed.dueDate = dueDate;
+    title = title.slice(0, date.index).trim();
+  }
+  return title && title !== parsed.title ? { ...parsed, title } : null;
 }
