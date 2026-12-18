@@ -1,3 +1,4 @@
+import { openItemReminder } from "@t3tools/client-runtime/state/open-items";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
@@ -250,24 +251,28 @@ function ItemMatches({
     <>
       {!response.value.items.length ? <p>{gt`No matches found.`}</p> : null}
       <ul className="divide-y">
-        {response.value.items.map((item) => (
-          <li key={item.id} className="space-y-1 py-2 wrap-anywhere">
-            <div className="text-xs text-muted-foreground">
-              {item.status === "done" ? gt`Done` : gt`Open`}
-              {item.source
-                ? " / " +
-                  (item.source.kind === "custom"
-                    ? item.source.label
-                    : OPEN_ITEM_SOURCE_NAMES[item.source.kind])
-                : null}{" "}
-              / {formatDateTimeTimestamp(item.closedAt ?? item.createdAt, "locale")}
-            </div>
-            <div className="font-medium">{item.title}</div>
-            {item.source?.excerpt ? (
-              <p className="text-muted-foreground">{item.source.excerpt}</p>
-            ) : null}
-          </li>
-        ))}
+        {response.value.items.map((item) => {
+          const reminder = openItemReminder(item.source);
+          return (
+            <li key={item.id} className="space-y-1 py-2 wrap-anywhere">
+              <div className="text-xs text-muted-foreground">
+                {item.status === "done" ? gt`Done` : gt`Open`}
+                {item.source
+                  ? " / " +
+                    (item.source.kind === "custom"
+                      ? item.source.label
+                      : OPEN_ITEM_SOURCE_NAMES[item.source.kind])
+                  : null}{" "}
+                / {formatDateTimeTimestamp(item.closedAt ?? item.createdAt, "locale")}
+              </div>
+              <div className="font-medium">{item.title}</div>
+              {reminder.text ? <p className="text-muted-foreground">{reminder.text}</p> : null}
+              {reminder.deadline ? (
+                <p>{gt`Source deadline ${{ date: reminder.deadline }}`}</p>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
       <SearchPages page={page} more={response.value.hasMore === true} onPage={onPage} />
     </>

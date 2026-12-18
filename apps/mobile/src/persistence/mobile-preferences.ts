@@ -1,5 +1,5 @@
 import { ThreadSwipePreferences } from "@t3tools/client-runtime/state/thread-list";
-import { ReadAloudSettings } from "@t3tools/contracts";
+import { OPEN_ITEMS_REVIEW_HISTORY_LIMIT, ReadAloudSettings } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -71,6 +71,7 @@ export const IssueSavedView = Schema.Struct({
 export type IssueSavedView = typeof IssueSavedView.Type;
 const isIssueSavedView = Schema.is(IssueSavedView);
 export const OpenItemsInbox = Schema.Struct({
+  imported: Schema.optionalKey(Schema.Boolean),
   environmentId: EnvironmentId,
   views: Schema.Array(
     Schema.Struct({
@@ -84,7 +85,7 @@ export const OpenItemsInbox = Schema.Struct({
       id: Schema.NonEmptyString.check(Schema.isMaxLength(256)),
       revision: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
     }),
-  ).check(Schema.isMaxLength(512)),
+  ).check(Schema.isMaxLength(OPEN_ITEMS_REVIEW_HISTORY_LIMIT)),
 });
 export type OpenItemsInbox = typeof OpenItemsInbox.Type;
 const isOpenItemsInbox = Schema.is(OpenItemsInbox);

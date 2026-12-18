@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   openItemDueAtFromLocalDate,
@@ -51,8 +51,8 @@ import {
   ShieldAlertIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useGT } from "gt-react";
-import { type Dispatch, type ReactNode, type SetStateAction, useState } from "react";
+import { useGT, useMessages } from "gt-react";
+import { type Dispatch, type ReactNode, type SetStateAction, useContext, useState } from "react";
 
 import { JiraIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
@@ -71,8 +71,9 @@ import { scheduledTasksListAtom } from "../../state/scheduledTasks";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel, formatUpcomingTimestamp } from "../../timestampFormat";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
+import { scheduledRelativeLabel } from "../settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
@@ -615,6 +616,7 @@ function OpenItemsSourceHealthBody({
   const targetKey = environmentIdsKey(targetEnvironmentIds);
   const isCurrent = useOpenItemsTargetGuard(targetKey);
   const queries = useAtomValue(scheduledTasksListAtom(targetKey));
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const upsertPermissions = useAtomValue(upsertScheduledTaskPermissionsAtom(targetKey));
   const runPermissions = useAtomValue(runScheduledTaskPermissionsAtom(targetKey));
   const retryPermissions = useAtomValue(retryOpenItemSourcePermissionsAtom(targetKey));
@@ -625,7 +627,9 @@ function OpenItemsSourceHealthBody({
     label: "open items source retry",
     reportFailure: false,
   });
-  const [refreshing, setRefreshing] = useState(false);
+  const registry = useContext(RegistryContext);
+  const resolve = useMessages();
+  const [scanning, setScanning] = useState(false);
   const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(() => new Set());
   if (targetEnvironmentIds.length === 0) return null;
 
@@ -658,11 +662,6 @@ function OpenItemsSourceHealthBody({
     const identity = identities.find((environment) => environment.environmentId === envId);
     return identity ? settingsScopeEnvironmentLabel(identity, identities) : envId;
   };
-  const runnable = entries.filter(
-    ({ environmentId: envId, task }) =>
-      task.enabled && task.lastRunStatus !== "running" && canRunByEnv.get(envId) === true,
-  );
-
   const healthByKey = new Map<string, OpenItemSourceHealth>();
   if (sourceHealthByEnvironment !== undefined && sourceHealthByEnvironment.size > 0) {
     for (const [envId, list] of sourceHealthByEnvironment) {
@@ -679,26 +678,26 @@ function OpenItemsSourceHealthBody({
     healthByKey.get(`${envId}:${scheduledTaskId}:${source}`) ??
     healthByKey.get(`${scheduledTaskId}:${source}`);
 
-  const refresh = async () => {
+  const refresh = () => {
     if (!isCurrent()) return;
-    setRefreshing(true);
-    const results = await Promise.all(
-      runnable.map(({ environmentId: envId, task }) =>
-        run({ environmentId: envId, input: { id: task.id } }),
-      ),
-    );
-    if (!isCurrent()) return;
-    setRefreshing(false);
-    for (const result of results) {
-      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) continue;
+    for (const environmentId of targetEnvironmentIds) {
+      registry.refresh(serverEnvironment.openItemsLive({ environmentId, input: {} }));
+      registry.refresh(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+    }
+  };
+  const scan = async (environmentId: EnvironmentId, task: ScheduledTask) => {
+    if (!isCurrent() || scanning) return;
+    setScanning(true);
+    const result = await run({ environmentId, input: { id: task.id } });
+    setScanning(false);
+    if (isCurrent() && result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt`Could not refresh Open items`,
+          title: gt`Could not start scan`,
           description: failureMessage(squashAtomCommandFailure(result)),
         }),
       );
-      return;
     }
   };
   const retrySource = async (
@@ -763,13 +762,7 @@ function OpenItemsSourceHealthBody({
         <RadioIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span>{gt`Sources`}</span>
         {entries.length > 0 ? (
-          <Button
-            size="xs"
-            variant="outline"
-            className="ml-auto"
-            disabled={refreshing || runnable.length === 0}
-            onClick={() => void refresh()}
-          >
+          <Button size="xs" variant="outline" className="ml-auto" onClick={refresh}>
             <RefreshCwIcon aria-hidden />
             {gt`Refresh`}
           </Button>
@@ -820,14 +813,29 @@ function OpenItemsSourceHealthBody({
             ];
             const envLabel = showEnvironmentLabel ? environmentLabel(envId) : undefined;
             const canRetry = canRetryByEnv.get(envId) === true;
+            const next = task.enabled ? task.nextRunAt : null;
+            const nextRun = !next
+              ? null
+              : Date.parse(next) <= now.getTime()
+                ? gt`Next run due`
+                : gt`Next run ${{
+                    time:
+                      Date.parse(next) - now.getTime() >= 24 * 60 * 60 * 1_000
+                        ? formatUpcomingTimestamp(
+                            next,
+                            timestampFormat,
+                            now.getTime(),
+                            undefined,
+                            resolve,
+                          )
+                        : scheduledRelativeLabel(next, now.getTime(), resolve),
+                  }}`;
             const runScheduleText = (
               <>
                 {task.lastRunAt === null
                   ? gt`Never run`
                   : gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`}
-                {task.enabled && task.nextRunAt
-                  ? ` · ${gt`next ${{ time: formatRelativeTimeLabel(task.nextRunAt, now.getTime()) }}`}`
-                  : null}
+                {nextRun && ` · ${nextRun}`}
               </>
             );
             return (
@@ -906,17 +914,31 @@ function OpenItemsSourceHealthBody({
                     );
                   })}
                 </ul>
-                {editableEnvironmentIds.includes(envId) ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    className="justify-self-start"
-                    onClick={() => openSourceEditor(envId, task.id)}
-                  >
-                    <Settings2Icon aria-hidden />
-                    {gt`Manage sources`}
-                  </Button>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {canRunByEnv.get(envId) && task.enabled ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={
+                        scanning || task.lastRunStatus === "running" || !!task.blockedByPolicy
+                      }
+                      onClick={() => void scan(envId, task)}
+                    >
+                      {gt`Run scan now`}
+                    </Button>
+                  ) : null}
+                  {editableEnvironmentIds.includes(envId) ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="justify-self-start"
+                      onClick={() => openSourceEditor(envId, task.id)}
+                    >
+                      <Settings2Icon aria-hidden />
+                      {gt`Manage sources`}
+                    </Button>
+                  ) : null}
+                </div>
               </li>
             );
           })}

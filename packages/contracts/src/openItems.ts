@@ -117,6 +117,11 @@ const CustomOrigin = customText(2048).check(
 export const OPEN_ITEM_SOURCE_ACTION_LIMIT = 4;
 const ActionId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,39}$/));
 const actionFields = { id: ActionId, label: customText(60) };
+const OpenItemStepTitle = customText(OPEN_ITEM_STEP_MAX_LENGTH);
+const ChecklistSteps = Schema.Array(OpenItemStepTitle).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(OPEN_ITEM_CHECKLIST_MAX_STEPS),
+);
 
 const isRecordUrlPrefix = (prefix: string) => {
   const url = customUrl(prefix);
@@ -146,6 +151,12 @@ const VerifiedPdfReceipt = Schema.Struct({
 export const OpenItemSourceAction = Schema.Union([
   Schema.Struct({
     ...actionFields,
+    kind: Schema.Literal("checklist"),
+    steps: ChecklistSteps,
+    titleContains: Schema.optionalKey(customText(80).check(Schema.isMinLength(2))),
+  }),
+  Schema.Struct({
+    ...actionFields,
     kind: Schema.Literal("link"),
     recordUrlPrefix: Schema.optionalKey(
       customText(1700).check(
@@ -173,6 +184,7 @@ export const OpenItemSourceAction = Schema.Union([
   ),
 ]);
 export type OpenItemSourceAction = typeof OpenItemSourceAction.Type;
+export type OpenItemChecklistAction = Extract<OpenItemSourceAction, { kind: "checklist" }>;
 
 export const OpenItemSourceActions = Schema.Array(OpenItemSourceAction).check(
   Schema.isMaxLength(OPEN_ITEM_SOURCE_ACTION_LIMIT),
@@ -415,7 +427,6 @@ const monitoringFields = {
   watch: Schema.optionalKey(Schema.NullOr(OpenItemWatch)),
 };
 
-const OpenItemStepTitle = customText(OPEN_ITEM_STEP_MAX_LENGTH);
 export const OpenItemChecklist = Schema.Struct({
   steps: Schema.Array(Schema.Struct({ title: OpenItemStepTitle, done: Schema.Boolean })).check(
     Schema.isMinLength(1),
@@ -431,10 +442,7 @@ export type OpenItemChecklist = typeof OpenItemChecklist.Type;
 export const OpenItemChecklistTemplate = Schema.Struct({
   id: OpenItemId,
   title: OpenItemTitle,
-  steps: Schema.Array(OpenItemStepTitle).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(OPEN_ITEM_CHECKLIST_MAX_STEPS),
-  ),
+  steps: ChecklistSteps,
 });
 export type OpenItemChecklistTemplate = typeof OpenItemChecklistTemplate.Type;
 
@@ -539,6 +547,12 @@ export function openItemSourceActions(
   }
   return (actions ?? []).filter((action) => {
     if (source.actionIds !== undefined && !source.actionIds.includes(action.id)) return false;
+    if (action.kind === "checklist") {
+      // Legacy scans didn't select actions. Only show a matching title rule on those items.
+      return action.titleContains
+        ? item.title.toLowerCase().includes(action.titleContains.toLowerCase())
+        : source.actionIds !== undefined;
+    }
     if (action.kind === "link") return openItemActionUrl(item, action) !== null;
     return (
       item.workThreadId == null &&
@@ -725,7 +739,73 @@ export const OpenItemsSlackSocketStatus = Schema.Struct({
 });
 export type OpenItemsSlackSocketStatus = typeof OpenItemsSlackSocketStatus.Type;
 
+export const OPEN_ITEMS_REVIEW_HISTORY_LIMIT = 512;
+export const OPEN_ITEM_PRIORITY_LIMIT = 200;
+export const OPEN_ITEM_PRIORITY_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const OPEN_ITEM_VIEW_LIMIT = 64;
+
+const PreferenceItemId = Schema.NonEmptyString.check(Schema.isMaxLength(256));
+const Priority = Schema.Literals(["now", "today", "low"]);
+const Reviews = Schema.Array(
+  Schema.Struct({
+    id: PreferenceItemId,
+    revision: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  }),
+).check(Schema.isMaxLength(OPEN_ITEMS_REVIEW_HISTORY_LIMIT));
+export const OpenItemPriorityRule = Schema.Struct({
+  scope: Schema.NonEmptyString.check(Schema.isMaxLength(512)),
+  phrase: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(2), Schema.isMaxLength(80)),
+  priority: Priority,
+  enabled: Schema.Boolean,
+});
+export const openItemRuleKey = (rule: typeof OpenItemPriorityRule.Type) =>
+  JSON.stringify([rule.scope, rule.phrase.toLowerCase()]);
+const Rules = Schema.Array(OpenItemPriorityRule).check(
+  Schema.isMaxLength(100),
+  Schema.makeFilter((rules) => new Set(rules.map(openItemRuleKey)).size === rules.length, {
+    expected: "distinct priority rules",
+  }),
+);
+export const OpenItemSavedView = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  source: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  tab: Schema.Literals(["all", "needs-you", "in-progress", "waiting", "done"]),
+  deadline: Schema.Literals(["all", "now", "today", "upcoming", "undated"]),
+  changes: Schema.Literals(["all", "new", "changed"]),
+});
+export type OpenItemSavedView = typeof OpenItemSavedView.Type;
+
+// The authenticated environment owns the entire snapshot. Never take a host ID from a rule.
+export const OpenItemsPreferences = Schema.Struct({
+  reviewed: Reviews,
+  priorities: Schema.Array(
+    Schema.Struct({
+      id: PreferenceItemId,
+      priority: Priority,
+      updatedAt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+  ).check(Schema.isMaxLength(OPEN_ITEM_PRIORITY_LIMIT)),
+  rules: Rules,
+  views: Schema.Array(OpenItemSavedView).check(Schema.isMaxLength(OPEN_ITEM_VIEW_LIMIT)),
+});
+export type OpenItemsPreferences = typeof OpenItemsPreferences.Type;
+
+export const OpenItemsPreferenceChange = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("import"), preferences: OpenItemsPreferences }),
+  Schema.Struct({ kind: Schema.Literal("review"), reviewed: Reviews }),
+  Schema.Struct({
+    kind: Schema.Literal("priority"),
+    id: PreferenceItemId,
+    priority: Schema.NullOr(Priority),
+  }),
+  Schema.Struct({ kind: Schema.Literal("rules"), previous: Rules, rules: Rules }),
+  Schema.Struct({ kind: Schema.Literal("saveView"), view: OpenItemSavedView }),
+  Schema.Struct({ kind: Schema.Literal("deleteView"), view: OpenItemSavedView }),
+]);
+export type OpenItemsPreferenceChange = typeof OpenItemsPreferenceChange.Type;
+
 export const OpenItemListResult = Schema.Struct({
+  preferenceSync: Schema.optionalKey(Schema.Literal(true)),
   /** All open and recently closed items, or a page of matches across the full history. */
   items: ForwardCompatibleArray(OpenItem),
   inboxFeatures: Schema.optionalKey(Schema.Literal(true)),

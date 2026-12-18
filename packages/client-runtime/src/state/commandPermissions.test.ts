@@ -20,6 +20,8 @@ import {
   ThreadId,
   EnvironmentId,
   ScheduledTaskId,
+  ProjectId,
+  ProviderInstanceId,
   WS_METHODS,
   type AuthSessionState,
   type PeerLinkSummary,
@@ -31,8 +33,10 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
+import { createServerEnvironmentAtoms } from "./server.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
 
 vi.mock("./session.ts", () => ({
@@ -306,6 +310,88 @@ it.effect.each(["commit", "push", "commit_push", "create_pr", "commit_push_pr"] 
     }),
 );
 
+const connectedRuntime = Effect.fn("test.connectedRuntime")(function* (client: object) {
+  const supervisor = {
+    target: new BearerConnectionTarget({
+      environmentId: env,
+      label: "Test",
+      connectionId: "test",
+    }),
+    session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+    state: yield* SubscriptionRef.make({
+      ...AVAILABLE_CONNECTION_STATE,
+      phase: "connected" as const,
+    }),
+  } as EnvironmentSupervisor["Service"];
+  return Atom.runtime(
+    Layer.merge(
+      Layer.mock(EnvironmentCacheStore)({}),
+      Layer.succeed(EnvironmentRegistry, {
+        run: (id, effect) => {
+          expect(id).toBe(env);
+          return Effect.provideService(effect, EnvironmentSupervisor, supervisor);
+        },
+        followStream: (id, stream) => {
+          expect(id).toBe(env);
+          return Stream.provideService(stream, EnvironmentSupervisor, supervisor);
+        },
+      } as EnvironmentRegistry["Service"]),
+    ),
+  );
+});
+
+it.effect("requests checklist actions on every authorized schedule read and write", () =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    const list = vi.fn(() => Stream.make({ tasks: [] }));
+    const write = vi.fn(() => Effect.void);
+    const connected = yield* connectedRuntime({
+      [WS_METHODS.scheduledTasksSubscribe]: list,
+      [WS_METHODS.scheduledTasksUpsert]: write,
+      [WS_METHODS.scheduledTasksSetEnabled]: write,
+      [WS_METHODS.scheduledTasksRunNow]: write,
+      [WS_METHODS.scheduledTasksRotateWebhookToken]: write,
+    });
+    const server = createServerEnvironmentAtoms(connected, {
+      initialConfigValueAtom: () => Atom.make(null),
+    });
+    const live = server.scheduledTasksLive({ environmentId: env, input: {} });
+    yield* AtomRegistry.mount(registry, live);
+    yield* AtomRegistry.getResult(registry, live);
+    expect(list).toHaveBeenCalledExactlyOnceWith({ acceptChecklistActions: true });
+    const id = ScheduledTaskId.make("scan");
+    const task = { environmentId: env, input: { id } };
+    registry.set(sessions(env), AsyncResult.success(grant(false)));
+    yield* server.runScheduledTaskNow.run(registry, task).pipe(Effect.flip);
+    expect(write).not.toHaveBeenCalled();
+    registry.set(sessions(env), AsyncResult.success(grant(true)));
+    yield* server.upsertScheduledTask.run(registry, {
+      environmentId: env,
+      input: {
+        id,
+        title: "Scan",
+        prompt: "Scan",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60000, quietHours: null },
+        projectId: ProjectId.make("project"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+      },
+    });
+    yield* server.setScheduledTaskEnabled.run(registry, {
+      environmentId: env,
+      input: { id, enabled: false },
+    });
+    yield* server.runScheduledTaskNow.run(registry, task);
+    yield* server.rotateScheduledTaskWebhookToken.run(registry, task);
+    expect(write).toHaveBeenCalledTimes(4);
+    for (const call of write.mock.calls)
+      expect(call).toEqual([expect.objectContaining({ id, acceptChecklistActions: true })]);
+  }),
+);
+
 it.effect(
   "refreshes linked environments after permitted writes and blocks a read-only session",
   () =>
@@ -338,30 +424,7 @@ it.effect(
           }),
         ),
       };
-      const supervisor = {
-        target: new BearerConnectionTarget({
-          environmentId: env,
-          label: "Test",
-          connectionId: "test",
-        }),
-        session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
-        state: yield* SubscriptionRef.make({
-          ...AVAILABLE_CONNECTION_STATE,
-          phase: "connected" as const,
-        }),
-      } as EnvironmentSupervisor["Service"];
-      const peerRuntime = Atom.runtime(
-        Layer.succeed(EnvironmentRegistry, {
-          run: (id, effect) => {
-            expect(id).toBe(env);
-            return Effect.provideService(effect, EnvironmentSupervisor, supervisor);
-          },
-          followStream: (id, stream) => {
-            expect(id).toBe(env);
-            return Stream.provideService(stream, EnvironmentSupervisor, supervisor);
-          },
-        } as EnvironmentRegistry["Service"]),
-      );
+      const peerRuntime = yield* connectedRuntime(client);
       const peerLinks = createPeerLinkEnvironmentAtoms(peerRuntime);
       const list = peerLinks.list({ environmentId: env, input: {} });
       registry.mount(list);

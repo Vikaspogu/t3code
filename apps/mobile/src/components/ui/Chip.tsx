@@ -17,7 +17,7 @@ export function Chip(props: {
   readonly selected?: boolean;
   readonly icon?: AppSymbolName;
   readonly trailingIcon?: AppSymbolName;
-  readonly size?: "small" | "default";
+  readonly size?: "small" | "default" | "large";
   readonly glass?: boolean;
   readonly colorScheme?: "light" | "dark";
   readonly onPress?: () => void;
@@ -80,7 +80,10 @@ export function Chip(props: {
       disabled={props.disabled}
       onPress={props.onPress}
       hitSlop={6}
-      className={props.disabled ? "opacity-45" : "active:opacity-70"}
+      className={cn(
+        props.size === "large" && "min-h-[48px] justify-center",
+        props.disabled ? "opacity-45" : "active:opacity-70",
+      )}
     >
       {body}
     </Pressable>

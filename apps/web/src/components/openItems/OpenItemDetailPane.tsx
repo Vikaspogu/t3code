@@ -1,5 +1,7 @@
 import {
   isOpenItemInProgress,
+  openItemReminder,
+  openItemDueAtFromLocalDate,
   openItemLinkHost,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
@@ -144,9 +146,14 @@ export function OpenItemDetailPane({
   const hasSlackLink = item.source?.kind === "slack" && externalUrl !== null;
   const linkHost = openItemLinkHost(item);
   const pdf = sourceActions.pdfReceipt;
+  const reminder = openItemReminder(pdf ? null : item.source);
+  const suggestedDueAt =
+    reminder.deadline && !item.dueAt && !item.repeat
+      ? openItemDueAtFromLocalDate(reminder.deadline)
+      : null;
   const externalExcerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
-    : (item.source?.excerpt ?? null);
+    : reminder.text;
   const linkActions = sourceActions.actions.filter((action) => action.kind === "link");
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
@@ -390,19 +397,56 @@ export function OpenItemDetailPane({
         <h2
           className={cn(
             "min-w-0 whitespace-pre-wrap break-words font-semibold text-base leading-snug",
-            isDone ? "text-muted-foreground line-through" : "text-foreground",
+            isDone ? "text-muted-foreground" : "text-foreground",
           )}
         >
           {item.title}
         </h2>
       )}
 
-      {externalExcerpt !== null ? (
-        <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
-          {externalExcerpt}
-        </p>
+      {doneMeta?.evidence ? (
+        <div className="rounded-lg border-l-2 border-info/60 bg-muted/35 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
+          <p className="whitespace-pre-wrap break-words">
+            {gt`Evidence: "${{ quote: doneMeta.evidence }}"`}
+          </p>
+        </div>
       ) : null}
 
+      {externalExcerpt !== null ? (
+        doneMeta?.evidence ? (
+          <details className="text-muted-foreground text-sm">
+            <summary className="cursor-pointer">{gt`Original details`}</summary>
+            <p className="wrap-anywhere mt-1 whitespace-pre-wrap leading-relaxed">
+              {externalExcerpt}
+            </p>
+          </details>
+        ) : (
+          <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
+            {externalExcerpt}
+          </p>
+        )
+      ) : null}
+
+      {reminder.deadline ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          {gt`Source deadline ${{ date: reminder.deadline }}`}
+          {suggestedDueAt && canWrite && !isDone && !item.archivedAt && !itemEdit ? (
+            <Button
+              size="compact"
+              variant="outline"
+              onClick={() =>
+                void actions.update({
+                  id: item.id,
+                  dueAt: suggestedDueAt,
+                  expectedUpdatedAt: item.updatedAt,
+                })
+              }
+            >
+              {gt`Use as due date`}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {!isDone && item.attentionAt ? (
         <div className="grid gap-1 text-xs">
           <span className="font-medium text-info-foreground">
@@ -430,14 +474,6 @@ export function OpenItemDetailPane({
           ) : null}
         </div>
       ) : null}
-      {doneMeta?.evidence ? (
-        <div className="rounded-lg border-l-2 border-info/60 bg-muted/35 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
-          <p className="whitespace-pre-wrap break-words">
-            {gt`Evidence: "${{ quote: doneMeta.evidence }}"`}
-          </p>
-        </div>
-      ) : null}
-
       {item.threadId !== null && environmentId !== null ? (
         <div className="flex min-w-0 items-center gap-1.5 text-muted-foreground text-xs">
           <span>{gt`Thread:`}</span>
@@ -565,15 +601,6 @@ export function OpenItemDetailPane({
               </Tooltip>
             );
           })}
-          {environmentId !== null && !isDone ? (
-            <OpenItemWorkAction
-              key={itemKey}
-              item={item}
-              environmentId={environmentId}
-              snoozed={snoozed}
-              sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
-            />
-          ) : null}
           {hasSlackLink && linkActions.length === 0 ? (
             <Button
               type="button"
@@ -639,6 +666,15 @@ export function OpenItemDetailPane({
               </>
             )
           ) : null}
+          {environmentId !== null && !isDone ? (
+            <OpenItemWorkAction
+              key={itemKey}
+              item={item}
+              environmentId={environmentId}
+              snoozed={snoozed}
+              sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
+            />
+          ) : null}
           {!isDone && !inProgress && monitoringHealth && environmentId ? (
             <OpenItemFollowUp
               key={`follow-up:${itemKey}`}
@@ -659,6 +695,9 @@ export function OpenItemDetailPane({
             <OpenItemChecklistPanel
               key={`checklist:${itemKey}`}
               item={item}
+              suggestions={
+                snoozed ? [] : sourceActions.actions.filter((action) => action.kind === "checklist")
+              }
               templates={checklistTemplates}
               canEdit={canWrite && !isDone}
               onSave={actions.update}

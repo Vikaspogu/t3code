@@ -213,6 +213,17 @@ describe("scheduledTaskOpenItemsSources", () => {
       recordUrlPrefix: "https://example.org/#inbox/",
     };
     expect(decode([action])).toEqual([action]);
+    const checklist = {
+      id: "triage",
+      label: "Triage incident",
+      kind: "checklist",
+      steps: ["Check the latest status", "Confirm the owner"],
+      titleContains: "incident",
+    };
+    expect(decode([checklist])).toEqual([checklist]);
+    for (const steps of [[], [" "], ["a\nb"], ["a".repeat(161)], Array(25).fill("Step")]) {
+      expect(() => decode([{ ...checklist, steps }])).toThrow();
+    }
     expect(() => decode([action, action])).toThrow();
     expect(() =>
       decode(Array.from({ length: 5 }, (_, index) => ({ ...action, id: `link${index}` }))),

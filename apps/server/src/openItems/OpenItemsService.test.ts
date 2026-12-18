@@ -6,6 +6,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OPEN_ITEM_ARCHIVE_UNTIL,
   OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT,
+  OPEN_ITEMS_REVIEW_HISTORY_LIMIT,
+  OPEN_ITEM_PRIORITY_TTL_MS,
+  OPEN_ITEM_VIEW_LIMIT,
   OpenItemError,
   type MessageId,
   type OrchestrationV2ConversationMessage,
@@ -173,6 +176,65 @@ it.effect(
 );
 
 it.layer(layer)("OpenItemsService", (it) => {
+  it.effect(
+    "keeps recent reviews and active priorities, and refuses to overwrite saved views",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const write = service.updatePreferences;
+        const now = OPEN_ITEM_PRIORITY_TTL_MS * 2;
+        yield* TestClock.setTime(now);
+        const reviewed = Array.from({ length: OPEN_ITEMS_REVIEW_HISTORY_LIMIT }, (_, i) => ({
+          id: String(i),
+          revision: "phone",
+        }));
+        const view = {
+          name: "Today",
+          source: "all",
+          tab: "all",
+          deadline: "today",
+          changes: "all",
+        } as const;
+        yield* write({ kind: "saveView", view });
+        yield* write({ kind: "saveView", view: { ...view, source: "slack" } }).pipe(Effect.flip);
+        const other = Array.from({ length: OPEN_ITEM_VIEW_LIMIT - 1 }, (_, i) => ({
+          ...view,
+          name: String(i),
+        }));
+        yield* write({
+          kind: "import",
+          preferences: {
+            reviewed,
+            priorities: [
+              { id: "expired", priority: "low", updatedAt: now - OPEN_ITEM_PRIORITY_TTL_MS },
+              { id: "active", priority: "today", updatedAt: now - OPEN_ITEM_PRIORITY_TTL_MS + 1 },
+            ],
+            views: [{ ...view, source: "jira" }, ...other],
+            rules: [],
+          },
+        });
+        yield* write({ kind: "saveView", view: { ...view, name: "Overflow" } }).pipe(Effect.flip);
+        const newest = { id: "new", revision: "desktop" };
+        yield* write({ kind: "review", reviewed: [newest] });
+        const read = service
+          .subscribePreferences()
+          .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+        const full = yield* read;
+        assert.deepEqual(full.views, [view, ...other]);
+        assert.deepEqual(full.reviewed, [newest, ...reviewed.slice(0, -1)]);
+        assert.deepEqual(
+          full.priorities.map((p) => p.id),
+          ["active"],
+        );
+        yield* TestClock.adjust(1);
+        yield* write({ kind: "priority", id: "new", priority: "now" });
+        assert.deepEqual(
+          (yield* read).priorities.map((p) => p.id),
+          ["new"],
+        );
+      }),
+  );
+
   it.effect("persists, updates, and clears projectId on open items", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -2181,7 +2243,13 @@ it.layer(layer)("OpenItemsService", (it) => {
           instruction: "Verify this single attachment.",
         } as const;
         const customSources = [{ ...personal, actions: [review, guarded] }];
-        const sourceActions = [{ source: "jira", actions: [review] }] as const;
+        const checklist = {
+          id: "verify",
+          kind: "checklist",
+          label: "Verify fix",
+          steps: ["Reproduce", "Check the fix"],
+        } as const;
+        const sourceActions = [{ source: "jira", actions: [review, checklist] }] as const;
         yield* claimRun(scheduledTaskId, []);
         yield* sql`
         UPDATE scheduled_tasks SET open_items_enabled = 1, open_items_sources_json = '["jira"]',
@@ -2199,6 +2267,8 @@ it.layer(layer)("OpenItemsService", (it) => {
           sourceActions,
         });
         assert.include(prepared?.contextBlock ?? "", "Available actions for jira");
+        assert.include(prepared?.contextBlock ?? "", checklist.label);
+        assert.notInclude(prepared?.contextBlock ?? "", checklist.steps[0]);
         assert.notInclude(prepared?.contextBlock ?? "", review.instruction);
         assert.notInclude(prepared?.contextBlock ?? "", guarded.instruction);
         const details = { received: "2026-12-15T17:04:00-05:00", part: "2.1" };
@@ -2302,6 +2372,34 @@ it.layer(layer)("OpenItemsService", (it) => {
           [],
         );
         assert.deepStrictEqual(openItemSourceActions(ticket, task), [review]);
+        const matching = { ...checklist, titleContains: "REVIEW" };
+        const forTicket = {
+          ...task,
+          openItemsSourceActions: [{ source: "jira", actions: [matching] }],
+        } as const;
+        assert(ticket.source?.kind === "jira");
+        const selected = { ...ticket, source: { ...ticket.source, actionIds: [checklist.id] } };
+        const scanOnly = {
+          ...task,
+          openItemsSourceActions: [{ source: "jira", actions: [checklist] }],
+        } as const;
+        const { actionIds: _selection, ...legacySource } = ticket.source;
+        const legacy = { ...ticket, source: legacySource };
+        assert.deepStrictEqual(openItemSourceActions(legacy, forTicket), [matching]);
+        assert.deepStrictEqual(openItemSourceActions(legacy, scanOnly), []);
+        assert.deepStrictEqual(openItemSourceActions(ticket, forTicket), []);
+        assert.deepStrictEqual(openItemSourceActions(selected, scanOnly), [checklist]);
+        assert.deepStrictEqual(
+          openItemSourceActions({ ...selected, title: "Fix typo" }, forTicket),
+          [],
+        );
+        assert.deepStrictEqual(
+          openItemSourceActions(
+            { ...selected, source: { ...selected.source, actionIds: [] } },
+            forTicket,
+          ),
+          [],
+        );
         assert.deepStrictEqual(openItemSourceActions(item, { ...task, enabled: false }), []);
         assert.deepStrictEqual(
           openItemSourceActions(item, { ...task, openItemsCustomSources: [work] }),

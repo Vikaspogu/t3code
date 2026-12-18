@@ -1,9 +1,9 @@
 import {
-  isOpenItemSnoozed,
+  openItemReviewState,
   openItemReviewRevision,
 } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
-import { Schema } from "effect";
+import type { InboxPreferences } from "./openItemsPreferences";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
@@ -12,7 +12,6 @@ import {
   OPEN_ITEMS_LAST_SEEN_STORAGE_KEY,
 } from "../components/openItems/openItemsBoard.logic";
 
-import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useStableCallback } from "../hooks/useStableCallback";
 
 export type OpenItemsLastSeenMap = Readonly<Record<string, number>>;
@@ -252,29 +251,24 @@ export function resetOpenItemsLastSeenForTest(): void {
   cachedSnapshot = EMPTY_MAP;
 }
 
-const ReviewRevisions = Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String));
-type ReviewRevisions = typeof ReviewRevisions.Type;
-
 export function useOpenItemReviews(
   items: readonly OpenItem[],
   loadedEnvironmentIds: readonly EnvironmentId[],
   resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
   now: Date,
+  preferences: InboxPreferences,
 ) {
   const [baseline] = useState(readOpenItemsLastSeenMap);
-  const [reviews, setReviews] = useLocalStorage<ReviewRevisions, ReviewRevisions>(
-    "t3code:open-items:reviews:v1",
-    {},
-    ReviewRevisions,
-  );
-
+  const { synced, localReviews: reviews, setLocalReviews: setReviews } = preferences;
   const ownerOnFocus = useStableCallback(resolveEnvironmentId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize local review history and badge watermarks only while this window is visible
   useEffect(() => {
     if (loadedEnvironmentIds.length === 0) return;
     const markIfVisible = () => {
       if (document.visibilityState === "hidden" || !document.hasFocus()) return;
-      const unseeded = loadedEnvironmentIds.filter((id) => reviews[id] === undefined);
+      const unseeded = loadedEnvironmentIds.filter(
+        (id) => !synced.has(id) && reviews[id] === undefined,
+      );
       if (unseeded.length) {
         setReviews((current) => {
           const next = { ...current };
@@ -300,23 +294,39 @@ export function useOpenItemReviews(
       window.removeEventListener("focus", markIfVisible);
       document.removeEventListener("visibilitychange", markIfVisible);
     };
-  }, [items, loadedEnvironmentIds, ownerOnFocus, baseline, now, reviews, setReviews]);
+  }, [items, loadedEnvironmentIds, ownerOnFocus, baseline, now, reviews, setReviews, synced]);
 
   const changeOf = (item: OpenItem): "new" | "changed" | null => {
     const id = resolveEnvironmentId(item);
-    if (id === null || item.status !== "open" || isOpenItemSnoozed(item, now)) return null;
+    if (id === null) return null;
+    const shared = synced.get(id);
+    if (shared)
+      return shared.data ? openItemReviewState(item, now, shared.reviewed.get(item.id)) : null;
     const previous = reviews[id];
     if (!previous) return isOpenItemUnseen(item, baseline[id] ?? null, now) ? "new" : null;
-    if (previous[item.id] === undefined) return "new";
-    return previous[item.id] === openItemReviewRevision(item) ? null : "changed";
+    return openItemReviewState(item, now, previous[item.id]);
   };
   const markReviewed = (entries: readonly OpenItem[]) => {
+    for (const [id, state] of synced) {
+      if (!state.writable) continue;
+      const reviewed = entries
+        .filter((item) => resolveEnvironmentId(item) === id)
+        .map((item) => ({ id: item.id, revision: openItemReviewRevision(item) }));
+      if (reviewed.length) void preferences.save(id, { kind: "review", reviewed });
+    }
+    if (
+      entries.every((item) => {
+        const id = resolveEnvironmentId(item);
+        return id === null || synced.has(id);
+      })
+    )
+      return;
     setReviews((current) => {
       const next = { ...current };
       const updated = new Map<EnvironmentId, Record<string, string>>();
       for (const item of entries) {
         const id = resolveEnvironmentId(item);
-        if (id === null) continue;
+        if (id === null || synced.has(id)) continue;
         let digest = updated.get(id);
         if (!digest) {
           digest = {};

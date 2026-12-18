@@ -181,6 +181,7 @@ import Migration0162 from "./Migrations/162_OpenItemCommitments.ts";
 import Migration0163 from "./Migrations/163_OpenItemMonitoring.ts";
 import Migration0164 from "./Migrations/164_OpenItemChecklists.ts";
 import Migration0165 from "./Migrations/165_OpenItemScanSummaries.ts";
+import Migration0166 from "./Migrations/166_OpenItemsPreferences.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -349,6 +350,7 @@ const migrationEntries = [
   [163, "OpenItemMonitoring", Migration0163],
   [164, "OpenItemChecklists", Migration0164],
   [165, "OpenItemScanSummaries", Migration0165],
+  [166, "OpenItemsPreferences", Migration0166],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

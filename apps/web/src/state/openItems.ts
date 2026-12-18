@@ -113,6 +113,7 @@ export function useOpenItems() {
     return {
       ...scope,
       loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
+      preferenceEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       inboxFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       monitoringFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       checklistTemplatesByEnvironment,
@@ -132,6 +133,7 @@ export function useOpenItems() {
 
   const items: OpenItem[] = [];
   const loadedEnvironmentIds: EnvironmentId[] = [];
+  const preferenceEnvironmentIds: EnvironmentId[] = [];
   const inboxFeatureEnvironmentIds: EnvironmentId[] = [];
   const monitoringFeatureEnvironmentIds: EnvironmentId[] = [];
   const itemEnvironmentByObject = new Map<OpenItem, EnvironmentId>();
@@ -156,6 +158,7 @@ export function useOpenItems() {
     }
     if (!AsyncResult.isSuccess(result)) continue;
     loadedEnvironmentIds.push(envId);
+    if (result.value.preferenceSync) preferenceEnvironmentIds.push(envId);
     if (result.value.inboxFeatures) inboxFeatureEnvironmentIds.push(envId);
     if (result.value.monitoringFeatures) monitoringFeatureEnvironmentIds.push(envId);
     if (result.value.checklistTemplates !== undefined) {
@@ -185,6 +188,7 @@ export function useOpenItems() {
   return {
     ...scope,
     loadedEnvironmentIds,
+    preferenceEnvironmentIds: preferenceEnvironmentIds.sort(),
     inboxFeatureEnvironmentIds,
     monitoringFeatureEnvironmentIds,
     checklistTemplatesByEnvironment,

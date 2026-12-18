@@ -392,18 +392,53 @@ export const reportedScheduledRunStatus = (
         ? "running"
         : "succeeded";
 
-export const ScheduledTaskListInput = Schema.Struct({});
+const taskResponseOptions = { acceptChecklistActions: Schema.optionalKey(Schema.Boolean) };
+export const ScheduledTaskListInput = Schema.Struct(taskResponseOptions);
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
+
+// Older clients skip the entire task on an unknown action. A partial view must never
+// carry the live revision, or saving it could erase a checklist the client cannot see.
+export function scheduledTaskForClient(
+  task: ScheduledTask,
+  options: ScheduledTaskListInput,
+): ScheduledTask {
+  if (options.acceptChecklistActions) return task;
+  const custom = task.openItemsCustomSources;
+  const builtIn = task.openItemsSourceActions;
+  if (
+    !custom?.some((row) => row.actions?.some((a) => a.kind === "checklist")) &&
+    !builtIn?.some((row) => row.actions.some((a) => a.kind === "checklist"))
+  )
+    return task;
+  return {
+    ...task,
+    // Saving actions advances the revision past zero. For an unversioned import, avoid its next revision too.
+    openItemsCustomRevision: task.openItemsCustomRevision ? 0 : Number.MAX_SAFE_INTEGER,
+    ...(custom && {
+      openItemsCustomSources: custom.map((row) =>
+        row.actions ? { ...row, actions: row.actions.filter((a) => a.kind !== "checklist") } : row,
+      ),
+    }),
+    ...(builtIn && {
+      openItemsSourceActions: builtIn.map((row) => ({
+        ...row,
+        actions: row.actions.filter((a) => a.kind !== "checklist"),
+      })),
+    }),
+  };
+}
 
 export const ScheduledTaskListResult = Schema.Struct({
   tasks: ForwardCompatibleArray(ScheduledTask),
   openItemActions: Schema.optionalKey(Schema.Literal(true)),
+  openItemChecklistActions: Schema.optionalKey(Schema.Literal(true)),
   /** The server's IANA zone for fixed-time schedules. Absent from older servers. */
   timeZone: Schema.optional(TrimmedNonEmptyString),
 });
 export type ScheduledTaskListResult = typeof ScheduledTaskListResult.Type;
 
 export const ScheduledTaskUpsertInput = Schema.Struct({
+  ...taskResponseOptions,
   id: Schema.optional(ScheduledTaskId),
   requireExisting: Schema.optional(Schema.Boolean).annotate({
     description:
@@ -447,6 +482,7 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
 export type ScheduledTaskUpsertInput = typeof ScheduledTaskUpsertInput.Type;
 
 export const ScheduledTaskSetEnabledInput = Schema.Struct({
+  ...taskResponseOptions,
   id: ScheduledTaskId,
   enabled: Schema.Boolean,
 });
@@ -458,11 +494,13 @@ export const ScheduledTaskDeleteInput = Schema.Struct({
 export type ScheduledTaskDeleteInput = typeof ScheduledTaskDeleteInput.Type;
 
 export const ScheduledTaskRunNowInput = Schema.Struct({
+  ...taskResponseOptions,
   id: ScheduledTaskId,
 });
 export type ScheduledTaskRunNowInput = typeof ScheduledTaskRunNowInput.Type;
 
 export const ScheduledTaskRotateWebhookTokenInput = Schema.Struct({
+  ...taskResponseOptions,
   id: ScheduledTaskId,
 });
 export type ScheduledTaskRotateWebhookTokenInput = typeof ScheduledTaskRotateWebhookTokenInput.Type;

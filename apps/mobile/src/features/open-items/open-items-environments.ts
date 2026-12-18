@@ -23,6 +23,7 @@ export function mergeOpenItemsResults<E>(
         {
           readonly items: ReadonlyArray<OpenItem>;
           readonly transitions?: ReadonlyArray<OpenItemTransition>;
+          readonly preferenceSync?: boolean;
           readonly inboxFeatures?: boolean;
           readonly monitoringFeatures?: boolean;
           readonly checklistTemplates?: readonly OpenItemChecklistTemplate[];
@@ -37,6 +38,7 @@ export function mergeOpenItemsResults<E>(
   const transitions: OpenItemTransition[] = [];
   const environmentIdByItem = new Map<OpenItem, EnvironmentId>();
   const environmentIdByTransition = new Map<OpenItemTransition, EnvironmentId>();
+  const preferenceEnvironments: EnvironmentId[] = [];
   const inboxEnvironments = new Set<EnvironmentId>();
   const monitoringEnvironments = new Set<EnvironmentId>();
   const checklistTemplates = new Map<EnvironmentId, readonly OpenItemChecklistTemplate[]>();
@@ -48,7 +50,9 @@ export function mergeOpenItemsResults<E>(
     if (result._tag === "Failure") failure ??= result.cause;
     if (result._tag === "Initial") isPending = true;
     const snapshot = AsyncResult.getOrElse(result, () => null);
-    if (result._tag === "Success" && !result.waiting) {
+    // Live streams keep waiting for the next event after every successful snapshot.
+    if (result._tag === "Success") {
+      if (snapshot?.preferenceSync) preferenceEnvironments.push(environmentId);
       if (snapshot?.inboxFeatures) inboxEnvironments.add(environmentId);
       if (snapshot?.monitoringFeatures) monitoringEnvironments.add(environmentId);
       if (snapshot?.checklistTemplates) {
@@ -72,6 +76,7 @@ export function mergeOpenItemsResults<E>(
     transitions,
     environmentIdByItem,
     environmentIdByTransition,
+    preferenceEnvironments: preferenceEnvironments.sort(),
     inboxEnvironments,
     monitoringEnvironments,
     checklistTemplates,
@@ -99,7 +104,7 @@ export function openItemsSourceTasks(
   return results.flatMap(([environmentId, result]) =>
     (AsyncResult.getOrElse(result, () => null)?.tasks ?? []).flatMap((task) =>
       task.openItemsEnabled === true
-        ? [{ environmentId, task, stale: result._tag !== "Success" || result.waiting }]
+        ? [{ environmentId, task, stale: result._tag !== "Success" }]
         : [],
     ),
   );

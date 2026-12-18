@@ -13,6 +13,7 @@ import { View } from "react-native";
 import { RelativeTime } from "../../components/RelativeTime";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { ListActionRow } from "../../components/ui/ListActionRow";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 
 export function OpenItemScanDetails({
@@ -47,10 +48,9 @@ export function OpenItemScanDetails({
   if (!sources.length) return null;
   return (
     <View className="gap-2 px-4 pb-3">
-      <View className="flex-row">
-        <Button
-          tone="text"
-          size="compact"
+      <View className="-mx-4">
+        <ListActionRow
+          icon={expanded ? "chevron.up" : "chevron.down"}
           label={expanded ? gt`Hide scan details` : gt`Scan details`}
           onPress={() => setExpanded(!expanded)}
         />

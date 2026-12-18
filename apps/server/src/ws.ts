@@ -56,6 +56,9 @@ import {
   ProviderDriverKind,
   type RpcScopeAuthorization,
   type ScheduledTaskListResult,
+  type ScheduledTaskListInput,
+  type ScheduledTaskMutationResult,
+  scheduledTaskForClient,
   WorkflowRequestError,
   AuthSessionId,
   ClientConnectionMethod,
@@ -3474,6 +3477,11 @@ export const layerWsRpc = (
                 ...result,
                 tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
               };
+        const taskResultFor =
+          (input: ScheduledTaskListInput) =>
+          ({ task }: ScheduledTaskMutationResult) => ({
+            task: scheduledTaskForClient(task, input),
+          });
         const projectCommands = projectCommandsForScopes(currentSession.scopes);
         const authorizeEffect = <A, E, R>(
           requiredScope: AuthEnvironmentScope,
@@ -3614,6 +3622,8 @@ export const layerWsRpc = (
 
         const handlers = RemainingWsRpcGroup.of({
           [WS_METHODS.openItemsSubscribe]: (input) => openItems.subscribe(input),
+          [WS_METHODS.openItemsSubscribePreferences]: () => openItems.subscribePreferences(),
+          [WS_METHODS.openItemsUpdatePreferences]: (input) => openItems.updatePreferences(input),
           [WS_METHODS.openItemsGetWork]: ({ id }) =>
             openItems
               .getWork(id)
@@ -4024,12 +4034,24 @@ export const layerWsRpc = (
           [WS_METHODS.workflowsSaveDefinition]: (input) =>
             workflowDefinitions.save(input.name, input.source),
           [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
-          [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
-            scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
-          [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
+          [WS_METHODS.scheduledTasksSubscribe]: (input) =>
+            scheduledTasks.subscribeList().pipe(
+              Stream.map(withVisibleWebhookUrls),
+              Stream.map((result) =>
+                input.acceptChecklistActions
+                  ? result
+                  : {
+                      ...result,
+                      tasks: result.tasks.map((task) => scheduledTaskForClient(task, input)),
+                    },
+              ),
+            ),
+          [WS_METHODS.scheduledTasksUpsert]: (input) =>
+            scheduledTasks.upsert(input).pipe(Effect.map(taskResultFor(input))),
           [WS_METHODS.scheduledTasksSetEnabled]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.setEnabled(input)),
+              Effect.map(taskResultFor(input)),
             ),
           [WS_METHODS.homeWidgetsSubscribe]: (_input) => homeWidgets.subscribeList(),
           [WS_METHODS.homeWidgetsApplyEdits]: (input) =>
@@ -4047,10 +4069,12 @@ export const layerWsRpc = (
           [WS_METHODS.scheduledTasksRunNow]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.runNow(input)),
+              Effect.map(taskResultFor(input)),
             ),
           [WS_METHODS.scheduledTasksRotateWebhookToken]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
+              Effect.map(taskResultFor(input)),
             ),
           [WS_METHODS.guestShareCreate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(

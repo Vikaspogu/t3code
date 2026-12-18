@@ -94,7 +94,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
 import { runStopReasonLabel } from "../contractLabels.ts";
-import { IDLE_COMPACTION_TITLES, IDLE_COMPACTING_LABELS } from "../userMessage.ts";
+import {
+  IDLE_COMPACTION_TITLES,
+  IDLE_COMPACTING_LABELS,
+  resolveUserMessagePresentation,
+} from "../userMessage.ts";
 
 export type PendingApproval = ThreadPendingApproval;
 export type PendingUserInput = ThreadPendingUserInput;
@@ -1384,6 +1388,27 @@ interface ThreadFeedRunFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
   readonly historyEndOrdinal: number | undefined;
   readonly label: string;
+}
+
+export function threadFeedReplyIds(feed: ReadonlyArray<ThreadFeedEntry>) {
+  const terminal = new Map<RunId, ThreadFeedMessage>();
+  const automations = new Set<RunId>();
+  for (const entry of feed) {
+    if (entry.type !== "message" || !entry.message.runId) continue;
+    const { message } = entry;
+    if (message.role === "assistant") terminal.set(entry.message.runId, message);
+    else if (resolveUserMessagePresentation(message).attribution === "automation") {
+      automations.add(entry.message.runId);
+    }
+  }
+  const terminalAssistantMessageIds = new Set<string>();
+  const silentAutomationIds = new Set<string>();
+  for (const [runId, message] of terminal) {
+    terminalAssistantMessageIds.add(message.id);
+    if (automations.has(runId) && message.text.trim() === "[SILENT]")
+      silentAutomationIds.add(message.id);
+  }
+  return { terminalAssistantMessageIds, silentAutomationIds };
 }
 
 export function failedFeedRunIds(

@@ -139,7 +139,7 @@ it("waits for the initial pin and never opens a second server unless explicitly 
   }
 });
 
-it("keeps cached items but enables inbox features only for settled, supported environments", () => {
+it("keeps cached items but enables inbox features on live streams and disables them on failure", () => {
   const laptop = EnvironmentId.make("laptop");
   const server = EnvironmentId.make("server");
   const item = (id: string, status: OpenItem["status"]): OpenItem => ({
@@ -195,7 +195,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
       }),
     ],
     [EnvironmentId.make("loading"), AsyncResult.initial()],
-    [EnvironmentId.make("refreshing"), AsyncResult.waiting(cached("refreshing-open"))],
+    [work, AsyncResult.waiting(cached("streaming-open"))],
     [
       EnvironmentId.make("broken"),
       AsyncResult.failure(cause, { previousSuccess: Option.some(cached("broken-open")) }),
@@ -206,16 +206,20 @@ it("keeps cached items but enables inbox features only for settled, supported en
     "laptop-open",
     "laptop-done",
     "server-open",
-    "refreshing-open",
+    "streaming-open",
     "broken-open",
   ]);
   expect(merged.environmentIdByItem.get(laptopItem)).toBe(laptop);
-  expect([...merged.inboxEnvironments]).toEqual([personal, server]);
-  expect([...merged.monitoringEnvironments]).toEqual([server]);
-  expect([...merged.sourceHealthByEnvironment]).toEqual([[server, [health]]]);
+  expect([...merged.inboxEnvironments]).toEqual([personal, server, work]);
+  expect([...merged.monitoringEnvironments]).toEqual([server, work]);
+  expect([...merged.sourceHealthByEnvironment]).toEqual([
+    [server, [health]],
+    [work, [health]],
+  ]);
   expect([...merged.checklistTemplates]).toEqual([
     [personal, []],
     [server, [{ id: laptopItem.id, title: "Trip", steps: ["Confirm"] }]],
+    [work, []],
   ]);
   expect(merged.environmentIdByTransition.get(transition)).toBe(server);
   expect(merged.transitions).toEqual([transition]);
@@ -297,6 +301,12 @@ it("lists only scheduled tasks that report Open items", () => {
     { environmentId, task: slack, stale: false },
   ]);
   expect(openItemsSourceTasks([[environmentId, AsyncResult.waiting(snapshot)]])).toEqual([
+    { environmentId, task: slack, stale: false },
+  ]);
+  const failed = AsyncResult.failure(Cause.fail("offline"), {
+    previousSuccess: Option.some(snapshot),
+  });
+  expect(openItemsSourceTasks([[environmentId, failed]])).toEqual([
     { environmentId, task: slack, stale: true },
   ]);
 });

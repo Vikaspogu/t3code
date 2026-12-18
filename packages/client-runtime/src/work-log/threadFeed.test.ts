@@ -11,6 +11,7 @@ import {
   ProviderTurnId,
   RunId,
   RunAttemptId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2RunAttempt,
@@ -26,6 +27,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildThreadFeed,
+  threadFeedReplyIds,
   createWorkRowCopyCoordinator,
   formatItemCopyText,
   resolveWorkRowCopyText,
@@ -641,6 +643,18 @@ function assistantMessage(updatedAt = "2026-06-20T00:00:03.000Z") {
 }
 
 describe("buildThreadFeed", () => {
+  it("labels only the final silent reply belonging to an automation", () => {
+    const prompt = { ...userMessage(), scheduledTaskId: ScheduledTaskId.make("scan") };
+    const silent = { ...assistantMessage(), text: "[SILENT]" };
+    const ids = (user: OrchestrationV2TurnItem, reply: OrchestrationV2TurnItem) =>
+      threadFeedReplyIds(buildThreadFeed([projected(user, 0), projected(reply, 1)]))
+        .silentAutomationIds;
+    expect(ids(prompt, silent)).toEqual(new Set([silent.messageId]));
+    expect(ids(userMessage(), silent).size).toBe(0);
+    expect(ids(prompt, { ...silent, runId: RunId.make("other") }).size).toBe(0);
+    expect(ids(prompt, { ...silent, text: "[SILENT] is a marker" }).size).toBe(0);
+  });
+
   it("hides a withdrawn reply after its replacement completes", () => {
     const reply = assistantMessage();
     const withdrawn: OrchestrationV2TurnItem = {

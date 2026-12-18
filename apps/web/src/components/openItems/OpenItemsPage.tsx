@@ -44,7 +44,7 @@ import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useOpenItemPreferences } from "../../state/openItemsPreferences";
 import { useOpenItemReviews } from "../../state/openItemsSeen";
 import {
   useProjects,
@@ -81,14 +81,9 @@ import {
   groupOpenItemsBoard,
   OPEN_ITEMS_PAGE_SIZE,
   OPEN_ITEM_PRIORITY_ORDER,
-  OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
-  OPEN_ITEM_PRIORITY_RULES_KEY,
-  OpenItemPriorityRules,
   sourceLabels,
   type OpenItemBand,
   type OpenItemPriority,
-  type OpenItemPriorityOverrides,
-  OpenItemPriorityOverridesSchema,
   openItemSelectionKey,
   openItemsFilterOrigins,
   classifyOpenItemPriority,
@@ -119,8 +114,6 @@ import {
   type OpenItemsTab,
   OpenItemsWorkbench,
 } from "./OpenItemsWorkbench";
-
-const EMPTY_PRIORITY_OVERRIDES: OpenItemPriorityOverrides = {};
 
 const TAB_ORDER: ReadonlyArray<OpenItemsTab> = ["needs-you", "in-progress", "waiting", "done"];
 
@@ -223,20 +216,13 @@ function OpenItemsBoard({
   const allThreads = useThreadShells(enabled).filter((thread) =>
     scopeEnvironmentSet.has(thread.environmentId),
   );
-  const [priorityOverrides, setPriorityOverrides] = useLocalStorage<
-    OpenItemPriorityOverrides,
-    OpenItemPriorityOverrides
-  >(
-    OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
-    EMPTY_PRIORITY_OVERRIDES,
-    OpenItemPriorityOverridesSchema,
+  const preferences = useOpenItemPreferences(
+    openItems.preferenceEnvironmentIds,
+    allItems,
+    resolveEnvironmentId,
   );
+  const { overrides: priorityOverrides, rules } = preferences;
   const now = useOpenItemsClock(items, threads, priorityOverrides);
-  const [rules, saveRules] = useLocalStorage(
-    OPEN_ITEM_PRIORITY_RULES_KEY,
-    [],
-    OpenItemPriorityRules,
-  );
   const priorityFor = (item: OpenItem, overrides = priorityOverrides) => {
     const owner = resolveEnvironmentId(item);
     return resolveOpenItemPriority(
@@ -253,6 +239,7 @@ function OpenItemsBoard({
     loadedEnvironmentIds.filter((id) => scopeEnvironmentSet.has(id)),
     resolveEnvironmentId,
     now,
+    preferences,
   );
   const mutations = useOpenItemActions(environmentId, itemEnvironmentById, scopeEnvironmentIds);
   const actions: OpenItemActions = {
@@ -383,14 +370,10 @@ function OpenItemsBoard({
   const effectiveFilter =
     sourceFilter === "all" || origins.includes(sourceFilter) ? sourceFilter : "all";
   const hasItemFilters = filters.deadline !== "all" || filters.changes !== "all";
-  const viewItems = hasItemFilters
-    ? items.filter(
-        (item) =>
-          (filters.deadline === "all" ||
-            classifyOpenItemPriority(item, now) === filters.deadline) &&
-          (filters.changes === "all" || changeOf(item) === filters.changes),
-      )
-    : items;
+  const matchesView = (item: OpenItem, view: InboxFilters) =>
+    (view.deadline === "all" || classifyOpenItemPriority(item, now) === view.deadline) &&
+    (view.changes === "all" || changeOf(item) === view.changes);
+  const viewItems = hasItemFilters ? items.filter((item) => matchesView(item, filters)) : items;
   const viewKeys = hasItemFilters
     ? new Set(viewItems.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)))
     : null;
@@ -509,11 +492,17 @@ function OpenItemsBoard({
     itemEnvironmentById,
     actions,
   );
-  const unreviewed = visibleItems.filter((item) => changeOf(item) !== null);
+  const unreviewed = visibleItems.filter(
+    (item) => preferences.canEdit(resolveEnvironmentId(item)) && changeOf(item) !== null,
+  );
   const visibleKeys = visibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
   );
   const visibleKeySet = new Set(visibleKeys);
+  if (selectedKey === focusItem && removalIntent === null && !visibleKeySet.has(selectedKey)) {
+    const index = allVisibleKeys.indexOf(selectedKey);
+    if (index >= 0) setPage(Math.floor(index / OPEN_ITEMS_PAGE_SIZE) + 1);
+  }
 
   const allInspectableByKey = new Map<string, OpenItem>();
   for (const item of [...board.needsYou, ...board.inProgress, ...board.waiting, ...board.later]) {
@@ -529,12 +518,7 @@ function OpenItemsBoard({
     board.later.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
   );
   let effectiveSelectedKey: string | null = null;
-  if (
-    selectedKey !== null &&
-    ((selectedKey === focusItem && allVisibleKeySet.has(selectedKey) && removalIntent === null) ||
-      visibleKeySet.has(selectedKey) ||
-      snoozedKeySet.has(selectedKey))
-  ) {
+  if (selectedKey !== null && (visibleKeySet.has(selectedKey) || snoozedKeySet.has(selectedKey))) {
     effectiveSelectedKey = selectedKey;
   } else if (removalIntent !== null && removalIntent.confirmed) {
     effectiveSelectedKey = pickNextSelectionKey(
@@ -831,17 +815,18 @@ function OpenItemsBoard({
       pendingRemovalsRef.current.clear();
       navigationVersionRef.current += 1;
     }
-    const nextOverrides = setOpenItemPriorityOverride(priorityOverrides, key, priority, Date.now());
-    const targetItem = allInspectableByKey.get(key) ?? null;
-    const destinationBand =
-      priority ?? (targetItem !== null ? priorityFor(targetItem, nextOverrides).priority : null);
+    const targetItem = allInspectableByKey.get(key);
+    if (!targetItem || !preferences.canEdit(resolveEnvironmentId(targetItem))) return;
+    const updatedAt = now.getTime();
+    const nextOverrides = setOpenItemPriorityOverride(priorityOverrides, key, priority, updatedAt);
+    const destinationBand = priority ?? priorityFor(targetItem, nextOverrides).priority;
     const nextCollapsed = new Set(collapsedBands);
     if (destinationBand !== null && nextCollapsed.has(destinationBand)) {
       nextCollapsed.delete(destinationBand);
       setCollapsedBands(nextCollapsed);
     }
     setSelectedKey(key);
-    setPriorityOverrides(nextOverrides);
+    preferences.setPriority(targetItem, priority, updatedAt);
     if (activeTab === "needs-you") {
       const nextGrouped = groupNeedsYouByPriority(
         board.needsYou,
@@ -1274,8 +1259,10 @@ function OpenItemsBoard({
                       items={hostItems}
                       now={now}
                       overrides={priorityOverrides}
-                      rules={rules}
-                      saveRules={saveRules}
+                      rules={preferences.editableRules(owner)}
+                      synced={preferences.synced.has(owner)}
+                      canEdit={preferences.canEdit(owner)}
+                      saveRules={(next) => preferences.saveRules(owner, next)}
                     />
                   )}
                 />
@@ -1421,6 +1408,7 @@ function OpenItemsBoard({
               <OpenItemSearch environmentIds={featureHosts} />
               {bulk.trigger}
               <OpenItemViews
+                preferences={preferences}
                 environmentIds={scopeEnvironmentIds}
                 filters={filters}
                 source={effectiveFilter}
@@ -1430,7 +1418,26 @@ function OpenItemsBoard({
                 onChange={(next, origin, tab) => {
                   setFilters(next);
                   setSourceFilter(origin);
-                  selectTab(tab);
+                  if (tab !== "all") {
+                    selectTab(tab);
+                    return;
+                  }
+                  // Mobile views can span several tabs. Open the first one with results.
+                  const matches = filterOpenItemsBySource(items, origin).filter((item) =>
+                    matchesView(item, next),
+                  );
+                  const groups = groupOpenItemsBoard(matches, now);
+                  selectTab(
+                    groups.needsYou.length || groups.later.length
+                      ? "needs-you"
+                      : groups.inProgress.length
+                        ? "in-progress"
+                        : groups.waiting.length
+                          ? "waiting"
+                          : matches.some((item) => item.status === "done")
+                            ? "done"
+                            : "needs-you",
+                  );
                 }}
               />
               {origins.length > 1 || effectiveFilter !== "all" ? (
@@ -1509,12 +1516,12 @@ function OpenItemsBoard({
                 </div>
               ) : null}
 
-              {error !== null ? (
+              {error !== null || [...preferences.synced.values()].some((state) => state.failed) ? (
                 <div
                   role="alert"
                   className="shrink-0 border-b border-destructive/25 bg-error-surface px-5 py-2.5 text-destructive-foreground text-sm"
                 >
-                  {error}
+                  {error ?? gt`Could not load inbox preferences.`}
                 </div>
               ) : null}
 
@@ -1567,7 +1574,11 @@ function OpenItemsBoard({
                     selectedItem={selectedItem}
                     selectedKey={effectiveSelectedKey}
                     selectedEnvironmentId={selectedEnvironmentId}
-                    selectedPriority={selectedPriorityInfo?.priority ?? null}
+                    selectedPriority={
+                      selectedItem && preferences.canEdit(resolveEnvironmentId(selectedItem))
+                        ? (selectedPriorityInfo?.priority ?? null)
+                        : null
+                    }
                     selectedIsManualPriority={selectedPriorityInfo?.isManual ?? false}
                     selectedDoneMeta={selectedDoneMeta}
                     selectedWorkStatus={selectedWorkStatus}

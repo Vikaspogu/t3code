@@ -13,11 +13,10 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { BellIcon, CalendarDaysIcon } from "lucide-react";
+import { BellIcon, CalendarDaysIcon, ChevronRightIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { getFormattingLocale } from "../../i18n/runtime";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
@@ -36,6 +35,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   type OpenItemActions,
+  OpenItemDueBadge,
   OpenItemSourceIcon,
   OpenItemsSectionHeader,
   OpenItemWorkStatusBadge,
@@ -145,28 +145,31 @@ function BriefingContent(
             <Toggle value="rules">{gt`Rules`}</Toggle>
           </ToggleGroup>
         </div>
-        {environmentIds.length > 1 ? (
-          <Select
-            value={target}
-            onValueChange={(value) => {
-              const id = environmentIds.find((entry) => entry === value);
-              if (id) setTarget(id);
-            }}
-          >
-            <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-fit max-w-full">
-              <SelectValue>{label(target)}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {environmentIds.map((id) => (
-                <SelectItem key={id} value={id}>
-                  {label(id)}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        ) : (
-          <span className="truncate text-xs text-muted-foreground">{label(target)}</span>
-        )}
+        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span>{gt`Machine`}</span>
+          {environmentIds.length > 1 ? (
+            <Select
+              value={target}
+              onValueChange={(value) => {
+                const id = environmentIds.find((entry) => entry === value);
+                if (id) setTarget(id);
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-fit max-w-full">
+                <SelectValue>{label(target)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                {environmentIds.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    {label(id)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : (
+            <span className="truncate text-xs text-muted-foreground">{label(target)}</span>
+          )}
+        </div>
       </div>
       <div key={target} className="min-w-0">
         {tab === "rules" ? (
@@ -193,26 +196,25 @@ function BriefingToday(
   const gt = useGT();
   const { items, now, workStatusOf, target, close } = props;
   const brief = openItemDailyBriefing(items, now, props);
-  const linked = new Set(brief.agents.map((item) => item.workThreadId));
+  const linked = new Set([...brief.priorities, ...brief.agents].map((item) => item.workThreadId));
   const others = props.waitingAgents.filter(
     (thread) => thread.environmentId === target && !linked.has(thread.id),
   );
-  const date = new Intl.DateTimeFormat(getFormattingLocale(), { month: "short", day: "numeric" });
   const groups = [
     ["priorities", gt`Today's priorities`],
     ["agents", gt`Agent decisions`],
+    ["commitments", gt`Upcoming and overdue`],
     ["waiting", gt`Waiting on others`],
-    ["commitments", gt`Due in the next 7 days`],
     ["changed", gt`Recent changes`],
     ["completed", gt`Completed yesterday`],
   ] as const;
-  const seen = new Set<OpenItem>();
   const sections = groups
-    .map(([key, title]) => {
-      const rows = brief[key].filter((item) => !seen.has(item));
-      for (const row of rows) seen.add(row);
-      return { key, title, rows, threads: key === "agents" ? others : [] };
-    })
+    .map(([key, title]) => ({
+      key,
+      title,
+      rows: brief[key],
+      threads: key === "agents" ? others : [],
+    }))
     .filter(({ rows, threads }) => rows.length || threads.length);
   return (
     <div className="grid gap-4">
@@ -220,13 +222,13 @@ function BriefingToday(
         <p className="text-muted-foreground">{gt`Nothing needs your attention today.`}</p>
       ) : null}
       {sections.map(({ key, title, rows, threads }) => (
-        <section key={key} className="min-w-0 space-y-1">
-          <OpenItemsSectionHeader
-            heading="h3"
-            title={title}
-            count={rows.length + threads.length}
-            tone={key === "priorities" ? "active" : "neutral"}
-          />
+        <BriefingSection
+          key={key}
+          title={title}
+          count={rows.length + threads.length}
+          history={key === "changed" || key === "completed"}
+          active={key === "priorities"}
+        >
           {rows.map((item) => (
             <Button
               variant="ghost"
@@ -248,11 +250,11 @@ function BriefingToday(
               ) : null}
               <OpenItemWorkStatusBadge status={workStatusOf(item)} />
               <span className="ms-auto text-xs text-muted-foreground tabular-nums">
-                {key === "changed"
-                  ? formatRelativeTimeLabel(item.updatedAt, now.getTime())
-                  : item.dueAt && key !== "completed" && Number.isFinite(Date.parse(item.dueAt))
-                    ? date.format(new Date(item.dueAt))
-                    : null}
+                {key === "changed" ? (
+                  formatRelativeTimeLabel(item.updatedAt, now.getTime())
+                ) : item.dueAt && key !== "completed" && Number.isFinite(Date.parse(item.dueAt)) ? (
+                  <OpenItemDueBadge item={item} now={now} />
+                ) : null}
               </span>
             </Button>
           ))}
@@ -278,10 +280,45 @@ function BriefingToday(
               />
             </Button>
           ))}
-        </section>
+        </BriefingSection>
       ))}
       <BriefingReminder owner={target} />
     </div>
+  );
+}
+
+function BriefingSection({
+  title,
+  count,
+  history,
+  active,
+  children,
+}: {
+  readonly title: string;
+  readonly count: number;
+  readonly history: boolean;
+  readonly active: boolean;
+  readonly children: ReactNode;
+}) {
+  const header = (
+    <OpenItemsSectionHeader
+      heading="h3"
+      title={title}
+      count={count}
+      tone={active ? "active" : "neutral"}
+      icon={history ? <ChevronRightIcon className="group-open:rotate-90" aria-hidden /> : undefined}
+    />
+  );
+  return history ? (
+    <details className="group min-w-0 space-y-1">
+      <summary className="cursor-pointer list-none py-1">{header}</summary>
+      {children}
+    </details>
+  ) : (
+    <section className="min-w-0 space-y-1">
+      {header}
+      {children}
+    </section>
   );
 }
 

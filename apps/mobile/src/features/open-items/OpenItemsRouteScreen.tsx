@@ -3,11 +3,14 @@ import { useNavigation } from "@react-navigation/native";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   agentsWaiting,
+  OPEN_ITEM_PRIORITY_ORDER,
   isOpenItemInProgress,
   nextThreadWake,
   openItemChecklistProgress,
   openItemDailyBriefing,
   openItemDueState,
+  openItemReminder,
+  openItemDueAtFromLocalDate,
   openItemLinkHost,
   openItemWatchSources,
   openItemWorkStatus,
@@ -19,11 +22,16 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  pickSnoozePreset,
+  resolveSnoozePresets,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   customOpenItemKey,
   isOpenItemActionProviderReady,
   OPEN_ITEM_ARCHIVE_UNTIL,
+  OPEN_ITEM_PRIORITY_TTL_MS,
+  type OpenItemsPreferences,
   OPEN_ITEM_SOURCE_LABELS,
   openItemActionUrl,
   openItemPdfReceipt,
@@ -61,6 +69,7 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { useNowMinuteMs } from "../../lib/clock";
 import { buildModelOptions, resolveNewTaskModelSelection } from "../../lib/modelOptions";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
@@ -71,7 +80,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
+import { formatNextScheduledTaskRun } from "../settings/scheduledTaskPresentation";
 import { openSettings } from "../settings/settings-navigation";
+import { CustomSnoozeSheet } from "../threads/CustomSnoozeSheet";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
 import {
@@ -119,24 +130,34 @@ function reportFailure(title: string, result: AtomCommandResult<unknown, unknown
   }
 }
 
+function itemSourceLabel(item: OpenItem) {
+  return item.source?.kind === "custom"
+    ? item.source.label
+    : SOURCE_LABEL[item.source?.kind ?? "t3"];
+}
+
 function ItemSection({
   title,
   count,
+  source,
+  initiallyCollapsed = false,
   children,
 }: {
   readonly title: string;
   readonly count: number;
+  readonly source?: string | undefined;
+  readonly initiallyCollapsed?: boolean;
   readonly children: ReactNode;
 }) {
   const locale = useFormattingLocale();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(!initiallyCollapsed);
   return (
     <View>
       <RowPressable
         accessibilityRole="button"
         accessibilityState={{ expanded }}
         onPress={() => setExpanded(!expanded)}
-        className="min-h-11 flex-row items-center gap-2"
+        className="min-h-[44px] flex-row items-center gap-2 android:min-h-[48px]"
       >
         <Text textRole="label" className="shrink font-t3-medium text-foreground-secondary">
           {title}
@@ -144,6 +165,11 @@ function ItemSection({
         <Text textRole="caption" className="text-foreground-muted">
           {count.toLocaleString(locale)}
         </Text>
+        {source ? (
+          <Text textRole="caption" numberOfLines={1} className="max-w-[40%] text-foreground-muted">
+            {source}
+          </Text>
+        ) : null}
         <View className="h-px flex-1 bg-border" />
         <SymbolView
           name={expanded ? "chevron.up" : "chevron.down"}
@@ -167,7 +193,7 @@ function CompactRow({
 }: {
   readonly title: string;
   readonly source?: OpenItem["source"];
-  readonly sourceLabel: string;
+  readonly sourceLabel: string | null;
   readonly timestamp: string;
   readonly status: ReactNode;
   readonly onPress: () => void;
@@ -186,14 +212,15 @@ function CompactRow({
             {title}
           </Text>
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
-            <Text
-              textRole="caption"
-              className="max-w-[45%] text-foreground-secondary"
-              numberOfLines={1}
-            >
-              {sourceLabel}
-            </Text>
-            <View className="size-0.5 rounded-full bg-foreground-muted" />
+            {sourceLabel ? (
+              <Text
+                textRole="caption"
+                className="max-w-[45%] text-foreground-secondary"
+                numberOfLines={1}
+              >
+                {sourceLabel}
+              </Text>
+            ) : null}
             <Text textRole="caption" className="text-foreground-muted">
               <RelativeTime timestamp={timestamp} />
             </Text>
@@ -318,6 +345,11 @@ function SourceWorkActions({
         config?.providers ?? [],
         selection.model,
       );
+    const description = !available
+      ? (denied ?? gt`Unavailable`)
+      : !ready || !selection
+        ? gt`Provider unavailable`
+        : gt`Supervised action with ${{ agent: selection.instanceId }}`;
     return (
       <ListActionRow
         key={action.id}
@@ -325,27 +357,70 @@ function SourceWorkActions({
         icon="text.bubble"
         loading={work.isPending}
         disabled={busy || !available || !ready}
-        description={
-          !available
-            ? (denied ?? gt`Unavailable`)
-            : !ready || !selection
-              ? gt`Provider unavailable`
-              : `${gt`Supervised action with ${{ agent: selection.instanceId }}`}\n${action.instruction}`
-        }
+        description={description}
         onPress={() => {
-          if (!busy && available && ready && selection) {
-            void onStart({
-              id: action.id,
-              sourceRevision,
-              itemUpdatedAt: item.updatedAt,
-              modelSelection: selection,
-            }).finally(work.refresh);
-          }
+          if (busy || !available || !ready || !selection) return;
+          void Dialog.confirm({
+            title: action.label,
+            message: `${description}\n\n${action.instruction}`,
+            confirmText: gt`Run now`,
+            onConfirm: () => {
+              void onStart({
+                id: action.id,
+                sourceRevision,
+                itemUpdatedAt: item.updatedAt,
+                modelSelection: selection,
+              }).finally(work.refresh);
+            },
+          });
         }}
       />
     );
   });
 }
+
+function SnoozeOptions({
+  onSelect,
+  onCustom,
+  onCancel,
+}: {
+  readonly onSelect: (value: string) => void;
+  readonly onCustom: () => void;
+  readonly onCancel: () => void;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const locale = useFormattingLocale();
+  const [shown, setShown] = useState(() => resolveSnoozePresets(new Date(), { locale }, resolve));
+  return (
+    <ListSection title={gt`Snooze until`}>
+      {shown
+        .filter((option) => option.id !== "indefinite")
+        .map((option) => (
+          <ListActionRow
+            key={option.id}
+            label={option.label}
+            description={option.whenLabel}
+            icon="clock"
+            onPress={() => {
+              const now = new Date();
+              const choice = pickSnoozePreset({ shown, id: option.id, now });
+              if (choice) onSelect(choice.snoozedUntil);
+              else setShown(resolveSnoozePresets(now, { locale }, resolve));
+            }}
+          />
+        ))}
+      <ListActionRow
+        label={gt`Choose date and time`}
+        icon="calendar.badge.clock"
+        onPress={onCustom}
+      />
+      <ListActionRow label={gt`Cancel`} icon="xmark" onPress={onCancel} />
+    </ListSection>
+  );
+}
+
+type Priority = OpenItemsPreferences["priorities"][number]["priority"];
 
 function OpenItemRow({
   item,
@@ -359,6 +434,9 @@ function OpenItemRow({
   workStatus,
   needsReview,
   reviewLabel,
+  priority,
+  onPriority,
+  hideSource,
   onReviewed,
   relatedItems,
   overdue,
@@ -383,6 +461,9 @@ function OpenItemRow({
   readonly workStatus: OpenItemWorkStatus | null;
   readonly needsReview: boolean;
   readonly reviewLabel: string | null;
+  readonly priority: ReturnType<ReturnType<typeof useInboxFilters>["priorityFor"]> | undefined;
+  readonly onPriority: ((value: Priority | null) => void) | undefined;
+  readonly hideSource: boolean;
   readonly onReviewed: () => void;
   readonly relatedItems: (() => readonly OpenItem[]) | null;
   readonly overdue: boolean;
@@ -402,28 +483,37 @@ function OpenItemRow({
   const done = item.status === "done";
   const canMonitor = monitoringEnabled && canUpdate && !done && item.inProgressAt == null;
   const archived = item.archivedAt != null || item.snoozedUntil === OPEN_ITEM_ARCHIVE_UNTIL;
-  const source =
-    item.source?.kind === "custom" ? item.source.label : SOURCE_LABEL[item.source?.kind ?? "t3"];
+  const source = itemSourceLabel(item);
+  // The native title bar is one line. Keep longer subjects readable before opening More.
+  const longTitle = item.title.length > 32 || item.title.includes("\n");
   const sourceUrl = openItemSourceUrl(item);
   const linkHost = openItemLinkHost(item);
-  const snooze = () => {
-    const preset = resolveSnoozePreset({ kind: "at", day: "tomorrow", time: "09:00" }, new Date());
-    if (preset !== null) onUpdate({ snoozedUntil: preset.snoozedUntil });
-  };
-
+  const [showMore, setShowMore] = useState(false);
+  const [snooze, setSnooze] = useState<"presets" | "custom" | null>(null);
   const [showDetails, setShowDetails] = useState(false);
-  const [editingChecklist, setEditingChecklist] = useState<OpenItem | null>(null);
+  const [editingChecklist, setEditingChecklist] = useState<{
+    item: OpenItem;
+    steps: readonly string[];
+  } | null>(null);
   const canEditChecklist = checklistTemplates !== undefined && canUpdate && !done;
   const progress = item.checklist ? openItemChecklistProgress(item.checklist) : null;
   const closeDetails = () => {
     setShowDetails(false);
+    setShowMore(false);
+    setSnooze(null);
     setEditingChecklist(null);
     if (isCurrent()) onReviewed();
+  };
+  const saveSnooze = (snoozedUntil: string) => {
+    if (!isCurrent() || !canUpdate || busy || done) return;
+    onUpdate({ snoozedUntil, expectedUpdatedAt: item.updatedAt }, closeDetails);
   };
   const task = showDetails
     ? sourceTasks.find(
         (entry) =>
-          entry.environmentId === environmentId && entry.task.id === item.source?.scheduledTaskId,
+          entry.environmentId === environmentId &&
+          !entry.stale &&
+          entry.task.id === item.source?.scheduledTaskId,
       )?.task
     : undefined;
   const configured = task ? openItemSourceActions(item, task) : [];
@@ -453,9 +543,14 @@ function OpenItemRow({
     item.source && workActions.some((action) => action.recordGuard === "gmail-pdf")
       ? openItemPdfReceipt(item.source)
       : null;
+  const reminder = openItemReminder(pdf ? null : item.source);
+  const suggestedDueAt =
+    reminder.deadline && !item.dueAt && !item.repeat
+      ? openItemDueAtFromLocalDate(reminder.deadline)
+      : null;
   const excerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatTime(pdf.received) }} (part ${{ part: pdf.part }}).`
-    : item.source?.excerpt;
+    : reminder.text;
   const doneLabel = done ? gt`Reopen` : gt({ context: "button, mark an open item as done" })`Done`;
   const toggleDone = () => onUpdate({ status: done ? "open" : "done" });
   const openSource = (url: string) => {
@@ -463,11 +558,15 @@ function OpenItemRow({
       if (isCurrent()) Dialog.alert(gt`Could not open link`, url);
     });
   };
+  const priorityLabels = { now: gt`Now`, today: gt`Today`, low: gt`Can wait` };
   const status = (
     <>
-      {reviewLabel ? (
+      {priority?.showLabel &&
+      (priority.priority === "now" ||
+        priority.priority === "today" ||
+        priority.priority === "low") ? (
         <Text textRole="caption" className="text-primary-text">
-          {reviewLabel}
+          {priorityLabels[priority.priority]}
         </Text>
       ) : null}
       <WorkStatusLabel status={workStatus} />
@@ -504,6 +603,7 @@ function OpenItemRow({
   );
   const renderActions = () => {
     const actions: (ComponentProps<typeof ListActionRow> & { id: string })[] = [];
+    const secondary: typeof actions = [];
     const workThreadId = item.workThreadId;
     if (workThreadId != null) {
       actions.push({
@@ -530,6 +630,15 @@ function OpenItemRow({
         onPress: () => openSource(url),
       });
     }
+    if (sourceUrl && !includesSource) {
+      actions.push({
+        id: "source",
+        label: gt`Open in ${{ source }}`,
+        icon: "arrow.up.right",
+        description: linkHost ?? undefined,
+        onPress: () => openSource(sourceUrl),
+      });
+    }
     if (canUpdate) {
       actions.push({
         id: "completion",
@@ -548,11 +657,16 @@ function OpenItemRow({
                 icon: "clock",
                 onPress: () => onUpdate({ snoozedUntil: null }),
               }
-            : { id: "snooze", label: gt`Snooze`, icon: "clock", onPress: snooze },
+            : {
+                id: "snooze",
+                label: gt`Snooze`,
+                icon: "clock",
+                onPress: () => setSnooze("presets"),
+              },
         );
       }
       if (canMonitor && (archived || activeSource)) {
-        actions.push({
+        secondary.push({
           id: "archive",
           label: archived ? gt`Restore` : gt`Archive until activity`,
           icon: archived ? "arrow.uturn.backward" : "archivebox",
@@ -560,7 +674,7 @@ function OpenItemRow({
         });
       }
       if (snoozedUntilLabel === null && !inProgress) {
-        actions.push({
+        secondary.push({
           id: "in-progress",
           label: gt`In progress`,
           icon: "circle.dashed",
@@ -568,7 +682,7 @@ function OpenItemRow({
         });
       }
       if (inProgress || needsReview) {
-        actions.push({
+        secondary.push({
           id: "needs-me",
           label: gt`Move to Needs you`,
           icon: "bell.badge",
@@ -576,7 +690,7 @@ function OpenItemRow({
         });
       }
       if (inProgress) {
-        actions.push({
+        secondary.push({
           id: "waiting",
           label: gt`Waiting on others`,
           icon: "person.2",
@@ -585,34 +699,49 @@ function OpenItemRow({
       }
     }
     if (onOpenThread) {
-      actions.push({
+      secondary.push({
         id: "thread",
         label: gt`Open thread`,
         icon: "text.bubble",
         onPress: onOpenThread,
       });
     }
-    if (sourceUrl && !includesSource) {
-      actions.push({
-        id: "source",
-        label: gt`Open in ${{ source }}`,
-        icon: "arrow.up.right",
-        description: linkHost ?? undefined,
-        onPress: () => openSource(sourceUrl),
-      });
-    }
     if (canDismiss) {
-      actions.push({
+      secondary.push({
         id: "dismiss",
         label: gt({ context: "button, remove an open item from the list" })`Dismiss`,
         icon: "trash",
         tone: "danger",
-        onPress: onDismiss,
+        onPress: () =>
+          Dialog.confirm({
+            title: gt`Dismiss this item?`,
+            message: item.title,
+            confirmText: gt`Dismiss`,
+            destructive: true,
+            onConfirm: () => {
+              if (!isCurrent() || busy) return;
+              closeDetails();
+              onDismiss();
+            },
+          }),
       });
     }
-    if (actions.length === 0 && !inspectWork) return null;
+    if (actions.length === 0 && secondary.length === 0 && !inspectWork) return null;
+    const row = ({ id, onPress, ...action }: (typeof actions)[number]) => (
+      <ListActionRow
+        key={id}
+        {...action}
+        disabled={busy}
+        onPress={() => {
+          if (busy || !isCurrent()) return;
+          if (id !== "snooze" && id !== "dismiss") closeDetails();
+          onPress();
+        }}
+      />
+    );
     return (
       <ListSection>
+        {actions.map(row)}
         {inspectWork ? (
           <SourceWorkActions
             item={item}
@@ -634,17 +763,14 @@ function OpenItemRow({
             }}
           />
         ) : null}
-        {actions.map(({ id, onPress, ...action }) => (
+        {secondary.length > 0 ? (
           <ListActionRow
-            key={id}
-            {...action}
-            disabled={busy}
-            onPress={() => {
-              closeDetails();
-              if (!busy && isCurrent()) onPress();
-            }}
+            label={showMore ? gt`Show less` : gt`More`}
+            icon={showMore ? "chevron.up" : "ellipsis"}
+            onPress={() => setShowMore(!showMore)}
           />
-        ))}
+        ) : null}
+        {showMore ? secondary.map(row) : null}
       </ListSection>
     );
   };
@@ -653,9 +779,22 @@ function OpenItemRow({
       <CompactRow
         title={item.title}
         source={item.source}
-        sourceLabel={source}
+        sourceLabel={hideSource ? null : source}
         timestamp={item.createdAt}
-        status={status}
+        status={
+          <>
+            {reviewLabel ? (
+              <Text
+                accessibilityLabel={reviewLabel}
+                textRole="caption"
+                className="text-primary-text"
+              >
+                {reviewLabel === gt`New` ? "●" : reviewLabel}
+              </Text>
+            ) : null}
+            {status}
+          </>
+        }
         onPress={() => setShowDetails(true)}
         completion={
           canUpdate ? (
@@ -664,7 +803,7 @@ function OpenItemRow({
               accessibilityLabel={`${doneLabel}, ${item.title}`}
               accessibilityState={{ checked: done, disabled: busy, busy }}
               disabled={busy}
-              className="-mr-3 size-12 items-center justify-center rounded-full"
+              className="-mr-3 size-[44px] items-center justify-center rounded-full android:size-[48px]"
               onPress={toggleDone}
             >
               <SymbolView
@@ -676,9 +815,12 @@ function OpenItemRow({
           ) : null
         }
       />
-      {showDetails ? (
+      {snooze === "custom" ? (
+        <CustomSnoozeSheet onClose={() => setSnooze(null)} onSnooze={saveSnooze} />
+      ) : showDetails ? (
         <Sheet
-          title={source}
+          title={item.title}
+          expandedOnly
           onClose={closeDetails}
           dismissDisabled={!!editingChecklist && canEditChecklist}
         >
@@ -688,18 +830,23 @@ function OpenItemRow({
           >
             <View className="flex-row flex-wrap items-center gap-2">
               <View className="w-full flex-row items-baseline gap-3">
-                <Text
-                  selectable
-                  accessibilityRole="header"
-                  textRole="headline"
-                  className="min-w-0 flex-1 font-t3-medium"
-                >
-                  {item.title}
+                <Text textRole="footnote" className="min-w-0 flex-1 font-t3-medium">
+                  {source}
                 </Text>
+                {reviewLabel ? (
+                  <Text textRole="caption" className="text-primary-text">
+                    {reviewLabel}
+                  </Text>
+                ) : null}
                 <Text textRole="caption" className="text-foreground-muted">
                   <RelativeTime timestamp={item.createdAt} />
                 </Text>
               </View>
+              {longTitle || showMore || !canUpdate ? (
+                <Text selectable textRole="headline" className="w-full">
+                  {item.title}
+                </Text>
+              ) : null}
               {status}
               {item.watch ? (
                 <Text selectable textRole="footnote" className="w-full">
@@ -716,15 +863,60 @@ function OpenItemRow({
                   {excerpt}
                 </Text>
               ) : null}
+              {reminder.deadline ? (
+                <Text
+                  textRole="footnote"
+                  className="w-full"
+                >{gt`Source deadline ${{ date: reminder.deadline }}`}</Text>
+              ) : null}
+              {suggestedDueAt && canUpdate && !done && !archived ? (
+                <Button
+                  size="compact"
+                  label={gt`Use as due date`}
+                  disabled={busy}
+                  onPress={() => {
+                    if (isCurrent() && !busy)
+                      onUpdate({ dueAt: suggestedDueAt, expectedUpdatedAt: item.updatedAt });
+                  }}
+                />
+              ) : null}
             </View>
-            {editingChecklist && canEditChecklist ? (
+            {onPriority && priority && !snooze && !editingChecklist ? (
+              <View className="gap-2">
+                <Text textRole="footnote" className="text-foreground-muted">{gt`Priority`}</Text>
+                <View className="flex-row flex-wrap gap-2">
+                  {(["now", "today", "low"] as const).map((value) => (
+                    <Chip
+                      key={value}
+                      label={priorityLabels[value]}
+                      size="large"
+                      selected={priority.priority === value}
+                      onPress={() =>
+                        onPriority(priority.isManual && priority.priority === value ? null : value)
+                      }
+                    />
+                  ))}
+                  {priority.isManual ? (
+                    <Chip label={gt`Auto`} size="large" onPress={() => onPriority(null)} />
+                  ) : null}
+                </View>
+              </View>
+            ) : null}
+            {snooze === "presets" ? (
+              <SnoozeOptions
+                onSelect={saveSnooze}
+                onCustom={() => setSnooze("custom")}
+                onCancel={() => setSnooze(null)}
+              />
+            ) : editingChecklist && canEditChecklist ? (
               <ChecklistEditor
-                original={editingChecklist}
+                original={editingChecklist.item}
+                initialSteps={editingChecklist.steps}
                 templates={checklistTemplates}
-                stale={editingChecklist.updatedAt !== item.updatedAt}
+                stale={editingChecklist.item.updatedAt !== item.updatedAt}
                 busy={busy}
                 onSave={(checklist) =>
-                  onUpdate({ checklist, expectedUpdatedAt: editingChecklist.updatedAt }, () =>
+                  onUpdate({ checklist, expectedUpdatedAt: editingChecklist.item.updatedAt }, () =>
                     setEditingChecklist(null),
                   )
                 }
@@ -735,10 +927,15 @@ function OpenItemRow({
                 {renderActions()}
                 <ItemChecklist
                   checklist={item.checklist}
+                  suggestions={
+                    snoozedUntilLabel === null
+                      ? configured.filter((action) => action.kind === "checklist")
+                      : []
+                  }
                   busy={busy}
                   {...(canEditChecklist
                     ? {
-                        onEdit: () => setEditingChecklist(item),
+                        onEdit: (steps) => setEditingChecklist({ item, steps }),
                         onChange: (checklist) =>
                           onUpdate({ checklist, expectedUpdatedAt: item.updatedAt }),
                       }
@@ -777,7 +974,24 @@ function SourceHealthRow({
   readonly onOpenThread: ReturnType<typeof useOpenLinkedThread>;
 }) {
   const gt = useGT();
-  const { task } = source;
+  const resolve = useMessages();
+  const { task, environmentId } = source;
+  const { isCurrent } = useOpenItemsActions();
+  const canRun = useAtomValue(serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId));
+  const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
+    label: "scheduled task run",
+    reportFailure: false,
+  });
+  const [starting, setStarting] = useState(false);
+  const scan = async () => {
+    if (!isCurrent() || source.stale || !canRun || starting) return;
+    setStarting(true);
+    const result = await runNow({ environmentId, input: { id: task.id } });
+    setStarting(false);
+    if (isCurrent()) reportFailure(gt`Could not start scan`, result);
+  };
+  const visible = useHomeRouteVisible();
+  const now = useNowMinuteMs(visible && task.enabled && task.nextRunAt !== null);
   const threadId = task.threadId === null ? null : ThreadId.make(task.threadId);
   const status = !task.enabled
     ? gt`Off`
@@ -807,12 +1021,9 @@ function SourceHealthRow({
             <RelativeTime timestamp={task.lastRunAt} />
           </>
         ) : null}
-        {task.enabled && task.nextRunAt !== null ? (
-          <>
-            {" · "}
-            {gt`Next run`} <RelativeTime timestamp={task.nextRunAt} />
-          </>
-        ) : null}
+        {task.enabled && task.nextRunAt !== null
+          ? ` · ${formatNextScheduledTaskRun(task.nextRunAt, now, resolve)}`
+          : null}
       </Text>
       {task.lastRunStatus === "failed" && task.lastRunError !== null ? (
         <Text textRole="footnote" className="text-foreground-muted" numberOfLines={3}>
@@ -824,16 +1035,25 @@ function SourceHealthRow({
           {gt`Check that the source CLIs are installed and signed in.`}
         </Text>
       ) : null}
-      {threadId !== null ? (
-        <View className="flex-row">
-          <Button
-            size="compact"
-            tone="text"
-            label={gt`Open thread`}
-            onPress={() => onOpenThread({ environmentId: source.environmentId, threadId })}
+      <View className="-mx-4">
+        {task.enabled && canRun ? (
+          <ListActionRow
+            icon="play"
+            label={gt`Run scan now`}
+            disabled={
+              starting || source.stale || task.lastRunStatus === "running" || !!task.blockedByPolicy
+            }
+            onPress={() => void scan()}
           />
-        </View>
-      ) : null}
+        ) : null}
+        {threadId !== null ? (
+          <ListActionRow
+            icon="text.bubble"
+            label={gt`Open thread`}
+            onPress={() => onOpenThread({ environmentId, threadId })}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -850,23 +1070,13 @@ function SourcesSection({
   const gt = useGT();
   const navigation = useNavigation();
   const { isCurrent, openThread } = useOpenItemsActions();
-  const runNow = useAtomCommand(serverEnvironment.runScheduledTaskNow, {
-    label: "scheduled task run",
-    reportFailure: false,
-  });
-  const [refreshing, setRefreshing] = useState(false);
-  const enabledSources = sources.filter((source) => source.task.enabled);
-  const refresh = async () => {
+  const registry = use(RegistryContext);
+  const refresh = () => {
     if (!isCurrent()) return;
-    setRefreshing(true);
-    const results = await Promise.all(
-      enabledSources.map((source) =>
-        runNow({ environmentId: source.environmentId, input: { id: source.task.id } }),
-      ),
-    );
-    setRefreshing(false);
-    if (!isCurrent()) return;
-    for (const result of results) reportFailure(gt`Could not refresh open items`, result);
+    for (const environmentId of new Set(sources.map((source) => source.environmentId))) {
+      registry.refresh(serverEnvironment.openItemsLive({ environmentId, input: {} }));
+      registry.refresh(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+    }
   };
 
   const openTasks = () => openSettings(navigation, "SettingsScheduledTasks");
@@ -894,14 +1104,13 @@ function SourcesSection({
           ) : null}
         </View>
       ))}
-      <View className="flex-row flex-wrap gap-2 border-t border-border-subtle px-4 py-3">
-        <Button
-          size="compact"
-          label={gt`Refresh`}
-          disabled={refreshing || enabledSources.length === 0}
-          onPress={() => void refresh()}
-        />
-        <Button size="compact" tone="text" label={gt`Settings`} onPress={openTasks} />
+      <View className="flex-row border-t border-border-subtle">
+        <View className="flex-1">
+          <ListActionRow icon="arrow.clockwise" label={gt`Refresh`} onPress={refresh} />
+        </View>
+        <View className="flex-1">
+          <ListActionRow icon="gearshape" label={gt`Settings`} onPress={openTasks} />
+        </View>
       </View>
     </ListSection>
   );
@@ -1030,6 +1239,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     transitions,
     environmentIdByItem,
     environmentIdByTransition,
+    preferenceEnvironments,
     inboxEnvironments,
     monitoringEnvironments,
     checklistTemplates,
@@ -1047,8 +1257,21 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     environmentThreadShells.threadShellsAtom,
     visible,
   ).filter((thread) => environmentIds.includes(thread.environmentId));
-  const now = useOpenItemsClock(items, (clock) => nextThreadWake(threads, clock));
-  const inbox = useInboxFilters(environmentIds, items, environmentIdByItem, now);
+  const preferences = useAtomValueWhileVisible(
+    serverEnvironment.openItemsPreferencesAcross(JSON.stringify(preferenceEnvironments)),
+    visible,
+  );
+  const now = useOpenItemsClock(items, (clock) => {
+    let wake = nextThreadWake(threads, clock);
+    for (const state of preferences.values()) {
+      for (const value of state.priorities.values()) {
+        const expiry = value.updatedAt + OPEN_ITEM_PRIORITY_TTL_MS;
+        if (expiry > clock.getTime()) wake = Math.min(wake, expiry);
+      }
+    }
+    return wake;
+  });
+  const inbox = useInboxFilters(environmentIds, items, environmentIdByItem, now, preferences);
   const { selected, source: filter, filtered: visibleItems, scoped } = inbox;
   const sourceTasks =
     selected === null ? allSources : allSources.filter((entry) => entry.environmentId === selected);
@@ -1105,6 +1328,13 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   const workStatusOf = (item: OpenItem) =>
     openItemWorkStatus(workThreadFor(item), item.workThreadId != null || item.workRevision != null);
   const groups = openItemSections(visibleItems, now, { workStatusOf });
+  const priorities = new Map(groups.needsMe.map((item) => [item, inbox.priorityFor(item)]));
+  const needsMe =
+    preferences.size === 0
+      ? groups.needsMe
+      : OPEN_ITEM_PRIORITY_ORDER.flatMap((priority) =>
+          groups.needsMe.filter((item) => priorities.get(item)?.priority === priority),
+        );
   const visibleInProgressThreadKeys = new Set<string>();
   for (const item of groups.inProgress) {
     const workThread = workThreadFor(item);
@@ -1123,7 +1353,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       !visibleInProgressThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
   );
   const brief = showBriefing
-    ? openItemDailyBriefing(visibleItems, now, { workStatusOf, changeOf: inbox.review })
+    ? openItemDailyBriefing(visibleItems, now, {
+        workStatusOf,
+        changeOf: inbox.review,
+        priorityOf: (item) => priorities.get(item)?.priority ?? null,
+      })
     : null;
   const sections = brief
     ? [
@@ -1135,11 +1369,19 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         { key: "completed", title: gt`Completed yesterday`, items: brief.completed },
       ]
     : [
-        { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
+        { key: "needs-me", title: gt`Needs you`, items: needsMe },
         { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
         { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
         { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
-        { key: "done-today", title: gt`Done today`, items: groups.doneToday },
+        inbox.tab === "done"
+          ? {
+              key: "done",
+              title: gt`Done`,
+              items: [...visibleItems].sort(
+                (a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!),
+              ),
+            }
+          : { key: "done-today", title: gt`Done today`, items: groups.doneToday },
       ];
   const sourceFilters = SOURCE_FILTERS.filter((value) => {
     if (value === "all" || value === filter) return true;
@@ -1206,6 +1448,12 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   return (
     <OpenItemsPage headerTrailing={headerTrailing} filterMenu={filterMenu} actions={actions}>
       {inbox.saveSheet}
+      {[...preferences.values()].some((state) => state.failed) ? (
+        <Text
+          accessibilityRole="alert"
+          className="px-4 text-danger-foreground"
+        >{gt`Could not load inbox preferences.`}</Text>
+      ) : null}
       {visible && enhanced && canAdd && tool !== "search" && tool?.environmentId === selected ? (
         <OpenItemCapture
           key={selected}
@@ -1237,12 +1485,19 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       ) : null}
       {environmentIds.length > 1 && inbox.hostLabel ? (
         <View className="self-start pt-2">
-          <Chip label={inbox.hostLabel} selected trailingIcon="xmark" onPress={inbox.clearHost} />
+          <Chip
+            size="large"
+            label={inbox.hostLabel}
+            selected
+            trailingIcon="xmark"
+            onPress={inbox.clearHost}
+          />
         </View>
       ) : null}
       {showBriefing ? (
         <View className="self-start pt-2">
           <Chip
+            size="large"
             label={gt`Daily briefing`}
             selected
             trailingIcon="xmark"
@@ -1253,6 +1508,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       {activeFilter ? (
         <View className="self-start pt-2">
           <Chip
+            size="large"
             label={activeFilter}
             selected
             trailingIcon="xmark"
@@ -1281,9 +1537,24 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
           ))}
         </ItemSection>
       ) : null}
-      {sections.map((section) =>
-        section.items.length === 0 ? null : (
-          <ItemSection key={section.key} title={section.title} count={section.items.length}>
+      {sections.map((section) => {
+        const first = section.items[0];
+        if (!first) return null;
+        const sharedSource =
+          section.items.length > 1 &&
+          section.items.every(
+            (item) =>
+              environmentIdByItem.get(item) === environmentIdByItem.get(first) &&
+              openItemSourceKey(item) === openItemSourceKey(first),
+          );
+        return (
+          <ItemSection
+            key={section.key}
+            initiallyCollapsed={section.key === "changed" || section.key === "completed"}
+            title={section.title}
+            count={section.items.length}
+            source={sharedSource ? itemSourceLabel(first) : undefined}
+          >
             {section.items.map((item) => {
               const environmentId = environmentIdByItem.get(item)!;
               const threadId = item.threadId;
@@ -1312,6 +1583,20 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   workStatus={workStatusOf(item)}
                   needsReview={groups.needsReview.has(item)}
                   reviewLabel={inbox.reviewLabel(item)}
+                  priority={preferences.has(environmentId) ? priorities.get(item) : undefined}
+                  onPriority={
+                    preferences.get(environmentId)?.writable
+                      ? (priority) => {
+                          if (isCurrent())
+                            void inbox.change(environmentId, {
+                              kind: "priority",
+                              id: item.id,
+                              priority,
+                            });
+                        }
+                      : undefined
+                  }
+                  hideSource={sharedSource}
                   onReviewed={() => inbox.markReviewed(item)}
                   relatedItems={
                     inboxEnvironments.has(environmentId)
@@ -1368,8 +1653,8 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
               );
             })}
           </ItemSection>
-        ),
-      )}
+        );
+      })}
       {failure !== null ? (
         <Text accessibilityRole="alert" className="px-4 text-danger-foreground">
           {formatEnvironmentQueryError(failure, resolve)}
@@ -1382,8 +1667,14 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         sections.every((section) => section.items.length === 0) ? (
         <EmptyState
           variant="plain"
-          title={showBriefing ? gt`Nothing in today’s briefing` : gt`Nothing open`}
-          detail={gt`Items that need follow-up appear here.`}
+          title={
+            activeFilter
+              ? gt`No items match these filters`
+              : showBriefing
+                ? gt`Nothing in today’s briefing`
+                : gt`Nothing open`
+          }
+          detail={activeFilter ? undefined : gt`Items that need follow-up appear here.`}
         />
       ) : null}
       {!activeFilter && !showBriefing ? (

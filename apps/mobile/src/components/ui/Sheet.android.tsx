@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { View } from "react-native";
+import { Modal, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FormSheet } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
 import { AppBar } from "./AppBar";
@@ -10,9 +11,36 @@ import { SheetOpenContext } from "./SheetOpenContext";
 import type { SheetProps } from "./Sheet.types";
 export type { SheetProps } from "./Sheet.types";
 
+// A Material sheet can consume a downward fling from the scroll view and dismiss mid-read.
+function ExpandedSheet(props: SheetProps) {
+  const insets = useSafeAreaInsets();
+  const close = () => {
+    if (!props.dismissDisabled) props.onClose();
+  };
+  return (
+    <Modal
+      animationType="slide"
+      onRequestClose={close}
+      statusBarTranslucent
+      navigationBarTranslucent
+    >
+      <View className="flex-1 bg-header" style={{ paddingTop: insets.top }}>
+        <AppBar
+          sheet
+          title={props.title}
+          onClose={props.dismissDisabled ? undefined : close}
+          hideBottomBorder
+        />
+        <ScreenContent>{props.children}</ScreenContent>
+      </View>
+    </Modal>
+  );
+}
+
 export function Sheet(props: SheetProps) {
   const containerStyle = useResolveClassNames("bg-header");
   const [isOpen, setIsOpen] = useState(true);
+  if (props.expandedOnly) return <ExpandedSheet {...props} />;
   return (
     <FormSheet
       isOpen={isOpen}

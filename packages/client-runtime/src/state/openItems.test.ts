@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Assert against the runtime’s local calendar and time zone.
 import { EnvironmentId, OpenItemId, ScheduledTaskId, type OpenItem } from "@t3tools/contracts";
+import { mSource } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -8,6 +9,8 @@ import {
   openItemDailyBriefing,
   openItemChecklistFromSteps,
   openItemChecklistProgress,
+  openItemReminder,
+  openItemSuggestedChecklists,
   openItemReviewRevision,
   openItemWatchSources,
   parseOpenItemCapture,
@@ -24,6 +27,32 @@ import {
   openItemsWeek,
   nextThreadWake,
 } from "./openItems.ts";
+
+it("previews only a concrete scanner deadline and leaves uncertain source text intact", () => {
+  const excerpt = "Check your bill. first_seen: 2026-12-10 | deadline: ";
+  const read = (date: string) => openItemReminder({ kind: "custom", excerpt: excerpt + date });
+  expect(read("none stated")).toEqual({ text: "Check your bill.", deadline: null });
+  expect(read("2026-12-21")).toEqual({ text: "Check your bill.", deadline: "2026-12-21" });
+  for (const date of ["2026-02-29", "maybe next Friday", "2026-12-21 at noon"]) {
+    expect(read(date)).toEqual({ text: excerpt + date, deadline: null });
+  }
+  expect(openItemReminder({ kind: "jira", excerpt: excerpt + "none stated" }).text).toBe(
+    excerpt + "none stated",
+  );
+});
+
+it("suggests a checklist only for a matching word in the title", () => {
+  for (const [title, id] of [
+    ["Cancel a TRIAL", "subscription"],
+    ["Prepare for a checkup", "appointment"],
+    ["Check the invoice", "bill"],
+  ] as const) {
+    const suggestions = openItemSuggestedChecklists(title, mSource);
+    expect(suggestions.map((entry) => entry.id)).toEqual([id]);
+    expect(suggestions[0]?.steps).toHaveLength(3);
+  }
+  expect(openItemSuggestedChecklists("Review billboard artwork", mSource)).toEqual([]);
+});
 
 const local = (...parts: [number, number, number, number?, number?]) =>
   new Date(parts[0], parts[1] - 1, parts[2], parts[3] ?? 0, parts[4] ?? 0);
@@ -94,7 +123,8 @@ it("briefs by local day and keeps dormant items and unrelated closures out of to
   expect(brief.waiting).toEqual([waiting]);
   expect(brief.agents).toEqual([agent]);
   expect(brief.completed).toEqual([closed]);
-  expect(brief.changed).toEqual([waiting]);
+  expect(brief.changed).toEqual([]);
+  expect(brief.commitments).not.toContain(due);
   expect(brief.commitments).toContain(later);
   expect(brief.commitments).not.toContain(waiting);
 });

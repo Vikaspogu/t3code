@@ -1,4 +1,9 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  OPEN_ITEM_VIEW_LIMIT,
+  type EnvironmentId,
+  type OpenItemSavedView,
+} from "@t3tools/contracts";
+import { savedViewsKey, SavedViews, type InboxPreferences } from "../../state/openItemsPreferences";
 import { Schema } from "effect";
 import { useGT } from "gt-react";
 import { SlidersHorizontalIcon, Trash2Icon } from "lucide-react";
@@ -15,17 +20,7 @@ import { notificationHoursKey, OpenItemNotificationHours } from "./openItemNotif
 import type { OpenItemsSourceFilter } from "./openItemsBoard.logic";
 import type { OpenItemsTab } from "./OpenItemsWorkbench";
 
-const SavedViews = Schema.Array(
-  Schema.Struct({
-    name: Schema.String,
-    source: Schema.String,
-    tab: Schema.Literals(["needs-you", "in-progress", "waiting", "done"]),
-    deadline: Schema.Literals(["all", "now", "today", "upcoming", "undated"]),
-    changes: Schema.Literals(["all", "new", "changed"]),
-  }),
-);
-type SavedView = (typeof SavedViews.Type)[number];
-export type InboxFilters = Pick<SavedView, "deadline" | "changes"> & {
+export type InboxFilters = Pick<OpenItemSavedView, "deadline" | "changes"> & {
   readonly environmentId: EnvironmentId | null;
 };
 export const DEFAULT_INBOX_FILTERS: InboxFilters = {
@@ -116,6 +111,7 @@ function NotificationHours({ owner }: { readonly owner: EnvironmentId }) {
 }
 
 export function OpenItemViews({
+  preferences,
   environmentIds,
   filters,
   source,
@@ -124,6 +120,7 @@ export function OpenItemViews({
   onChange,
   onReview,
 }: {
+  readonly preferences: InboxPreferences;
   readonly environmentIds: readonly EnvironmentId[];
   readonly filters: InboxFilters;
   readonly source: OpenItemsSourceFilter;
@@ -132,7 +129,7 @@ export function OpenItemViews({
   readonly onChange: (
     filters: InboxFilters,
     source: OpenItemsSourceFilter,
-    tab: OpenItemsTab,
+    tab: OpenItemSavedView["tab"],
   ) => void;
   readonly onReview: (() => void) | undefined;
 }) {
@@ -141,11 +138,14 @@ export function OpenItemViews({
   const [name, setName] = useState("");
   const owner =
     filters.environmentId ?? (environmentIds.length === 1 ? environmentIds[0] : undefined);
-  const [views, setViews] = useLocalStorage<typeof SavedViews.Type, typeof SavedViews.Type>(
-    `t3code:open-items:views:v1:${owner ?? ""}`,
+  const [local, setViews] = useLocalStorage<typeof SavedViews.Type, typeof SavedViews.Type>(
+    savedViewsKey(owner ?? ""),
     [],
     SavedViews,
   );
+  const shared = owner ? preferences.synced.get(owner) : undefined;
+  const views = shared ? (shared.data?.views ?? []) : local;
+  const writable = shared?.writable ?? true;
   const identities = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
   const hostLabel = (id: EnvironmentId) => {
     const entry = identities.find((host) => host.environmentId === id);
@@ -173,7 +173,11 @@ export function OpenItemViews({
     .filter(Boolean)
     .join(", ");
   const canSave =
-    owner !== undefined && name.trim() !== "" && !views.some((view) => view.name === name.trim());
+    writable &&
+    views.length < OPEN_ITEM_VIEW_LIMIT &&
+    owner !== undefined &&
+    name.trim() !== "" &&
+    !views.some((view) => view.name === name.trim());
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -307,9 +311,14 @@ export function OpenItemViews({
                       <Button
                         size="icon-xs"
                         variant="ghost-muted"
+                        disabled={!writable}
                         aria-label={gt`Delete view ${{ name: view.name }}`}
                         onClick={() =>
-                          setViews((current) => current.filter((entry) => entry.name !== view.name))
+                          shared
+                            ? void preferences.save(owner, { kind: "deleteView", view })
+                            : setViews((current) =>
+                                current.filter((entry) => entry.name !== view.name),
+                              )
                         }
                       >
                         <Trash2Icon aria-hidden />
@@ -329,6 +338,12 @@ export function OpenItemViews({
                       deadline: filters.deadline,
                       changes: filters.changes,
                     };
+                    if (shared) {
+                      void preferences.save(owner, { kind: "saveView", view }).then((ok) => {
+                        if (ok) setName("");
+                      });
+                      return;
+                    }
                     setViews((current) =>
                       current.some((entry) => entry.name === view.name)
                         ? current
@@ -340,6 +355,7 @@ export function OpenItemViews({
                   <Input
                     size="sm"
                     value={name}
+                    disabled={!writable}
                     maxLength={64}
                     placeholder={gt`View name`}
                     aria-label={gt`View name`}

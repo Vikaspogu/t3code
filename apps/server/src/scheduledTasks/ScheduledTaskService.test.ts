@@ -12,6 +12,7 @@ import {
   RunId,
   ScheduledTaskError,
   ScheduledTaskId,
+  scheduledTaskForClient,
   type ScheduledTaskUpsertInput,
   SecretRef,
   ThreadId,
@@ -2900,6 +2901,7 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       assert.deepEqual((yield* service.list()).tasks, [task]);
       assert.deepEqual(task.openItemsSources, []);
       assert.strictEqual(task.openItemsCustomRevision, 1);
+      assert.strictEqual(scheduledTaskForClient(task, {}), task);
       const saved = task.openItemsCustomSources?.[0];
       assert.isDefined(saved);
       assert.deepEqual(saved, { ...customSource, id: saved.id });
@@ -2929,6 +2931,7 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       const renamed = { ...saved, label: "Renamed" };
       const actions = [
         { kind: "work", id: "draft", label: "Draft reply", instruction: "Prepare a reply." },
+        { kind: "checklist", id: "verify", label: "Verify", steps: ["Check the date"] },
       ] as const;
       const builtins = [{ source: "jira", actions }] as const;
       const { task: mixed } = yield* service.upsert({
@@ -2938,9 +2941,37 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       });
       assert.deepEqual(mixed.openItemsSourceActions, builtins);
       assert.deepEqual((yield* service.list()).tasks, [mixed]);
-      assert.deepEqual(mixed.openItemsCustomSources, [{ ...renamed, actions }]);
       assert.deepEqual(mixed.openItemsSources, ["jira"]);
       assert.strictEqual(mixed.openItemsCustomRevision, 2);
+      assert.strictEqual(scheduledTaskForClient(mixed, { acceptChecklistActions: true }), mixed);
+      const legacy = scheduledTaskForClient(mixed, {});
+      assert.strictEqual(legacy.openItemsCustomRevision, 0);
+      const { openItemsCustomSources: custom, ...builtInOnly } = mixed;
+      assert.strictEqual(
+        scheduledTaskForClient({ ...builtInOnly, openItemsCustomRevision: 0 }, {})
+          .openItemsCustomRevision,
+        Number.MAX_SAFE_INTEGER,
+      );
+      assert.deepEqual(scheduledTaskForClient(builtInOnly, {}).openItemsSourceActions, [
+        { ...builtins[0], actions: [actions[0]] },
+      ]);
+      assert.deepEqual(
+        scheduledTaskForClient({ ...mixed, openItemsCustomSources: [saved] }, {})
+          .openItemsCustomSources,
+        [saved],
+      );
+      assert.deepEqual(custom, [{ ...renamed, actions }]);
+      assert.deepEqual(legacy.openItemsCustomSources?.[0]?.actions, [actions[0]]);
+      assert.deepEqual(legacy.openItemsSourceActions?.[0]?.actions, [actions[0]]);
+      yield* service
+        .upsert({
+          ...input,
+          openItemsCustomSources: legacy.openItemsCustomSources,
+          openItemsSourceActions: legacy.openItemsSourceActions,
+          openItemsCustomRevision: legacy.openItemsCustomRevision,
+        })
+        .pipe(Effect.flip);
+      assert.deepEqual((yield* service.list()).tasks, [mixed]);
       assert.deepEqual(yield* claims, []);
       yield* Deferred.succeed(finishLaunch, undefined);
       yield* TestClock.adjust(0);
@@ -2948,6 +2979,8 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       yield* Fiber.join(running);
       yield* service.upsert(edit).pipe(Effect.flip);
 
+      // An extra scan between scheduled runs must leave the next automatic scan in place.
+      yield* TestClock.adjust("10 seconds");
       // Once the verified send has begun, an edit must not commit until it is queued.
       const run = yield* service.runNow({ id: mixed.id }).pipe(Effect.forkChild);
       yield* Deferred.await(sending);
@@ -2957,7 +2990,7 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       yield* TestClock.adjust(0);
       assert.isUndefined(clear.pollUnsafe());
       yield* Deferred.succeed(queued, undefined);
-      yield* Fiber.join(run);
+      assert.strictEqual((yield* Fiber.join(run)).task.nextRunAt, mixed.nextRunAt);
       yield* Fiber.join(clear);
       const [cleared] = (yield* service.list()).tasks;
       assert.isDefined(cleared);
