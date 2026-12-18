@@ -1,6 +1,7 @@
 import type { AnyRouter } from "@tanstack/react-router";
 import { openItemsEnvironmentIds } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { getMessages, mSource, msg } from "gt-react";
 import { InboxIcon } from "lucide-react";
@@ -32,6 +33,8 @@ import {
 } from "../../threadNotifications";
 import { toastManager } from "../ui/toast";
 import {
+  BriefingTime,
+  briefingTimeKey,
   delayedKey,
   DelayedIds,
   nextOpenItemDelivery,
@@ -51,6 +54,127 @@ import {
 const DEFAULT_BATCH_DELAY_MS = 1_500;
 
 type ToastId = ReturnType<typeof toastManager.add>;
+
+const BriefedDay = Schema.NullOr(Schema.String);
+
+function watchBriefing(environmentId: EnvironmentId, router: AnyRouter) {
+  const key = briefingTimeKey(environmentId);
+  const sent = `t3code:open-items:briefing-sent:v1:${environmentId}`;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let toast: ToastId | null = null;
+  let desktop: Notification | null = null;
+  const closePresented = () => {
+    if (toast !== null) toastManager.close(toast);
+    toast = null;
+    desktop?.close();
+    desktop = null;
+  };
+  const cancel = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    closePresented();
+  };
+  const open = () => {
+    const { pathname, search } = router.state.location;
+    void router.navigate({
+      to: "/open-items",
+      search: { ...(pathname === "/open-items" ? search : {}), briefing: environmentId },
+    });
+  };
+  const hours = () =>
+    readLocalStorageValue(notificationHoursKey(environmentId), null, OpenItemNotificationHours);
+  const schedule = () => {
+    const time = readLocalStorageValue(key, null, BriefingTime);
+    if (time === null) return;
+    const now = new Date();
+    const due = new Date(now);
+    const setTime = () => due.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
+    setTime();
+    if (nextOpenItemDelivery(hours(), due) <= now.getTime()) {
+      due.setDate(due.getDate() + 1);
+      setTime();
+    }
+    const opening = nextOpenItemDelivery(hours(), due);
+    const day = new Date(opening).toDateString();
+    const handle = setTimeout(() => void notify(handle, day), Math.max(0, opening - now.getTime()));
+    timer = handle;
+  };
+  const notify = async (handle: ReturnType<typeof setTimeout>, day: string) => {
+    const m = await getMessages().catch(() => mSource);
+    const show = () => {
+      if (timer !== handle) return;
+      closePresented();
+      const now = new Date();
+      if (
+        now.toDateString() !== day ||
+        nextOpenItemDelivery(hours(), now) > now.getTime() ||
+        readLocalStorageValue(sent, null, BriefedDay) === day
+      )
+        return;
+      const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
+      const title = m(msg("Daily briefing"));
+      const description = m(msg("Open today’s summary."));
+      const looking = document.visibilityState === "visible" && document.hasFocus();
+      if (looking && inAppNotificationsEnabled) {
+        const id = toastManager.add({
+          type: "info",
+          title,
+          description,
+          data: { hideCopyButton: true },
+          onRemove: () => {
+            if (toast === id) toast = null;
+          },
+          actionProps: {
+            children: m(msg({ context: "verb, opens the Open items page" })`View`),
+            onClick: () => {
+              if (toast === id) open();
+            },
+          },
+        });
+        toast = id;
+      } else if (
+        !looking &&
+        hasDesktopNotifications(notificationMode) &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        try {
+          const notification = new Notification(title, { body: description, silent: true });
+          desktop = notification;
+          notification.addEventListener("close", () => {
+            if (desktop === notification) desktop = null;
+          });
+          notification.addEventListener("click", () => {
+            if (desktop !== notification) return;
+            notification.close();
+            window.focus();
+            void window.desktopBridge?.revealWindow().catch(() => undefined);
+            open();
+          });
+        } catch {
+          return;
+        }
+      } else return;
+      writeLocalStorageValue(sent, day, null, BriefedDay);
+    };
+    // Several tabs can reach the reminder together. Plain HTTP hosts may not offer Web Locks.
+    if (navigator.locks) await navigator.locks.request(key, show).catch(() => undefined);
+    else show();
+    if (timer === handle) schedule();
+  };
+  const reset = () => {
+    cancel();
+    schedule();
+  };
+  const stopTime = subscribeLocalStorageKey(key, reset);
+  const stopHours = subscribeLocalStorageKey(notificationHoursKey(environmentId), reset);
+  schedule();
+  return () => {
+    cancel();
+    stopTime();
+    stopHours();
+  };
+}
 
 interface PendingArrival {
   readonly key: string;
@@ -293,6 +417,7 @@ export function startOpenItemsNotifications(
   const watchEnvironment = (environmentId: EnvironmentId): (() => void) => {
     const atom = serverEnvironment.openItemsLive({ environmentId, input: {} });
     let watching = true;
+    let stopBriefing: (() => void) | undefined;
     let known: Map<string, number> | null = null;
     const unsubscribeHours = subscribeLocalStorageKey(
       notificationHoursKey(environmentId),
@@ -301,7 +426,13 @@ export function startOpenItemsNotifications(
     const unsubscribe = registry.subscribe(
       atom,
       (result) => {
-        if (!watching || !AsyncResult.isSuccess(result)) return;
+        if (!watching) return;
+        if (!AsyncResult.isSuccess(result)) {
+          stopBriefing?.();
+          stopBriefing = undefined;
+          return;
+        }
+        stopBriefing ??= watchBriefing(environmentId, router);
         const items = result.value.items;
         const baseline = known === null;
         const deferred = baseline
@@ -370,6 +501,7 @@ export function startOpenItemsNotifications(
     );
     return () => {
       watching = false;
+      stopBriefing?.();
       unsubscribeHours();
       unsubscribe();
     };

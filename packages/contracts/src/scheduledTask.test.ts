@@ -5,6 +5,8 @@ import {
   LEGACY_OPEN_ITEMS_SOURCES,
   OPEN_ITEM_REPORT_MAX_CHECKS,
   OpenItemReportInput,
+  OpenItemReportSourceStatus,
+  OpenItemsPreviewRequest,
   OpenItemUpdateInput,
   OpenItemSourceActions,
   OpenItem,
@@ -20,6 +22,55 @@ import {
 import { ScheduledTaskId } from "./baseSchemas.ts";
 const decodeOpenItem = Schema.decodeSync(OpenItem);
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+
+it("limits prompt comparisons to an explicit preview and strips unrelated record data", () => {
+  const decode = Schema.decodeUnknownSync(OpenItemsPreviewRequest);
+  const example = { title: "Check the invoice", direction: "needs_me", excerpt: "Due today" };
+  const compare = (count: number, confirmed = true) =>
+    decode({
+      modelSelection: { instanceId: "test", model: "test" },
+      runtimeMode: "approval-required",
+      confirmed,
+      history: {
+        prompt: "Only urgent requests",
+        examples: Array.from({ length: count }, () => ({
+          ...example,
+          checklist: { notes: "private" },
+          url: "https://example.test",
+        })),
+      },
+    });
+  const result = compare(50);
+  expect("history" in result && result.history?.examples[0]).toEqual(example);
+  expect(() => compare(51)).toThrow();
+  expect(() => compare(0)).toThrow();
+  expect(() => compare(1, false)).toThrow();
+});
+
+it("keeps optional scan summaries bounded and rejects contact details and invalid counts", () => {
+  const parse = Schema.decodeUnknownSync(OpenItemReportSourceStatus);
+  const legacy = { source: "slack", status: "ok" };
+  expect(parse(legacy)).toEqual(legacy);
+  const sample = { title: "A status update", reason: "informational" };
+  const scan = {
+    examined: 100,
+    excluded: 92,
+    uncertain: 1,
+    partial: true,
+    samples: Array.from({ length: 50 }, () => sample),
+  };
+  expect(parse({ ...legacy, scan }).scan).toEqual(scan);
+  for (const bad of [
+    { excluded: 101 },
+    { examined: -1 },
+    { uncertain: 101 },
+    { excluded: 49 },
+    { samples: [...scan.samples, sample] },
+    { samples: [{ ...sample, title: "mail@example.test" }] },
+    { samples: [{ ...sample, title: "https://example.test" }] },
+  ])
+    expect(() => parse({ ...legacy, scan: { ...scan, ...bad } })).toThrow();
+});
 
 it("bounds saved checklist edits and keeps erasure explicit", () => {
   const decode = Schema.decodeUnknownSync(OpenItemUpdateInput);

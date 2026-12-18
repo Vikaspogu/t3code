@@ -2,12 +2,14 @@ import {
   openItemSourceKey as openItemOrigin,
   compareInProgress,
   compareOpen,
+  isOpenItemSnoozed,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   openItemSourceRefKey,
   type OpenItemSourceRef,
   OPEN_ITEM_SOURCE_LABELS,
+  OPEN_ITEM_REVIEW_LIMIT,
   OpenItemsSourceKind,
   type OpenItem,
   type OpenItemSourceHealth,
@@ -390,6 +392,59 @@ export const OpenItemPriorityOverridesSchema = Schema.Record(
 );
 const OPEN_ITEM_PRIORITY_OVERRIDES_CAP = 200;
 
+export const OPEN_ITEM_PRIORITY_RULES_KEY = "t3code:open-items:priority-rules:v1";
+export const OpenItemPriorityRules = Schema.Array(
+  Schema.Struct({
+    environmentId: Schema.String,
+    scope: Schema.String,
+    phrase: Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(2), Schema.isMaxLength(80)),
+    priority: Schema.Literals(["now", "today", "low"]),
+    enabled: Schema.Boolean,
+  }),
+).check(Schema.isMaxLength(100));
+export type OpenItemPriorityRule = (typeof OpenItemPriorityRules.Type)[number];
+
+export function openItemRuleScope(item: OpenItem) {
+  return JSON.stringify([item.source?.scheduledTaskId ?? null, openItemOrigin(item)]);
+}
+
+export function openItemPrioritySuggestions(
+  items: readonly OpenItem[],
+  environmentId: string,
+  now: Date,
+  overrides: OpenItemPriorityOverrides,
+) {
+  const patterns = new Map<
+    string,
+    { rule: OpenItemPriorityRule; count: number; conflict: boolean }
+  >();
+  for (const item of items) {
+    const entry = overrides[openItemSelectionKey(environmentId, item.id)];
+    if (!isFreshPriorityOverride(entry, now.getTime())) continue;
+    const scope = openItemRuleScope(item);
+    const words = new Set(item.title.toLowerCase().match(/[\p{L}][\p{L}\p{N}-]{3,}/gu));
+    for (const phrase of words) {
+      if (phrase.length > 80) continue;
+      const key = JSON.stringify([scope, phrase]);
+      const previous = patterns.get(key);
+      if (previous) {
+        previous.count++;
+        previous.conflict ||= previous.rule.priority !== entry.priority;
+      } else
+        patterns.set(key, {
+          rule: { environmentId, scope, phrase, priority: entry.priority, enabled: true },
+          count: 1,
+          conflict: false,
+        });
+    }
+  }
+  return [...patterns.values()]
+    .filter((p) => p.count >= 2 && !p.conflict)
+    .sort((a, b) => b.count - a.count || b.rule.phrase.length - a.rule.phrase.length)
+    .slice(0, 3)
+    .map((p) => p.rule);
+}
+
 export function openItemSelectionKey(
   environmentId: string | null | undefined,
   itemId: OpenItem["id"],
@@ -418,11 +473,55 @@ export function resolveOpenItemPriority(
   item: OpenItem,
   now: Date,
   override: OpenItemPriorityOverrideEntry | undefined,
+  rules: readonly OpenItemPriorityRule[] = [],
+  host?: string | null,
 ): { readonly priority: OpenItemBand; readonly isManual: boolean } {
   if (isFreshPriorityOverride(override, now.getTime())) {
     return { priority: override.priority, isManual: true };
   }
-  return { priority: classifyOpenItemPriority(item, now), isManual: false };
+  const deadline = classifyOpenItemPriority(item, now);
+  if (host && rules.length && deadline !== "now" && deadline !== "today") {
+    const scope = openItemRuleScope(item);
+    const title = item.title.toLowerCase();
+    const rule = rules.find(
+      (r) =>
+        r.enabled &&
+        r.environmentId === host &&
+        r.scope === scope &&
+        title.includes(r.phrase.toLowerCase()),
+    );
+    if (rule) return { priority: rule.priority, isManual: false };
+  }
+  return { priority: deadline, isManual: false };
+}
+
+export function previewOpenItemRule(
+  items: readonly OpenItem[],
+  now: Date,
+  overrides: OpenItemPriorityOverrides,
+  rules: readonly OpenItemPriorityRule[],
+  candidate: OpenItemPriorityRule,
+  replacing?: OpenItemPriorityRule,
+) {
+  const next = [candidate, ...rules.filter((rule) => rule !== replacing)];
+  const examples: { item: OpenItem; before: OpenItemBand; after: OpenItemBand }[] = [];
+  let total = 0;
+  for (const item of items) {
+    if (
+      item.direction === "waiting_on_other" ||
+      item.inProgressAt ||
+      (item.status === "open" && isOpenItemSnoozed(item, now))
+    )
+      continue;
+    const host = candidate.environmentId;
+    const manual = overrides[openItemSelectionKey(host, item.id)];
+    const before = resolveOpenItemPriority(item, now, manual, rules, host).priority;
+    const after = resolveOpenItemPriority(item, now, manual, next, host).priority;
+    if (before === after) continue;
+    total++;
+    if (examples.length < OPEN_ITEM_REVIEW_LIMIT) examples.push({ item, before, after });
+  }
+  return { total, examples, next };
 }
 
 /** Updates a manual priority override, pruning expired entries and capping total size. */
@@ -487,6 +586,7 @@ export function groupNeedsYouByPriority(
   now: Date,
   overrides: OpenItemPriorityOverrides,
   resolveEnvironmentId: (item: OpenItem) => string | null | undefined,
+  rules: readonly OpenItemPriorityRule[] = [],
 ): PriorityGroupedNeedsYou {
   const grouped: Record<OpenItemBand, OpenItem[]> = {
     now: [],
@@ -496,8 +596,9 @@ export function groupNeedsYouByPriority(
     low: [],
   };
   for (const item of items) {
-    const key = openItemSelectionKey(resolveEnvironmentId(item), item.id);
-    const { priority } = resolveOpenItemPriority(item, now, overrides[key]);
+    const host = resolveEnvironmentId(item);
+    const key = openItemSelectionKey(host, item.id);
+    const { priority } = resolveOpenItemPriority(item, now, overrides[key], rules, host);
     grouped[priority].push(item);
   }
   return grouped;

@@ -5,9 +5,15 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../../test/render";
+import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { markOpenItemsSeen, readOpenItemsLastSeenAt } from "../../state/openItemsSeen";
 import type { playNotificationSound } from "../../threadNotifications";
-import { delayedKey, notificationHoursKey } from "./openItemNotificationHours";
+import {
+  BriefingTime,
+  briefingTimeKey,
+  delayedKey,
+  notificationHoursKey,
+} from "./openItemNotificationHours";
 import {
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
   openItemSelectionKey,
@@ -163,7 +169,7 @@ function makeRouter(): AnyRouter {
   return {
     state: {
       get location() {
-        return { pathname: state.pathname };
+        return { pathname: state.pathname, search: { tab: "waiting" } };
       },
     },
     navigate: state.navigate,
@@ -235,6 +241,66 @@ function createHarness(environments = [ENV_PRIMARY]) {
 }
 
 describe("startOpenItemsNotifications", () => {
+  it("opens one opted-in briefing on its own host after quiet hours without disclosing item titles", async () => {
+    using _timers = fakeTimers();
+    using _notifications = stubGlobal("Notification", TestNotification);
+    using harness = createHarness();
+    const now = new Date(2026, 11, 3, 7, 58);
+    vi.setSystemTime(now);
+    const item = makeItem("only on this device", now.toISOString());
+    harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [item] }));
+    window.localStorage.setItem(
+      notificationHoursKey(ENV_PRIMARY),
+      JSON.stringify({ start: "08:00", end: "19:00" }),
+    );
+    const key = briefingTimeKey(ENV_PRIMARY);
+    const drain = () => navigator.locks?.request(key, () => undefined);
+    writeLocalStorageValue(key, "07:59", null, BriefingTime);
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.toastAdd).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await drain();
+    expect(state.toastAdd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Daily briefing" }),
+    );
+    expect(JSON.stringify(state.toastAdd.mock.calls)).not.toContain(item.title);
+    const action = state.toastAdd.mock.calls[0]![0] as { actionProps: { onClick: () => void } };
+    state.pathname = "/open-items";
+    action.actionProps.onClick();
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/open-items",
+      search: { briefing: ENV_PRIMARY, tab: "waiting" },
+    });
+    harness.start(100);
+    writeLocalStorageValue(key, "08:01", null, BriefingTime);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await drain();
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+    state.hasFocus = false;
+    vi.setSystemTime(new Date(2026, 11, 4, 8, 0, 59));
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+    expect(TestNotification.sent[0]?.options?.body).not.toContain(item.title);
+    writeLocalStorageValue(key, null, null, BriefingTime);
+    expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
+    TestNotification.sent[0]?.dispatchEvent(new Event("click"));
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date(2026, 11, 5, 8, 0, 59));
+    writeLocalStorageValue(key, "08:01", null, BriefingTime);
+    // Resume on the next day before its scheduled time. Yesterday's timer must not deliver.
+    vi.setSystemTime(new Date(2026, 11, 6, 8, 0, 58));
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+    harness.registry.set(connectedIdsAtom, []);
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+  });
+
   it("batches routine arrivals across restart, lets deadlines through and drops completed items", async () => {
     using _timers = fakeTimers();
     using harness = createHarness();

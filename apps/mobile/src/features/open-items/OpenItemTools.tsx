@@ -48,16 +48,18 @@ function useFrequencyLabels() {
 
 function ItemForm({
   item,
+  initialTitle,
   onSubmit,
   busy,
 }: {
   readonly item?: OpenItem;
+  readonly initialTitle?: string | undefined;
   readonly onSubmit: (input: OpenItemAddInput) => void;
   readonly busy: boolean;
 }) {
   const gt = useGT();
   const labels = useFrequencyLabels();
-  const [title, setTitle] = useState(item?.title ?? "");
+  const [title, setTitle] = useState(item?.title ?? initialTitle ?? "");
   const [direction, setDirection] = useState<OpenItem["direction"]>(item?.direction ?? "needs_me");
   const [person, setPerson] = useState(item?.counterparty ?? "");
   const originalDate = item?.dueAt ? localSnoozeDate(new Date(item.dueAt)) : "";
@@ -188,9 +190,10 @@ function ItemForm({
 export function OpenItemCapture({
   environmentId,
   environmentLabel,
+  initialTitle,
   isCurrent,
   onClose,
-}: ToolProps) {
+}: ToolProps & { readonly initialTitle?: string | undefined }) {
   const gt = useGT();
   const add = useAtomCommand(serverEnvironment.addOpenItem, { reportFailure: false });
   const [busy, setBusy] = useState(false);
@@ -216,7 +219,11 @@ export function OpenItemCapture({
         contentContainerClassName="gap-4 px-5 pt-4"
       >
         <Text className="text-foreground-muted">{environmentLabel}</Text>
-        <ItemForm busy={busy} onSubmit={(input) => void submit(input)} />
+        <ItemForm
+          initialTitle={initialTitle}
+          busy={busy}
+          onSubmit={(input) => void submit(input)}
+        />
       </SheetScrollView>
     </Sheet>
   );

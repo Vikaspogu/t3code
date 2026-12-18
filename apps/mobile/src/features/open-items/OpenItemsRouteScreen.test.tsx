@@ -52,6 +52,7 @@ const agentStatus = Atom.make<"failed" | "completed" | "approval" | null>(null).
   Atom.keepAlive,
 );
 const sourceTasksStale = Atom.make(false).pipe(Atom.keepAlive);
+const mayAdd = Atom.make(true).pipe(Atom.keepAlive);
 const withWork = Atom.make(false).pipe(Atom.keepAlive);
 const sourceActionsEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const recoveredWork = Atom.make(false).pipe(Atom.keepAlive);
@@ -298,7 +299,7 @@ vi.mock("../../state/server", async () => {
     serverEnvironment: {
       configValueAtom: () => config,
       lookupOpenItems: { permissionAtom: () => allowed, run: lookup },
-      addOpenItem: { permissionAtom: () => allowed, run: add },
+      addOpenItem: { permissionAtom: () => mayAdd, run: add },
       openItemsLive: () => history,
       openItemWork: () => workState,
       startOpenItemWork: { permissionAtom: () => allowed, run: startWork },
@@ -374,6 +375,29 @@ vi.mock("./open-items-state", async () => {
         environmentIdByTransition: new Map(),
         inboxEnvironments: new Set(get(inboxEnabled) ? ["home"] : []),
         monitoringEnvironments: new Set(get(monitoringEnabled) ? ["home"] : []),
+        sourceHealthByEnvironment: new Map(
+          ["work", "home"].map((id) => [
+            id,
+            [
+              {
+                scheduledTaskId: "scan",
+                source: "custom",
+                sourceId: filesId,
+                label: "Files",
+                lastAttemptAt: new Date(0).toISOString(),
+                lastSuccessAt: new Date(0).toISOString(),
+                consecutiveFailures: 0,
+                scan: {
+                  examined: 80,
+                  excluded: 64,
+                  uncertain: 1,
+                  partial: true,
+                  samples: [{ title: id + " booking", reason: "uncertain" }],
+                },
+              },
+            ],
+          ]),
+        ),
         checklistTemplates: new Map([
           ["work", [{ id: "a", title: "Work only", steps: ["Verify CI"] }]],
           ...(get(checklistsEnabled)
@@ -705,6 +729,57 @@ it("keeps item history separate from explicit, single-environment lookups and co
   expect(container.textContent).not.toContain("My deadlines");
   expect(container.textContent).not.toContain("Review Gitea");
   expect(container.querySelector("header")?.textContent).not.toContain("Search");
+});
+
+it("keeps the briefing and excluded summaries on one host and requires confirmation before recovery", async () => {
+  using screen = mountInbox();
+  const { registry, press, input, type, container } = screen;
+  const text = () => container.textContent;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(trip, { updatedAt: new Date(1).toISOString() });
+    registry.set(mayAdd, false);
+  });
+  expect(text()).not.toContain("Daily briefing");
+  expect(text()).not.toContain("Scan details");
+  await press("Home");
+  await press("Daily briefing");
+  expect(text()).toContain("New and changed");
+  expect(text()).toContain("Check reservation AB1234");
+  expect(text()).not.toContain("Pack work laptop");
+  await press("Check reservation AB1234");
+  expect(container.querySelector("section")?.textContent).toContain("Check reservation AB1234");
+  await press("Close");
+  await press("Scan details");
+  expect(text()).toContain("Partial scan");
+  expect(text()).toContain("Scan counts unavailable");
+  expect(text()).toContain("Showing 1 of 64 excluded records");
+  expect(text()).toContain("home booking");
+  expect(text()).not.toContain("work booking");
+  expect(text()).not.toContain("Add as item");
+  act(() => registry.set(mayAdd, true));
+  await press("Add as item");
+  expect(input("Title").value).toBe("home booking");
+  expect(add).not.toHaveBeenCalled();
+  type("Title", "Check the booking");
+  await press("Add item");
+  expect(add).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: {
+      title: "Check the booking",
+      direction: "needs_me",
+      dueAt: null,
+      counterparty: null,
+      repeat: null,
+    },
+  });
+  expect(startWork).not.toHaveBeenCalled();
+  act(() => registry.set(sourceTasksStale, true));
+  expect(text()).not.toContain("home booking");
+  expect(text()).not.toContain("Add as item");
+  await press("Work");
+  expect(text()).not.toContain("New and changed");
 });
 
 it("restores a single host's tools after loading and saves and deletes only its views", async () => {

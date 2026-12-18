@@ -3,8 +3,10 @@ import { useNavigation } from "@react-navigation/native";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   agentsWaiting,
+  isOpenItemInProgress,
   nextThreadWake,
   openItemChecklistProgress,
+  openItemDailyBriefing,
   openItemDueState,
   openItemLinkHost,
   openItemWatchSources,
@@ -34,6 +36,7 @@ import {
   type OpenItemActionRequest,
   type OpenItemChecklistTemplate,
   type OpenItemSourceAction,
+  type OpenItemSourceHealth,
   type OpenItemTransition,
   type OpenItemUpdateInput,
 } from "@t3tools/contracts";
@@ -84,6 +87,7 @@ import {
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { OpenItemSourceMark } from "./OpenItemSourceMark";
+import { OpenItemScanDetails } from "./OpenItemScanDetails";
 import { ChecklistEditor, ItemChecklist } from "./OpenItemChecklist";
 import { OpenItemMonitoring } from "./OpenItemMonitoring";
 import { OpenItemCapture, OpenItemSearch, OpenItemRelated } from "./OpenItemTools";
@@ -834,7 +838,15 @@ function SourceHealthRow({
   );
 }
 
-function SourcesSection({ sources }: { readonly sources: readonly OpenItemsSourceTask[] }) {
+function SourcesSection({
+  sources,
+  health,
+  onRecover,
+}: {
+  readonly sources: readonly OpenItemsSourceTask[];
+  readonly health: readonly OpenItemSourceHealth[] | undefined;
+  readonly onRecover: ((title: string) => void) | undefined;
+}) {
   const gt = useGT();
   const navigation = useNavigation();
   const { isCurrent, openThread } = useOpenItemsActions();
@@ -877,6 +889,9 @@ function SourcesSection({ sources }: { readonly sources: readonly OpenItemsSourc
           className={index > 0 ? "border-t border-border-subtle" : undefined}
         >
           <SourceHealthRow source={source} onOpenThread={openThread} />
+          {health && !source.stale && source.task.enabled ? (
+            <OpenItemScanDetails task={source.task} health={health} onRecover={onRecover} />
+          ) : null}
         </View>
       ))}
       <View className="flex-row flex-wrap gap-2 border-t border-border-subtle px-4 py-3">
@@ -1018,6 +1033,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     inboxEnvironments,
     monitoringEnvironments,
     checklistTemplates,
+    sourceHealthByEnvironment,
     isPending,
     failure,
   } = useAtomValueWhileVisible(openItemsAtom, visible);
@@ -1036,7 +1052,10 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   const { selected, source: filter, filtered: visibleItems, scoped } = inbox;
   const sourceTasks =
     selected === null ? allSources : allSources.filter((entry) => entry.environmentId === selected);
-  const [tool, setTool] = useState<"add" | "search" | null>(null);
+  const [tool, setTool] = useState<
+    "search" | { environmentId: EnvironmentId; title?: string } | null
+  >(null);
+  const [briefingHost, setBriefingHost] = useState<EnvironmentId | null>(null);
   const canAdd = useAtomValue(
     serverEnvironment.addOpenItem.permissionAtom(selected ?? environmentIds[0]!),
   );
@@ -1045,7 +1064,14 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   );
   const actions: AppBarAction[] = [];
   const enhanced = selected !== null && inboxEnvironments.has(selected);
+  const showBriefing = enhanced && briefingHost === selected;
   if (enhanced) {
+    actions.push({
+      accessibilityLabel: gt`Daily briefing`,
+      icon: "sun.max",
+      selected: showBriefing,
+      onPress: () => setBriefingHost(showBriefing ? null : selected),
+    });
     actions.push({
       accessibilityLabel: gt`Search`,
       icon: "magnifyingglass",
@@ -1055,7 +1081,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       actions.push({
         accessibilityLabel: gt`Add item`,
         icon: "plus",
-        onPress: () => setTool("add"),
+        onPress: () => setTool({ environmentId: selected }),
       });
   }
   const customLabels = new Map<SourceFilter, string>();
@@ -1096,13 +1122,25 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     ({ thread }) =>
       !visibleInProgressThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
   );
-  const sections = [
-    { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
-    { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
-    { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
-    { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
-    { key: "done-today", title: gt`Done today`, items: groups.doneToday },
-  ];
+  const brief = showBriefing
+    ? openItemDailyBriefing(visibleItems, now, { workStatusOf, changeOf: inbox.review })
+    : null;
+  const sections = brief
+    ? [
+        { key: "priorities", title: gt`Today’s priorities`, items: brief.priorities },
+        { key: "agents", title: gt`Agent decisions`, items: brief.agents },
+        { key: "commitments", title: gt`Upcoming commitments`, items: brief.commitments },
+        { key: "waiting", title: gt`Waiting on others`, items: brief.waiting },
+        { key: "changed", title: gt`New and changed`, items: brief.changed },
+        { key: "completed", title: gt`Completed yesterday`, items: brief.completed },
+      ]
+    : [
+        { key: "needs-me", title: gt`Needs you`, items: groups.needsMe },
+        { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
+        { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
+        { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
+        { key: "done-today", title: gt`Done today`, items: groups.doneToday },
+      ];
   const sourceFilters = SOURCE_FILTERS.filter((value) => {
     if (value === "all" || value === filter) return true;
     if (value === "t3") {
@@ -1168,11 +1206,12 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   return (
     <OpenItemsPage headerTrailing={headerTrailing} filterMenu={filterMenu} actions={actions}>
       {inbox.saveSheet}
-      {visible && enhanced && tool === "add" && canAdd ? (
+      {visible && enhanced && canAdd && tool !== "search" && tool?.environmentId === selected ? (
         <OpenItemCapture
           key={selected}
           environmentId={selected}
           environmentLabel={inbox.hostLabel!}
+          initialTitle={tool.title}
           onClose={() => setTool(null)}
           isCurrent={isCurrent}
         />
@@ -1199,6 +1238,16 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
       {environmentIds.length > 1 && inbox.hostLabel ? (
         <View className="self-start pt-2">
           <Chip label={inbox.hostLabel} selected trailingIcon="xmark" onPress={inbox.clearHost} />
+        </View>
+      ) : null}
+      {showBriefing ? (
+        <View className="self-start pt-2">
+          <Chip
+            label={gt`Daily briefing`}
+            selected
+            trailingIcon="xmark"
+            onPress={() => setBriefingHost(null)}
+          />
         </View>
       ) : null}
       {activeFilter ? (
@@ -1259,7 +1308,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                     run(itemKey, () => startWork({ environmentId, input: { id: item.id, action } }))
                   }
                   isCurrent={isCurrent}
-                  inProgress={section.key === "in-progress"}
+                  inProgress={isOpenItemInProgress(item, now)}
                   workStatus={workStatusOf(item)}
                   needsReview={groups.needsReview.has(item)}
                   reviewLabel={inbox.reviewLabel(item)}
@@ -1333,11 +1382,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         sections.every((section) => section.items.length === 0) ? (
         <EmptyState
           variant="plain"
-          title={gt`Nothing open`}
+          title={showBriefing ? gt`Nothing in today’s briefing` : gt`Nothing open`}
           detail={gt`Items that need follow-up appear here.`}
         />
       ) : null}
-      {!activeFilter ? (
+      {!activeFilter && !showBriefing ? (
         <ThisWeekSection
           transitions={
             selected === null
@@ -1356,7 +1405,13 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
           now={now}
         />
       ) : null}
-      <SourcesSection sources={sourceTasks} />
+      <SourcesSection
+        sources={sourceTasks}
+        health={enhanced ? (sourceHealthByEnvironment.get(selected) ?? []) : undefined}
+        onRecover={
+          enhanced && canAdd ? (title) => setTool({ environmentId: selected, title }) : undefined
+        }
+      />
     </OpenItemsPage>
   );
 }

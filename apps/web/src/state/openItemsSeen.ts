@@ -84,7 +84,7 @@ export function readInitialOpenItemsSetup() {
   }
 }
 
-export function readOpenItemsLastSeenMap(): OpenItemsLastSeenMap {
+function readOpenItemsLastSeenMap(): OpenItemsLastSeenMap {
   if (typeof window === "undefined") return memoryWatermarks;
   try {
     const raw = window.localStorage.getItem(OPEN_ITEMS_LAST_SEEN_STORAGE_KEY);

@@ -60,6 +60,7 @@ import {
   useOpenItemsSourceHealthClock,
 } from "../../state/openItems";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -81,6 +82,8 @@ import {
   OPEN_ITEMS_PAGE_SIZE,
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+  OPEN_ITEM_PRIORITY_RULES_KEY,
+  OpenItemPriorityRules,
   sourceLabels,
   type OpenItemBand,
   type OpenItemPriority,
@@ -107,6 +110,8 @@ import {
   type OpenItemTitleEdit,
 } from "./OpenItemsShared";
 import { OpenItemSearch } from "./OpenItemSearch";
+import { OpenItemBriefing } from "./OpenItemBriefing";
+import { OpenItemRules } from "./OpenItemRules";
 import { useOpenItemSelection } from "./OpenItemSelection";
 import { DEFAULT_INBOX_FILTERS, type InboxFilters, OpenItemViews } from "./OpenItemViews";
 import {
@@ -141,6 +146,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 }
 
 interface OpenItemsPageProps {
+  readonly briefing?: string | undefined;
   readonly draftThreadId: ThreadId | null;
   readonly focusItem?: string | undefined;
   readonly initialTab?: OpenItemsTab | undefined;
@@ -161,6 +167,7 @@ export function OpenItemsPage(props: OpenItemsPageProps) {
 }
 
 function OpenItemsBoard({
+  briefing,
   draftThreadId,
   focusItem,
   initialTab,
@@ -225,6 +232,21 @@ function OpenItemsBoard({
     OpenItemPriorityOverridesSchema,
   );
   const now = useOpenItemsClock(items, threads, priorityOverrides);
+  const [rules, saveRules] = useLocalStorage(
+    OPEN_ITEM_PRIORITY_RULES_KEY,
+    [],
+    OpenItemPriorityRules,
+  );
+  const priorityFor = (item: OpenItem, overrides = priorityOverrides) => {
+    const owner = resolveEnvironmentId(item);
+    return resolveOpenItemPriority(
+      item,
+      now,
+      overrides[openItemSelectionKey(owner, item.id)],
+      rules,
+      owner,
+    );
+  };
   const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
   const { changeOf, markReviewed } = useOpenItemReviews(
     items,
@@ -377,15 +399,15 @@ function OpenItemsBoard({
   const inProgressHasAttention = board.inProgress.some((item) =>
     openItemWorkNeedsAttention(workStatusOf(item)),
   );
+  const agentRequests = agentsWaiting(threads, now);
   const rawWaitingThreads =
-    !hasItemFilters && (effectiveFilter === "all" || effectiveFilter === "t3")
-      ? agentsWaiting(threads, now)
-      : [];
+    !hasItemFilters && (effectiveFilter === "all" || effectiveFilter === "t3") ? agentRequests : [];
   const needsYouByPriority = groupNeedsYouByPriority(
     board.needsYou,
     now,
     priorityOverrides,
     resolveEnvironmentId,
+    rules,
   );
   const doneProjection = buildDoneItemsProjection({
     items: viewItems,
@@ -551,9 +573,7 @@ function OpenItemsBoard({
       ? workStatusOf(selectedItem)
       : null;
   const selectedPriorityInfo =
-    selectedItem !== null && effectiveSelectedKey !== null
-      ? resolveOpenItemPriority(selectedItem, now, priorityOverrides[effectiveSelectedKey])
-      : null;
+    selectedItem !== null && effectiveSelectedKey !== null ? priorityFor(selectedItem) : null;
 
   const isEmpty =
     !isPending &&
@@ -814,7 +834,7 @@ function OpenItemsBoard({
     const nextOverrides = setOpenItemPriorityOverride(priorityOverrides, key, priority, Date.now());
     const targetItem = allInspectableByKey.get(key) ?? null;
     const destinationBand =
-      priority ?? (targetItem !== null ? classifyOpenItemPriority(targetItem, now) : null);
+      priority ?? (targetItem !== null ? priorityFor(targetItem, nextOverrides).priority : null);
     const nextCollapsed = new Set(collapsedBands);
     if (destinationBand !== null && nextCollapsed.has(destinationBand)) {
       nextCollapsed.delete(destinationBand);
@@ -828,6 +848,7 @@ function OpenItemsBoard({
         now,
         nextOverrides,
         resolveEnvironmentId,
+        rules,
       );
       const nextKeys = OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
         nextCollapsed.has(band)
@@ -1217,6 +1238,47 @@ function OpenItemsBoard({
           <div className="ms-auto flex shrink-0 items-center gap-1">
             {enabled && !unavailable ? (
               <>
+                <OpenItemBriefing
+                  key={briefing}
+                  briefing={briefing}
+                  environmentIds={hosts.filter((id) => loadedEnvironmentIds.includes(id))}
+                  items={items}
+                  resolveEnvironmentId={resolveEnvironmentId}
+                  sourceHealthByEnvironment={sourceHealthByEnvironment}
+                  now={now}
+                  actions={actions}
+                  workStatusOf={workStatusOf}
+                  changeOf={changeOf}
+                  priorityOf={(item) => priorityFor(item).priority}
+                  waitingAgents={agentRequests.map(({ thread }) => thread)}
+                  onOpenAgent={(thread) =>
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(
+                        scopeThreadRef(thread.environmentId, thread.id),
+                      ),
+                    })
+                  }
+                  onOpenItem={(item) => {
+                    const owner = resolveEnvironmentId(item);
+                    if (owner)
+                      void navigate({
+                        to: "/open-items",
+                        search: { focusItem: openItemSelectionKey(owner, item.id) },
+                      });
+                  }}
+                  renderRules={(owner, hostItems) => (
+                    <OpenItemRules
+                      key={owner}
+                      environmentId={owner}
+                      items={hostItems}
+                      now={now}
+                      overrides={priorityOverrides}
+                      rules={rules}
+                      saveRules={saveRules}
+                    />
+                  )}
+                />
                 {items.length > 0 || transitions.length > 0 ? (
                   <OpenItemsWeekSummary
                     items={items}

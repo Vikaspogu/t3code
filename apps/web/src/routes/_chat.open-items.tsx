@@ -18,9 +18,10 @@ export const Route = createFileRoute("/_chat/open-items")({
   ): {
     readonly threadId?: string;
     readonly focusItem?: string;
+    readonly briefing?: string;
     readonly tab?: OpenItemsTab;
   } => {
-    const { threadId, focusItem, tab } = raw;
+    const { threadId, focusItem, tab, briefing } = raw;
     return {
       ...(typeof threadId === "string" &&
       threadId.length > 0 &&
@@ -35,11 +36,17 @@ export const Route = createFileRoute("/_chat/open-items")({
         ? { focusItem }
         : {}),
       ...(typeof tab === "string" && OPEN_ITEMS_TABS.has(tab) ? { tab: tab as OpenItemsTab } : {}),
+      ...(typeof briefing === "string" &&
+      briefing.length > 0 &&
+      briefing.length <= 256 &&
+      briefing.trim() === briefing
+        ? { briefing }
+        : {}),
     };
   },
   component: function OpenItemsRoute() {
     const navigate = Route.useNavigate();
-    const { threadId, focusItem, tab } = Route.useSearch();
+    const { threadId, focusItem, tab, briefing } = Route.useSearch();
     const handleClearUrlTab = () => {
       if (tab === undefined) return;
       void navigate({
@@ -52,6 +59,7 @@ export const Route = createFileRoute("/_chat/open-items")({
         key={focusItem ?? "open-items"}
         draftThreadId={threadId ? ThreadId.make(threadId) : null}
         focusItem={focusItem}
+        briefing={briefing}
         initialTab={tab}
         onClearUrlTab={handleClearUrlTab}
       />

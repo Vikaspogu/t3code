@@ -38,6 +38,7 @@ import { useEffect, useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import { OPEN_ITEM_PRIORITY_RULES_KEY } from "./openItemsBoard.logic";
 import { ensureLocalApi } from "../../localApi";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { ToastProvider } from "../ui/toast";
@@ -393,6 +394,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 }));
 
 import { OpenItemsPage } from "./OpenItemsPage";
+import { briefingTimeKey } from "./openItemNotificationHours";
 
 const makeItem = (id: string, patch: Partial<OpenItem> = {}): OpenItem => ({
   id: OpenItemId.make(id),
@@ -471,6 +473,95 @@ describe("OpenItemsPage", () => {
       },
     };
   }
+
+  it("keeps the daily briefing and recovery of excluded records on the selected machine", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const work = EnvironmentId.make("work");
+    state.environmentIds = [primary, work];
+    state.loadedEnvironmentIds = [primary, work];
+    state.hosts = [
+      { environmentId: primary, label: "Home", isPrimary: true },
+      { environmentId: work, label: "Office", isPrimary: false },
+    ];
+    const bill = makeItem("bill", { title: "Pay the power bill", dueAt: state.now.toISOString() });
+    const review = makeItem("review", {
+      title: "Review the rollout",
+      dueAt: state.now.toISOString(),
+    });
+    state.itemOwners.set(bill, primary);
+    state.itemOwners.set(review, work);
+    state.items = [bill, review];
+    state.sourceHealth = [
+      {
+        scheduledTaskId: ScheduledTaskId.make("mail"),
+        source: "outlook",
+        lastAttemptAt: state.now.toISOString(),
+        lastSuccessAt: state.now.toISOString(),
+        consecutiveFailures: 0,
+        lastError: null,
+        nextAllowedAt: null,
+        scan: {
+          examined: 96,
+          excluded: 84,
+          partial: true,
+          uncertain: 1,
+          samples: [{ title: "Renew the rail pass", reason: "uncertain" }],
+        },
+      },
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Daily briefing" }));
+    const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
+    await expect.element(dialog.getByText(bill.title)).toBeVisible();
+    await expect.element(dialog.getByText(review.title)).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Inbox health" }));
+    await expect.element(dialog.getByText("Partial scan")).toBeVisible();
+    await expect.element(dialog.getByText("Excluded 84")).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Review excluded items" }));
+    await expect.element(dialog.getByText("Renew the rail pass")).toBeVisible();
+    expect(state.addTargetEnvironments).toEqual([]);
+    await userEvent.click(dialog.getByRole("button", { name: "Add item", exact: true }));
+    await state.lastWrite;
+    expect(state.addTargetEnvironments).toEqual([primary]);
+    expect(state.items.at(-1)).toMatchObject({
+      title: "Renew the rail pass",
+      direction: "needs_me",
+      threadId: null,
+    });
+    await userEvent.click(dialog.getByRole("combobox", { name: "Machine" }));
+    await userEvent.click(screen.getByRole("option", { name: "Office" }));
+    await expect.element(dialog.getByText("Renew the rail pass")).not.toBeInTheDocument();
+    await expect.element(dialog.getByText("Partial scan")).not.toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Today", exact: true }));
+    await expect.element(dialog.getByText(review.title)).toBeVisible();
+    await expect.element(dialog.getByText(bill.title)).not.toBeInTheDocument();
+  });
+
+  it("opens a daily briefing link only on its loaded host and lets that device turn reminders off", async () => {
+    await using _env = await openTestEnv(390, 844);
+    const home = EnvironmentId.make("primary");
+    const work = EnvironmentId.make("work");
+    state.environmentIds = [home, work];
+    state.loadedEnvironmentIds = [home];
+    const board = () => <OpenItemsPage draftThreadId={null} briefing={work} />;
+    await using screen = await render(board());
+    const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
+    await expect.element(dialog).not.toBeInTheDocument();
+    state.loadedEnvironmentIds = [home, work];
+    await screen.rerender(board());
+    await userEvent.click(dialog.getByRole("button", { name: "Set time" }));
+    expect(window.localStorage.getItem(briefingTimeKey(work))).toBeNull();
+    await userEvent.click(dialog.getByRole("button", { name: "Save reminder" }));
+    expect(window.localStorage.getItem(briefingTimeKey(home))).toBeNull();
+    expect(window.localStorage.getItem(briefingTimeKey(work))).toBe(JSON.stringify("09:00"));
+    await userEvent.click(dialog.getByRole("button", { name: "09:00" }));
+    await userEvent.click(dialog.getByRole("button", { name: "Turn off" }));
+    expect(window.localStorage.getItem(briefingTimeKey(work))).toBeNull();
+    state.loadedEnvironmentIds = [home];
+    await screen.rerender(board());
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
 
   it("lists threads whose agent waits on you and opens them", async () => {
     await using _env = await openTestEnv();
@@ -3404,5 +3495,44 @@ describe("OpenItemsPage", () => {
         },
       }),
     );
+  });
+
+  it("reviews priority rules before applying them and can undo or remove them without editing items", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    state.environmentIds = [primary];
+    state.loadedEnvironmentIds = [primary];
+    const fare = makeItem("fare", { title: "Rail invoice" });
+    state.items = [fare];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Daily briefing" }));
+    const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
+    const click = (name: string) =>
+      userEvent.click(dialog.getByRole("button", { name, exact: true }));
+    const saved = () =>
+      JSON.parse(window.localStorage.getItem(OPEN_ITEM_PRIORITY_RULES_KEY) ?? "[]");
+    await click("Rules");
+    await click("New rule");
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Title contains" }), "invoice");
+    await userEvent.click(dialog.getByRole("combobox", { name: "Priority" }));
+    await userEvent.click(screen.getByRole("option", { name: "Now", exact: true }));
+    await expect.element(dialog.getByText(/Showing 1 of 1 priority changes/)).toBeVisible();
+    expect(saved()).toEqual([]);
+    await click("Apply rule");
+    expect(saved()).toMatchObject([
+      { environmentId: primary, phrase: "invoice", priority: "now", enabled: true },
+    ]);
+    await click("Edit");
+    await userEvent.fill(dialog.getByRole("textbox", { name: "Title contains" }), "rail");
+    await click("Apply rule");
+    expect(saved()).toMatchObject([{ phrase: "rail" }]);
+    await click("Disable");
+    expect(saved()).toMatchObject([{ enabled: false }]);
+    await click("Undo");
+    expect(saved()).toMatchObject([{ enabled: true }]);
+    await click("Remove");
+    expect(saved()).toEqual([]);
+    expect(state.items).toEqual([fare]);
+    expect(state.addTargetEnvironments).toEqual([]);
   });
 });

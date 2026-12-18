@@ -26,6 +26,9 @@ import {
   nextSourceHealthWake,
   openItemOrigins,
   openItemSelectionKey,
+  openItemRuleScope,
+  openItemPrioritySuggestions,
+  previewOpenItemRule,
   openItemsBoardBadge,
   openItemsFilterOrigins,
   openItemsWeekHistory,
@@ -91,6 +94,63 @@ const transition = (id: string, createdAt: Date): OpenItemTransition => ({
   title: id,
   kind: "closed",
   createdAt: iso(createdAt),
+});
+
+it("previews a bounded host and source rule before it can affect prioritization", () => {
+  const matches = Array.from({ length: 55 }, (_, n) => item("invoice " + n, { source: slack }));
+  const first = matches[0]!;
+  const other = item("invoice outside", {
+    source: { ...slack, scheduledTaskId: ScheduledTaskId.make("other") },
+  });
+  const overdue = item("invoice due", { source: slack, dueAt: iso(now) });
+  const rule = {
+    environmentId: "home",
+    scope: openItemRuleScope(first),
+    phrase: "Invoice",
+    priority: "low",
+    enabled: true,
+  } as const;
+  const overrides = Object.fromEntries(
+    matches
+      .slice(0, 2)
+      .map((i) => [
+        openItemSelectionKey("home", i.id),
+        { priority: "now" as const, updatedAt: now.getTime() },
+      ]),
+  );
+  const group = (host: string, enabled: boolean) =>
+    groupNeedsYouByPriority([...matches, other, overdue], now, overrides, () => host, [
+      { ...rule, enabled },
+    ]);
+  const snoozed = item("invoice snoozed", {
+    source: slack,
+    snoozedUntil: iso(new Date(now.getTime() + 60_000)),
+  });
+  const completed = item("invoice paid", {
+    source: slack,
+    status: "done",
+    closedAt: iso(now),
+    snoozedUntil: snoozed.snoozedUntil,
+  });
+  const preview = previewOpenItemRule(
+    [snoozed, completed, ...matches, other, overdue],
+    now,
+    overrides,
+    [],
+    rule,
+  );
+  expect(preview.total).toBe(54);
+  expect(preview.examples[0]?.item).toBe(completed);
+  expect(preview.examples).toHaveLength(50);
+  expect(group("home", false).low).toHaveLength(0);
+  expect(group("work", true).low).toHaveLength(0);
+  expect(group("home", true).low).toEqual(matches.slice(2));
+  expect(group("home", true).now).toEqual([first, matches[1], overdue]);
+  expect(openItemPrioritySuggestions(matches, "home", now, overrides)).toEqual([
+    { ...rule, phrase: "invoice", priority: "now" },
+  ]);
+  expect(openItemPrioritySuggestions(matches, "work", now, overrides)).toEqual([]);
+  expect(openItemPrioritySuggestions(matches.slice(0, 1), "home", now, overrides)).toEqual([]);
 });
 
 describe("groupOpenItemsBoard", () => {

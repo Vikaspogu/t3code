@@ -508,8 +508,8 @@ import {
   OpenItemRetrySourceInput,
   OpenItemsLookupInput,
   OpenItemsLookupResult,
-  OpenItemsPreviewInput,
-  OpenItemsPreviewResult,
+  OpenItemsPreviewRequest,
+  OpenItemsPreviewResponse,
   OpenItemSourceHealth,
   OpenItemsSlackConfigureInput,
   OpenItemsSlackDisconnectInput,
@@ -2842,8 +2842,8 @@ const WsOpenItemsLookupRpc = Rpc.make(WS_METHODS.openItemsLookup, {
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 const WsOpenItemsPreviewRpc = Rpc.make(WS_METHODS.openItemsPreview, {
-  payload: OpenItemsPreviewInput,
-  success: OpenItemsPreviewResult,
+  payload: OpenItemsPreviewRequest,
+  success: OpenItemsPreviewResponse,
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {

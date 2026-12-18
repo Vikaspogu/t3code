@@ -1,6 +1,8 @@
 import {
   EnvironmentId,
   type OpenItem,
+  type OpenItemChecklistTemplate,
+  type OpenItemTransition,
   OpenItemId,
   type OpenItemSourceHealth,
   type OpenItemsSlackSocketStatus,
@@ -115,6 +117,13 @@ vi.mock(import("../../state/openItems"), async (original) => ({
     unavailable: state.environmentId === null,
     canLinkPrimaryThread: state.environmentId === EnvironmentId.make("primary"),
     loadedEnvironmentIds: state.environmentId ? [state.environmentId] : [],
+    inboxFeatureEnvironmentIds: [],
+    monitoringFeatureEnvironmentIds: [],
+    checklistTemplatesByEnvironment: new Map<EnvironmentId, readonly OpenItemChecklistTemplate[]>(),
+    itemEnvironmentByObject: new Map(
+      state.environmentId === null ? [] : state.items.map((item) => [item, state.environmentId!]),
+    ),
+    transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
     items: state.items,
     itemEnvironmentById: new Map(
       state.environmentId === null

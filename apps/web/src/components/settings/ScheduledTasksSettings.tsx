@@ -35,6 +35,7 @@ import type {
   ScheduledTaskWebhookDeliverySummary,
   ThreadId,
 } from "@t3tools/contracts";
+import { OpenItemPromptPreview } from "../openItems/OpenItemPromptPreview";
 import { OpenItemsScheduleSources, type SourceDetail } from "../openItems/OpenItemsScheduleEditor";
 import { resolveRuntimeModeOption } from "../chat/runtimeModeConfig";
 import {
@@ -2456,6 +2457,33 @@ function ScheduledTaskEditorForm({
               >{gt`Describe what the agent should look for.`}</p>
             ) : null}
           </Field>
+
+          {openItems &&
+          task?.openItemsEnabled &&
+          environmentId === initialEnvironmentId &&
+          environmentIds.includes(environmentId) &&
+          connected &&
+          canOperate &&
+          activeEntry?.enabled &&
+          activeEntry.driverKind === "codex" &&
+          activeSelection &&
+          accessModes.includes("approval-required") ? (
+            <OpenItemPromptPreview
+              key={JSON.stringify([
+                environmentId,
+                task.id,
+                draft.prompt,
+                draft.openItemsSources,
+                draft.openItemsCustomSources.map((s) => s.id),
+                activeSelection,
+              ])}
+              environmentId={environmentId}
+              taskId={task.id}
+              host={environment.label}
+              modelSelection={activeSelection}
+              draft={draft}
+            />
+          ) : null}
 
           {openItems ? null : modelField}
 

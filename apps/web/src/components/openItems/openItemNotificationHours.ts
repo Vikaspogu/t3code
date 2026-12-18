@@ -8,6 +8,8 @@ export const OpenItemNotificationHours = Schema.NullOr(
   ),
 );
 export const notificationHoursKey = (id: EnvironmentId) => `t3code:open-items:hours:v1:${id}`;
+export const briefingTimeKey = (id: EnvironmentId) => `t3code:open-items:briefing:v1:${id}`;
+export const BriefingTime = Schema.NullOr(Time);
 export const delayedKey = (id: EnvironmentId) => `t3code:open-items:deferred:v1:${id}`;
 export const DelayedIds = Schema.NullOr(Schema.Array(Schema.Tuple([Schema.String, Schema.Number])));
 

@@ -56,7 +56,7 @@ export function useInboxFilters(
       new Map(entry.reviewed.map(({ id, revision }) => [id, revision])),
     ]),
   );
-  const review = (item: OpenItem) => {
+  const review = (item: OpenItem): "new" | "changed" | null => {
     if (item.status !== "open" || isOpenItemSnoozed(item, now)) return null;
     const previous = revisions.get(environments.get(item)!)?.get(item.id);
     if (previous === undefined) return "new";
@@ -214,6 +214,7 @@ export function useInboxFilters(
     setSource,
     scoped,
     filtered,
+    review,
     markReviewed,
     menu,
     saveSheet,

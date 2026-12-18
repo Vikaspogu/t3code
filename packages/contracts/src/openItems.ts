@@ -22,6 +22,7 @@ export const OPEN_ITEM_COUNTERPARTY_MAX_LENGTH = 120;
 export const OPEN_ITEM_SEARCH_MAX_LENGTH = 256;
 export const OPEN_ITEM_SEARCH_PAGE_SIZE = 50;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
+export const OPEN_ITEM_REVIEW_LIMIT = 50;
 export const OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE = 20;
 export const OPEN_ITEM_WATCH_MAX_LENGTH = 240;
 export const OPEN_ITEM_CHECKLIST_MAX_STEPS = 24;
@@ -283,6 +284,7 @@ export function openItemsPreviewTool(toolName: string) {
   return { server, tool };
 }
 export const OpenItemsPreviewInput = Schema.Struct({
+  history: Schema.optionalKey(Schema.Never),
   source: OpenItemsCustomSourceDraft,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -304,6 +306,43 @@ export const OpenItemsPreviewResult = Schema.Union([
   }),
 ]);
 export type OpenItemsPreviewResult = typeof OpenItemsPreviewResult.Type;
+
+export const OPEN_ITEM_PREVIEW_PROMPT_LIMIT = 16_000;
+export const OpenItemsPromptPreviewInput = Schema.Struct({
+  source: Schema.optionalKey(Schema.Never),
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  confirmed: Schema.Literal(true),
+  history: Schema.Struct({
+    prompt: sourceText(OPEN_ITEM_PREVIEW_PROMPT_LIMIT),
+    examples: Schema.Array(
+      Schema.Struct({
+        title: OpenItemTitle,
+        direction: OpenItemDirection,
+        excerpt: Schema.optionalKey(sourceText(280)),
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(OPEN_ITEM_REVIEW_LIMIT)),
+  }),
+});
+export type OpenItemsPromptPreviewInput = typeof OpenItemsPromptPreviewInput.Type;
+export const OpenItemsPromptPreviewResult = Schema.Struct({
+  status: Schema.Literal("compared"),
+  decisions: Schema.Array(Schema.Literals([...OpenItemDirection.literals, "exclude"])).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(OPEN_ITEM_REVIEW_LIMIT),
+  ),
+});
+export type OpenItemsPromptPreviewResult = typeof OpenItemsPromptPreviewResult.Type;
+export const OpenItemsPreviewRequest = Schema.Union([
+  OpenItemsPromptPreviewInput,
+  OpenItemsPreviewInput,
+]);
+export type OpenItemsPreviewRequest = typeof OpenItemsPreviewRequest.Type;
+export const OpenItemsPreviewResponse = Schema.Union([
+  OpenItemsPromptPreviewResult,
+  OpenItemsPreviewResult,
+]);
+export type OpenItemsPreviewResponse = typeof OpenItemsPreviewResponse.Type;
 
 const OpenItemCustomSource = Schema.Struct({
   kind: Schema.Literal("custom"),
@@ -618,8 +657,40 @@ export const OpenItemSourceRunStatus = Schema.Literals([
 ]);
 export type OpenItemSourceRunStatus = typeof OpenItemSourceRunStatus.Type;
 
+const scanCount = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 10_000_000 }));
+export const OpenItemScanSample = Schema.Struct({
+  title: customText(160).check(
+    Schema.makeFilter((text) => !/@|:\/\/|www\./iu.test(text), {
+      expected: "a short summary without links or contact details",
+    }),
+  ),
+  reason: Schema.Literals(["informational", "duplicate", "irrelevant", "uncertain", "other"]),
+});
+export type OpenItemScanSample = typeof OpenItemScanSample.Type;
+
+export const OpenItemScanSummary = Schema.Struct({
+  examined: scanCount,
+  excluded: scanCount,
+  uncertain: scanCount,
+  partial: Schema.Boolean,
+  samples: Schema.optionalKey(
+    Schema.Array(OpenItemScanSample).check(Schema.isMaxLength(OPEN_ITEM_REVIEW_LIMIT)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (s) =>
+      s.excluded <= s.examined &&
+      s.uncertain <= s.examined &&
+      (s.samples?.length ?? 0) <= s.excluded,
+    { expected: "scan counts consistent with the records examined" },
+  ),
+);
+export type OpenItemScanSummary = typeof OpenItemScanSummary.Type;
+
 const sourceHealthFields = {
   scheduledTaskId: ScheduledTaskId,
+  scan: Schema.optionalKey(OpenItemScanSummary),
+  lastAttemptAt: Schema.optionalKey(OpenItemDate),
   lastSuccessAt: Schema.NullOr(IsoDateTime),
   consecutiveFailures: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   nextAllowedAt: Schema.NullOr(IsoDateTime),
@@ -659,6 +730,7 @@ export const OpenItemListResult = Schema.Struct({
   items: ForwardCompatibleArray(OpenItem),
   inboxFeatures: Schema.optionalKey(Schema.Literal(true)),
   monitoringFeatures: Schema.optionalKey(Schema.Literal(true)),
+  promptPreview: Schema.optionalKey(Schema.Literal(true)),
   checklistTemplates: Schema.optionalKey(
     Schema.Array(OpenItemChecklistTemplate).check(
       Schema.isMaxLength(OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT),
@@ -775,6 +847,7 @@ export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
 
 const reportStatusFields = {
   status: OpenItemSourceRunStatus,
+  scan: Schema.optionalKey(OpenItemScanSummary),
   /** The server caps the backoff at 24 hours. */
   retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   error: Schema.optionalKey(sourceText(500)),

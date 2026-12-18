@@ -184,6 +184,56 @@ function startOfLocalDay(now: Date): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
 }
 
+export function openItemDailyBriefing(
+  items: readonly OpenItem[],
+  now: Date,
+  options: {
+    readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null;
+    readonly priorityOf?: (item: OpenItem) => string | null;
+    readonly changeOf?: (item: OpenItem) => "new" | "changed" | null;
+  } = {},
+) {
+  const today = startOfLocalDay(now);
+  const day = (offset: number) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime();
+  const yesterday = day(-1);
+  const tomorrow = day(1);
+  const horizon = day(7);
+  const awake = items.filter((item) => item.status === "open" && !isOpenItemSnoozed(item, now));
+  const rank = (item: OpenItem) => {
+    const priority = options.priorityOf?.(item);
+    const due = item.dueAt ? at(item.dueAt) : Infinity;
+    if (priority === "now" || due <= now.getTime()) return 0;
+    if (priority === "today" || due < tomorrow) return 1;
+    return 2;
+  };
+  return {
+    priorities: awake
+      .filter((item) => item.direction === "needs_me" && !item.inProgressAt && rank(item) < 2)
+      .sort((a, b) => rank(a) - rank(b) || compareOpen(a, b)),
+    changed: awake
+      .filter((item) => at(item.updatedAt) >= yesterday || options.changeOf?.(item))
+      .sort((a, b) => at(b.updatedAt) - at(a.updatedAt)),
+    commitments: awake
+      .filter((item) => item.dueAt !== null && at(item.dueAt) < horizon)
+      .sort(compareOpen),
+    waiting: awake
+      .filter((item) => item.direction === "waiting_on_other" && !item.inProgressAt)
+      .sort(compareOpen),
+    agents: awake.filter((item) => {
+      const status = options.workStatusOf?.(item) ?? null;
+      return status === "finished" || openItemWorkNeedsAttention(status);
+    }),
+    completed: items.filter(
+      (item) =>
+        item.status === "done" &&
+        item.closedAt !== null &&
+        at(item.closedAt) >= yesterday &&
+        at(item.closedAt) < today,
+    ),
+  };
+}
+
 /** A date-only due date means the end of that day in the creator's time zone. */
 export function openItemDueAtFromLocalDate(date: string): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);

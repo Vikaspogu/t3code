@@ -141,6 +141,7 @@ it.effect(
         const snapshot = service.subscribe().pipe(Stream.take(1), Stream.runCollect);
         const [restart] = yield* snapshot;
         assert.isTrue(restart?.monitoringFeatures);
+        assert.isTrue(restart?.promptPreview);
         const item = restart?.items.find((row) => row.id === ids.missed);
         assert.strictEqual(item?.direction, "needs_me");
         assert.strictEqual(item?.attentionAt, "2027-01-08T14:01:00.000Z");
@@ -1915,6 +1916,108 @@ it.layer(layer)("OpenItemsService", (it) => {
   const personalOk = { source: "custom", sourceId: personal.id, status: "ok" } as const;
   const workOk = { ...personalOk, sourceId: work.id };
 
+  it.effect(
+    "bounds excluded scan samples, holds partial cursors and drops stale or failed reports",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:diagnostics");
+        const now = DateTime.formatIso(yield* DateTime.now);
+        yield* claimRun(scheduledTaskId, []);
+        const customSources = [personal, work];
+        yield* sql`
+          UPDATE scheduled_tasks SET open_items_enabled = 1, open_items_sources_json = '[]',
+            open_items_custom_sources_json = ${JSON.stringify(customSources)}
+          WHERE task_id = ${scheduledTaskId}
+        `;
+        const start = (runId: string) =>
+          service.prepareRun({
+            taskId: scheduledTaskId,
+            createdAt: now,
+            startedAt: now,
+            runId,
+            sources: [],
+            customSources,
+          });
+        const read = service.subscribe().pipe(
+          Stream.runHead,
+          Effect.map(
+            (result) =>
+              Option.getOrThrow(result).sourceHealth?.filter(
+                (row) => row.scheduledTaskId === scheduledTaskId,
+              ) ?? [],
+          ),
+        );
+        const scan = {
+          examined: 95,
+          excluded: 75,
+          uncertain: 3,
+          partial: true,
+          samples: Array.from({ length: 32 }, (_, i) => ({
+            title: `Summary ${i}`,
+            reason: "informational" as const,
+          })),
+        };
+        const ok = [
+          { ...personalOk, scan },
+          { ...workOk, scan: { ...scan, partial: false } },
+        ];
+        const first = yield* start("run:details");
+        const authorize = () => Effect.succeed("run:details");
+        yield* service.report({ scheduledTaskId, proposals: [] }, authorize);
+        const report = yield* service.report(
+          { scheduledTaskId, proposals: [], sources: ok },
+          authorize,
+        );
+        assert.isTrue(report.sources.every((row) => !row.scan));
+        yield* service.report({ scheduledTaskId, proposals: [], sources: [] }, authorize);
+        const details = yield* read;
+        assert.deepStrictEqual(details[0]?.scan, scan);
+        assert.strictEqual(details[0]?.lastAttemptAt, now);
+        assert.strictEqual(details[1]?.scan?.excluded, 75);
+        assert.strictEqual(details.flatMap((row) => row.scan?.samples ?? []).length, 50);
+        assert.include(first?.contextBlock ?? "", "examined");
+        const cursors = yield* sql<{ since_cursor: string }>`
+          SELECT since_cursor FROM open_item_source_health WHERE task_id = ${scheduledTaskId} ORDER BY source
+        `;
+        assert.isTrue(cursors[0]!.since_cursor < now);
+        assert.strictEqual(cursors[1]?.since_cursor, now);
+        yield* start("run:failure");
+        yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [],
+            sources: [{ ...personalOk, status: "rate_limited", scan }, workOk],
+          },
+          () => Effect.succeed("run:failure"),
+        );
+        const failed = yield* read;
+        assert.strictEqual(failed[0]?.lastError, "rate_limited");
+        assert.isTrue(failed.every((row) => !row.scan));
+        yield* start("run:rebound");
+        yield* sql`UPDATE scheduled_tasks SET prompt = 'Different account' WHERE task_id = ${scheduledTaskId}`;
+        yield* service.report({ scheduledTaskId, proposals: [], sources: ok }, () =>
+          Effect.succeed("run:rebound"),
+        );
+        assert.isTrue((yield* read).every((row) => !row.scan));
+        yield* start("run:expiry");
+        yield* service.report({ scheduledTaskId, proposals: [], sources: ok }, () =>
+          Effect.succeed("run:expiry"),
+        );
+        assert.isDefined((yield* read).find((row) => row.scan));
+        yield* TestClock.adjust("14 days");
+        assert.isTrue((yield* read).every((row) => !row.scan));
+        assert.deepStrictEqual(
+          yield* sql`SELECT source FROM open_item_source_health
+            WHERE task_id = ${scheduledTaskId} AND scan_json IS NOT NULL`,
+          [],
+        );
+        yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE task_id = ${scheduledTaskId}`;
+        assert.deepStrictEqual(yield* read, []);
+      }),
+  );
+
   it.effect("keeps custom and manual watches scoped, revision-bound and wake-only", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -2731,7 +2834,8 @@ it.layer(layer)("OpenItemsService", (it) => {
         const now = DateTime.formatIso(yield* DateTime.now);
         yield* claimRun(scheduledTaskId, []);
         const customSources = [personal, work];
-        yield* sql`UPDATE scheduled_tasks SET open_items_custom_sources_json = ${JSON.stringify(customSources)} WHERE task_id = ${scheduledTaskId}`;
+        yield* sql`UPDATE scheduled_tasks SET open_items_enabled = 1,
+          open_items_custom_sources_json = ${JSON.stringify(customSources)} WHERE task_id = ${scheduledTaskId}`;
         const run = {
           taskId: scheduledTaskId,
           createdAt: now,

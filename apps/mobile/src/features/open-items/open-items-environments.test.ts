@@ -155,12 +155,21 @@ it("keeps cached items but enables inbox features only for settled, supported en
     closedAt: status === "open" ? null : "2026-03-02T00:00:00.000Z",
   });
   const laptopItem = item("laptop-open", "open");
+  const health = {
+    scheduledTaskId: ScheduledTaskId.make("scan"),
+    source: "slack",
+    lastSuccessAt: null,
+    consecutiveFailures: 0,
+    nextAllowedAt: null,
+    lastError: null,
+  } as const;
   const cached = (id: string) =>
     AsyncResult.success({
       items: [item(id, "open")],
       inboxFeatures: true,
       monitoringFeatures: true,
       checklistTemplates: [],
+      sourceHealth: [health],
     });
   const cause = Cause.fail("offline");
   const transition: OpenItemTransition = {
@@ -182,6 +191,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
         inboxFeatures: true,
         monitoringFeatures: true,
         checklistTemplates: [{ id: laptopItem.id, title: "Trip", steps: ["Confirm"] }],
+        sourceHealth: [health],
       }),
     ],
     [EnvironmentId.make("loading"), AsyncResult.initial()],
@@ -202,6 +212,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
   expect(merged.environmentIdByItem.get(laptopItem)).toBe(laptop);
   expect([...merged.inboxEnvironments]).toEqual([personal, server]);
   expect([...merged.monitoringEnvironments]).toEqual([server]);
+  expect([...merged.sourceHealthByEnvironment]).toEqual([[server, [health]]]);
   expect([...merged.checklistTemplates]).toEqual([
     [personal, []],
     [server, [{ id: laptopItem.id, title: "Trip", steps: ["Confirm"] }]],

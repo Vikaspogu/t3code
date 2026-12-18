@@ -790,7 +790,11 @@ function SourcePreview({
     );
     if (controller.signal.aborted) return;
     current.current = null;
-    setState(result._tag === "Success" ? result.value : { status: "failed" });
+    setState(
+      result._tag === "Success" && result.value.status !== "compared"
+        ? result.value
+        : { status: "failed" },
+    );
   };
   const failure = {
     unsupported: gt`This tool can’t be isolated for a preview. You can still save the schedule.`,

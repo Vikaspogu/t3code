@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   agentsWaiting,
   getOpenItemRelationships,
+  openItemDailyBriefing,
   openItemChecklistFromSteps,
   openItemChecklistProgress,
   openItemReviewRevision,
@@ -59,6 +60,43 @@ it("starts a fresh checklist from titles and resurfaces changed notes or progres
   expect(openItemReviewRevision(item("trip", { checklist: null }))).toBe(
     openItemReviewRevision(item("trip")),
   );
+});
+
+it("briefs by local day and keeps dormant items and unrelated closures out of today's decisions", () => {
+  const now = local(2026, 3, 9, 10);
+  const yesterday = local(2026, 3, 8).toISOString();
+  const due = item("due", { dueAt: local(2026, 3, 9, 18).toISOString() });
+  const later = item("later", { dueAt: local(2026, 3, 10).toISOString(), counterparty: "Alex" });
+  const waiting = item("reply", { direction: "waiting_on_other", updatedAt: yesterday });
+  const agent = item("help", { inProgressAt: yesterday });
+  const closed = item("closed", { status: "done", closedAt: yesterday });
+  const pinned = item("pinned");
+  const all = [
+    later,
+    pinned,
+    waiting,
+    agent,
+    closed,
+    due,
+    item("asleep", {
+      snoozedUntil: local(2026, 3, 10).toISOString(),
+      dueAt: yesterday,
+      updatedAt: yesterday,
+    }),
+    item("old", { status: "done", closedAt: local(2026, 3, 7, 23, 59).toISOString() }),
+    item("today", { status: "done", closedAt: local(2026, 3, 9).toISOString() }),
+  ];
+  const brief = openItemDailyBriefing(all, now, {
+    workStatusOf: (entry) => (entry === agent ? "needs_input" : null),
+    priorityOf: (entry) => (entry === pinned ? "now" : null),
+  });
+  expect(brief.priorities).toEqual([pinned, due]);
+  expect(brief.waiting).toEqual([waiting]);
+  expect(brief.agents).toEqual([agent]);
+  expect(brief.completed).toEqual([closed]);
+  expect(brief.changed).toEqual([waiting]);
+  expect(brief.commitments).toContain(later);
+  expect(brief.commitments).not.toContain(waiting);
 });
 
 it("never broadens the Open items scope while loading or when a pinned server is unavailable", () => {
