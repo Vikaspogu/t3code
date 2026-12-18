@@ -11,6 +11,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { notificationHoursKey, OpenItemNotificationHours } from "./openItemNotificationHours";
 import type { OpenItemsSourceFilter } from "./openItemsBoard.logic";
 import type { OpenItemsTab } from "./OpenItemsWorkbench";
 
@@ -32,6 +33,87 @@ export const DEFAULT_INBOX_FILTERS: InboxFilters = {
   deadline: "all",
   changes: "all",
 };
+
+const validHours = Schema.is(OpenItemNotificationHours);
+
+function NotificationHours({ owner }: { readonly owner: EnvironmentId }) {
+  const gt = useGT();
+  const [saved, save] = useLocalStorage(
+    notificationHoursKey(owner),
+    null,
+    OpenItemNotificationHours,
+  );
+  const [draft, setDraft] = useState<typeof OpenItemNotificationHours.Type>(null);
+  const valid = draft && validHours(draft);
+  return (
+    <div className="flex flex-col gap-2 border-t pt-3">
+      <div className="flex items-center justify-between gap-1">
+        <span className="font-medium text-xs">{gt`Notification hours`}</span>
+        <Button
+          size="compact"
+          variant="outline"
+          aria-expanded={draft !== null}
+          onClick={() => setDraft(draft ? null : (saved ?? { start: "08:00", end: "18:00" }))}
+        >
+          {saved ? `${saved.start} – ${saved.end}` : gt`Any time`}
+        </Button>
+      </div>
+      {draft ? (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (valid) {
+              save(draft);
+              setDraft(null);
+            }
+          }}
+        >
+          <p className="text-muted-foreground text-xs">{gt`Use this device’s local time. Items marked Now can alert outside these hours.`}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex flex-col gap-1 text-xs">
+              {gt({ context: "notification hours start time" })`Start`}
+              <Input
+                size="sm"
+                type="time"
+                required
+                value={draft.start}
+                onChange={(event) => setDraft({ ...draft, start: event.target.value })}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              {gt({ context: "notification hours end time" })`End`}
+              <Input
+                size="sm"
+                type="time"
+                required
+                value={draft.end}
+                onChange={(event) => setDraft({ ...draft, end: event.target.value })}
+              />
+            </label>
+          </div>
+          {draft.start === draft.end ? (
+            <p className="text-destructive text-xs">{gt`Choose different start and end times.`}</p>
+          ) : null}
+          <div className="flex justify-end gap-1">
+            <Button
+              variant="ghost-muted"
+              size="compact"
+              type="button"
+              onClick={() => {
+                if (saved) save(null);
+                setDraft(null);
+              }}
+            >
+              {saved ? gt`Any time` : gt`Cancel`}
+            </Button>
+            <Button size="compact" type="submit" disabled={!valid}>{gt`Save hours`}</Button>
+          </div>
+        </form>
+      ) : null}
+    </div>
+  );
+}
 
 export function OpenItemViews({
   environmentIds,
@@ -273,6 +355,7 @@ export function OpenItemViews({
               </>
             )}
           </div>
+          {owner ? <NotificationHours key={owner} owner={owner} /> : null}
         </div>
       </PopoverPopup>
     </Popover>

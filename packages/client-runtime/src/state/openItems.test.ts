@@ -1,11 +1,12 @@
 // oxlint-disable effecttsgo/global-date -- Assert against the runtime’s local calendar and time zone.
-import { EnvironmentId, OpenItemId, type OpenItem } from "@t3tools/contracts";
+import { EnvironmentId, OpenItemId, ScheduledTaskId, type OpenItem } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   agentsWaiting,
   getOpenItemRelationships,
   openItemReviewRevision,
+  openItemWatchSources,
   parseOpenItemCapture,
   groupOpenItems,
   isOpenItemInProgress,
@@ -67,6 +68,48 @@ describe("open items", () => {
       }),
     ).toBe(revision);
     expect(openItemReviewRevision({ ...original, dueAt: now.toISOString() })).not.toBe(revision);
+    expect(openItemReviewRevision({ ...original, attentionAt: now.toISOString() })).not.toBe(
+      revision,
+    );
+    expect(openItemReviewRevision({ ...original, attentionAt: null })).toBe(revision);
+  });
+
+  it("offers only active watch routes and keeps sourced records on their own schedule", () => {
+    const id = ScheduledTaskId.make("inbox");
+    const sourceId = "53221549-8178-41cc-bb88-525d3118ae77";
+    const task = {
+      id,
+      title: "Inbox",
+      createdAt: local(2026, 2, 1).toISOString(),
+      enabled: true,
+      openItemsEnabled: true,
+      openItemsCustomSources: [
+        { id: sourceId, label: "Mail", tool: "reader", instructions: "Read only" },
+      ],
+    };
+    const tasks = [
+      task,
+      { ...task, id: ScheduledTaskId.make("off"), enabled: false },
+      { ...task, id: ScheduledTaskId.make("normal"), openItemsEnabled: false },
+    ];
+    expect(
+      openItemWatchSources(item("Find flights"), tasks).map((route) => route.sourceKey),
+    ).toEqual(["jira", "outlook", `custom:${sourceId}`]);
+    const mail = item("Flight", {
+      source: {
+        kind: "custom",
+        scheduledTaskId: id,
+        sourceId,
+        label: "Mail",
+        recordId: "a",
+        excerpt: "abc",
+      },
+    });
+    expect(
+      openItemWatchSources(mail, [...tasks, { ...task, id: ScheduledTaskId.make("another") }]),
+    ).toEqual([{ scheduledTaskId: id, sourceKey: `custom:${sourceId}`, label: "Inbox / Mail" }]);
+    expect(openItemWatchSources(mail, [{ ...task, openItemsCustomSources: [] }])).toEqual([]);
+    expect(openItemWatchSources(mail, [{ ...task, createdAt: now.toISOString() }])).toEqual([]);
   });
 
   it("relates strong references, honours a rejection and never groups by words alone", () => {

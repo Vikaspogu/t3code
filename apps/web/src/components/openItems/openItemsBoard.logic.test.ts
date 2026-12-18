@@ -9,8 +9,9 @@ import {
   SourceControlProviderKind,
   type RepositoryIdentity,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { nextOpenItemDelivery } from "./openItemNotificationHours";
 import {
   buildDoneItemsProjection,
   classifyOpenItemPriority,
@@ -21,7 +22,7 @@ import {
   isOpenItemUnseen,
   matchOpenItemProject,
   OPEN_ITEM_SOURCE_NAMES,
-  maxOpenItemCreatedAtMs,
+  maxOpenItemArrivalMs,
   nextSourceHealthWake,
   openItemOrigins,
   openItemSelectionKey,
@@ -40,6 +41,26 @@ import {
 
 const now = new Date(2026, 11, 3, 10, 0);
 const iso = (date: Date) => date.toISOString();
+
+describe("device notification hours", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["2027-03-14T07:50Z", "08:00", "18:00", "2027-03-14T15:00Z"],
+    ["2027-03-14T09:59Z", "02:30", "05:00", "2027-03-14T10:00Z"],
+    ["2027-03-14T09:59Z", "02:15", "02:45", "2027-03-15T09:15Z"],
+    ["2026-11-01T08:50Z", "01:20", "01:40", "2026-11-01T09:20Z"],
+    ["2026-11-01T09:10Z", "01:20", "01:40", "2026-11-01T09:20Z"],
+    ["2026-11-01T09:20Z", "01:20", "01:40", "2026-11-01T09:20Z"],
+    ["2026-11-01T14:00Z", "22:00", "06:00", "2026-11-02T06:00Z"],
+  ])(
+    "from %s delivers during %s to %s at the first valid local minute",
+    (now, start, end, expected) => {
+      vi.stubEnv("TZ", "America/Los_Angeles");
+      expect(nextOpenItemDelivery({ start, end }, new Date(now))).toBe(Date.parse(expected));
+    },
+  );
+});
 
 const item = (id: string, patch: Partial<OpenItem> = {}): OpenItem => ({
   id: OpenItemId.make(id),
@@ -139,7 +160,10 @@ describe("openItemsBoardBadge", () => {
     expect(isOpenItemUnseen(newerWaiting, seenAt, now)).toBe(false);
     expect(isOpenItemUnseen(newerSnoozed, seenAt, now)).toBe(false);
     expect(isOpenItemUnseen(newer, null, now)).toBe(false);
-    expect(maxOpenItemCreatedAtMs(all)).toBe(new Date(2026, 11, 2, 12, 10).getTime());
+    expect(maxOpenItemArrivalMs(all)).toBe(new Date(2026, 11, 2, 12, 10).getTime());
+    const checkBack = item("waiting", { attentionAt: iso(new Date(2026, 11, 2, 13)) });
+    expect(maxOpenItemArrivalMs([...all, checkBack])).toBe(new Date(2026, 11, 2, 13).getTime());
+    expect(openItemsBoardBadge([checkBack], 0, now, seenAt).unseenCount).toBe(1);
   });
 });
 

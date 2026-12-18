@@ -17,6 +17,12 @@ import { OpenItemsRouteScreen } from "./OpenItemsRouteScreen";
 const counts = Atom.make({ items: 2, agents: 0 });
 const trip = Atom.make<{
   updatedAt: string;
+  checkBackAt?: string;
+  watch?: { scheduledTaskId: string; sourceKey: string; condition: string };
+  archivedAt?: string;
+  snoozedUntil?: string;
+  inProgressAt?: string;
+  attentionEvidence?: string;
   relatedItemIds?: readonly string[];
   excludedItemIds?: readonly string[];
 } | null>(null);
@@ -34,6 +40,8 @@ const preferences = Atom.make<Preferences>({
 });
 const availability = Atom.make<"online" | "loading" | "offline">("online");
 const inboxEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const monitoringEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const sourceTasksStale = Atom.make(false).pipe(Atom.keepAlive);
 const withWork = Atom.make(false).pipe(Atom.keepAlive);
 const sourceActionsEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const workState = Atom.make((get) =>
@@ -43,6 +51,10 @@ const workState = Atom.make((get) =>
   }),
 );
 
+const { filesId, giteaId } = vi.hoisted(() => ({
+  filesId: "19bf367a-79f9-434a-b302-bd8c941dad7e",
+  giteaId: "19bf367a-79f9-434a-b302-bd8c941dad7f",
+}));
 const { Children, Control, openURL, startWork, lookup, add, update } = vi.hoisted(() => ({
   update: vi.fn(async () => ({ _tag: "Success" })),
   lookup: vi.fn(async () => ({
@@ -114,6 +126,7 @@ vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => title,
 }));
 vi.mock("../../components/ui/ListRow", () => ({ ListRow: Control }));
+vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: Control }));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: Control }));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: Children }));
 vi.mock("../../components/ui/RowPressable", () => ({
@@ -273,10 +286,10 @@ vi.mock("./open-items-state", async () => {
   const { Atom } = await import("effect/reactivity");
   const items = [
     { label: "Tasks", sourceId: "0", recordId: "42" },
-    { label: "Gitea", sourceId: "1", recordId: "42", url: "https://git.example.org/issue/42" },
+    { label: "Gitea", sourceId: giteaId, recordId: "42", url: "https://git.example.org/issue/42" },
     ...["A", "B"].map((key, index) => ({
       label: `PDF ${key}`,
-      sourceId: "files",
+      sourceId: filesId,
       recordId: `pdf-${String(index).repeat(32)}`,
       pdfReceipt: {
         received: "2026-12-15T17:04:00-05:00",
@@ -319,6 +332,7 @@ vi.mock("./open-items-state", async () => {
         transitions: [],
         environmentIdByTransition: new Map(),
         inboxEnvironments: new Set(get(inboxEnabled) ? ["home"] : []),
+        monitoringEnvironments: new Set(get(monitoringEnabled) ? ["home"] : []),
         environmentIdByItem: new Map(
           rows.map((item) => [item, item.id === "work" ? "work" : "home"]),
         ),
@@ -332,9 +346,10 @@ vi.mock("./open-items-state", async () => {
     openItemsEnvironmentIdsAtom: Atom.make((get) =>
       get(availability) === "online" ? (get(withWork) ? ["work", "home"] : ["home"]) : [],
     ),
-    openItemsSourceTasksAtom: Atom.make(
+    openItemsSourceTasksAtom: Atom.make((get) =>
       ["work", "home"].map((environmentId) => ({
         environmentId,
+        stale: get(sourceTasksStale),
         task: {
           id: "scan",
           title: "Scan",
@@ -346,8 +361,8 @@ vi.mock("./open-items-state", async () => {
           openItemsSources: [],
           openItemsCustomSources: [
             {
-              id: "files",
-              label: "Files",
+              id: filesId,
+              label: environmentId === "home" ? "Files" : "Work files",
               tool: "files",
               actions: [
                 {
@@ -362,7 +377,7 @@ vi.mock("./open-items-state", async () => {
               ],
             },
             {
-              id: "1",
+              id: giteaId,
               label: "Gitea",
               tool: "gitea",
               origin: "https://git.example.org",
@@ -749,5 +764,164 @@ it("links only same-host records and guards links and manual edits with the revi
       dueAt: null,
       repeat: null,
     },
+  });
+});
+
+it("limits follow-ups to a supported, writable host and saves the reviewed local time and revision", async () => {
+  using screen = mountInbox();
+  const { registry, container, press, button, input, type } = screen;
+  const first = new Date(10).toISOString();
+  const second = new Date(20).toISOString();
+  const checkBackAt = new Date(2099, 4, 11, 16, 35).toISOString();
+  const detail = () => container.querySelector("section")?.textContent;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(trip, { updatedAt: first });
+  });
+  await press("Check reservation");
+  expect(detail()).not.toContain("Set check-back");
+  act(() => {
+    registry.set(monitoringEnabled, true);
+    registry.set(inboxEnabled, false);
+  });
+  expect(detail()).not.toContain("Set check-back");
+  act(() => registry.set(inboxEnabled, true));
+  expect(detail()).not.toContain("Archive until activity");
+  await press("Set check-back");
+  act(() => registry.set(monitoringEnabled, false));
+  expect(detail()).not.toContain("Save check-back");
+  act(() => registry.set(monitoringEnabled, true));
+  await press("Set check-back");
+  type("Local date (YYYY-MM-DD)", "2099-02-30");
+  type("Local time (HH:mm)", "16:35");
+  expect(button("Save check-back").disabled).toBe(true);
+  type("Local date (YYYY-MM-DD)", "2099-05-11");
+  act(() => registry.set(trip, { updatedAt: second }));
+  await press("Save check-back");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: first, checkBackAt },
+  });
+  act(() =>
+    registry.set(trip, { updatedAt: second, checkBackAt, attentionEvidence: "Gate changed" }),
+  );
+  expect(detail()).toContain("Gate changed");
+  await press("Edit check-back");
+  expect(input("Local time (HH:mm)").value).toBe("16:35");
+  expect(input("Local date (YYYY-MM-DD)").value).toBe("2099-05-11");
+  await press("Cancel check-back");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: second, checkBackAt: null },
+  });
+  await press("Close");
+  await press("Pack work laptop");
+  expect(detail()).not.toContain("Set check-back");
+  expect(detail()).not.toContain("Add watch");
+  await press("Close");
+  act(() => registry.set(trip, { updatedAt: second, inProgressAt: second }));
+  await press("Check reservation");
+  expect(detail()).not.toContain("Set check-back");
+  expect(detail()).not.toContain("Add watch");
+});
+
+it("isolates watch sources and restores archived items without exposing the snooze sentinel", async () => {
+  using screen = mountInbox();
+  const { registry, container, press, button, input, type } = screen;
+  const updatedAt = new Date(10).toISOString();
+  const detail = () => container.querySelector("section")?.textContent;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(monitoringEnabled, true);
+  });
+  await press("Review Gitea");
+  expect(detail()).not.toContain("Archive until activity");
+  await press("Add watch");
+  expect(detail()).not.toContain("Files");
+  type("Watch condition", "Checks passed");
+  await press("Watch and archive");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: {
+      id: "Gitea",
+      expectedUpdatedAt: new Date(1).toISOString(),
+      archived: true,
+      watch: {
+        scheduledTaskId: "scan",
+        sourceKey: `custom:${giteaId}`,
+        condition: "Checks passed",
+      },
+    },
+  });
+  act(() => registry.set(trip, { updatedAt }));
+  await press("Check reservation");
+  await press("Add watch");
+  expect(detail()).not.toContain("Work files");
+  expect(input("Watch condition").maxLength).toBe(240);
+  expect(button("Watch and archive").disabled).toBe(true);
+  const condition = "Refund confirmed for AB1234";
+  type("Watch condition", condition);
+  expect(button("Watch and archive").disabled).toBe(true);
+  await press("Scan / Files");
+  type("Watch condition", "Invalid\tcondition");
+  expect(button("Watch and archive").disabled).toBe(true);
+  type("Watch condition", " " + condition + " ");
+  await press("Watch and archive");
+  const watch = { scheduledTaskId: "scan", sourceKey: `custom:${filesId}`, condition };
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: updatedAt, watch, archived: true },
+  });
+  act(() => registry.set(trip, { updatedAt, watch }));
+  await press("Edit watch");
+  expect(input("Watch condition").value).toBe(condition);
+  type("Watch condition", "Refund processed");
+  await press("Save watch");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: {
+      id: "trip",
+      expectedUpdatedAt: updatedAt,
+      watch: { ...watch, condition: "Refund processed" },
+    },
+  });
+  await press("Archive until activity");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: updatedAt, archived: true },
+  });
+  act(() =>
+    registry.set(trip, {
+      updatedAt,
+      archivedAt: updatedAt,
+      snoozedUntil: "9999-12-31T23:59:59.999Z",
+      watch,
+    }),
+  );
+  expect(container.textContent).toContain("Archived");
+  expect(container.textContent).not.toContain("9999");
+  await press("Check reservation");
+  expect(detail()).toContain(condition);
+  expect(detail()).not.toContain("Wake");
+  await press("Restore");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: updatedAt, archived: false },
+  });
+  update.mockClear();
+  await press("Check reservation");
+  await press("Edit watch");
+  act(() => registry.set(sourceTasksStale, true));
+  expect(detail()).toContain("Watch source unavailable. Check the schedule.");
+  expect(button("Save watch").disabled).toBe(true);
+  expect(input("Watch condition").disabled).toBe(true);
+  await press("Cancel");
+  expect(update).not.toHaveBeenCalled();
+  await press("Stop watching");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: updatedAt, watch: null, archived: false },
   });
 });

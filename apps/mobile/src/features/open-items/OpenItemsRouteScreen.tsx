@@ -6,6 +6,7 @@ import {
   nextThreadWake,
   openItemDueState,
   openItemLinkHost,
+  openItemWatchSources,
   openItemWorkStatus,
   type OpenItemWorkStatus,
   openItemSourceKey,
@@ -19,6 +20,7 @@ import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settle
 import {
   customOpenItemKey,
   isOpenItemActionProviderReady,
+  OPEN_ITEM_ARCHIVE_UNTIL,
   OPEN_ITEM_SOURCE_LABELS,
   openItemActionUrl,
   openItemPdfReceipt,
@@ -80,6 +82,7 @@ import {
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { OpenItemSourceMark } from "./OpenItemSourceMark";
+import { OpenItemMonitoring } from "./OpenItemMonitoring";
 import { OpenItemCapture, OpenItemSearch, OpenItemRelated } from "./OpenItemTools";
 import { useInboxFilters } from "./useInboxFilters";
 import { useOpenItemsClock } from "./useOpenItemsClock";
@@ -327,6 +330,7 @@ function OpenItemRow({
   item,
   environmentId,
   sourceTasks,
+  monitoringEnabled,
   formatTime,
   onStartAction,
   inProgress,
@@ -348,6 +352,7 @@ function OpenItemRow({
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId;
   readonly sourceTasks: readonly OpenItemsSourceTask[];
+  readonly monitoringEnabled: boolean;
   readonly formatTime: ReturnType<typeof useMessageTimeFormatter>;
   readonly onStartAction: (request: OpenItemActionRequest) => Promise<void>;
   readonly inProgress: boolean;
@@ -370,6 +375,8 @@ function OpenItemRow({
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
   const canDismiss = useAtomValue(serverEnvironment.deleteOpenItem.permissionAtom(environmentId));
   const done = item.status === "done";
+  const canMonitor = monitoringEnabled && canUpdate && !done && item.inProgressAt == null;
+  const archived = item.archivedAt != null || item.snoozedUntil === OPEN_ITEM_ARCHIVE_UNTIL;
   const source =
     item.source?.kind === "custom" ? item.source.label : SOURCE_LABEL[item.source?.kind ?? "t3"];
   const sourceUrl = openItemSourceUrl(item);
@@ -391,6 +398,24 @@ function OpenItemRow({
       )?.task
     : undefined;
   const configured = task ? openItemSourceActions(item, task) : [];
+  const watchSources =
+    showDetails && (canMonitor || item.watch)
+      ? openItemWatchSources(
+          item,
+          sourceTasks
+            .filter((entry) => entry.environmentId === environmentId && !entry.stale)
+            .map((entry) => entry.task),
+        )
+      : [];
+  const activeSource = item.watch
+    ? watchSources.find(
+        (entry) =>
+          entry.scheduledTaskId === item.watch?.scheduledTaskId &&
+          entry.sourceKey === item.watch.sourceKey,
+      )
+    : item.source && item.source.kind !== "custom"
+      ? watchSources[0]
+      : undefined;
   const workActions =
     snoozedUntilLabel === null ? configured.filter((action) => action.kind === "work") : [];
   const pdf =
@@ -431,6 +456,14 @@ function OpenItemRow({
           {snoozedUntilLabel}
         </Text>
       ) : null}
+      {item.checkBackAt ? (
+        <Text textRole="caption" className="text-foreground-muted">
+          {gt`Check back ${{ time: formatTime(item.checkBackAt) }}`}
+        </Text>
+      ) : null}
+      {item.watch ? (
+        <Text textRole="caption" className="text-foreground-muted">{gt`Watching`}</Text>
+      ) : null}
     </>
   );
   const renderActions = () => {
@@ -457,16 +490,26 @@ function OpenItemRow({
       });
     }
     if (canUpdate && !done) {
-      actions.push(
-        snoozedUntilLabel !== null
-          ? {
-              id: "wake",
-              label: gt({ context: "button, end an open item's snooze" })`Wake`,
-              icon: "clock",
-              onPress: () => onUpdate({ snoozedUntil: null }),
-            }
-          : { id: "snooze", label: gt`Snooze`, icon: "clock", onPress: snooze },
-      );
+      if (!archived) {
+        actions.push(
+          snoozedUntilLabel !== null
+            ? {
+                id: "wake",
+                label: gt({ context: "button, end an open item's snooze" })`Wake`,
+                icon: "clock",
+                onPress: () => onUpdate({ snoozedUntil: null }),
+              }
+            : { id: "snooze", label: gt`Snooze`, icon: "clock", onPress: snooze },
+        );
+      }
+      if (canMonitor && (archived || activeSource)) {
+        actions.push({
+          id: "archive",
+          label: archived ? gt`Restore` : gt`Archive until activity`,
+          icon: archived ? "arrow.uturn.backward" : "archivebox",
+          onPress: () => onUpdate({ expectedUpdatedAt: item.updatedAt, archived: !archived }),
+        });
+      }
       if (snoozedUntilLabel === null && !inProgress) {
         actions.push({
           id: "in-progress",
@@ -607,6 +650,16 @@ function OpenItemRow({
                 </Text>
               </View>
               {status}
+              {item.watch ? (
+                <Text selectable textRole="footnote" className="w-full">
+                  {activeSource?.label ?? gt`Unavailable`} / {item.watch.condition}
+                </Text>
+              ) : null}
+              {item.attentionAt || item.attentionEvidence ? (
+                <Text selectable textRole="footnote" className="w-full text-primary-text">
+                  {item.attentionEvidence ?? gt`Check-back due`}
+                </Text>
+              ) : null}
               {excerpt ? (
                 <Text selectable textRole="footnote" className="w-full text-foreground-secondary">
                   {excerpt}
@@ -614,6 +667,14 @@ function OpenItemRow({
               ) : null}
             </View>
             {renderActions()}
+            {canMonitor ? (
+              <OpenItemMonitoring
+                item={item}
+                sources={watchSources}
+                busy={busy}
+                onUpdate={onUpdate}
+              />
+            ) : null}
             {relatedItems ? (
               <OpenItemRelated
                 item={item}
@@ -880,6 +941,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     environmentIdByItem,
     environmentIdByTransition,
     inboxEnvironments,
+    monitoringEnvironments,
     isPending,
     failure,
   } = useAtomValueWhileVisible(openItemsAtom, visible);
@@ -1113,6 +1175,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   item={item}
                   environmentId={environmentId}
                   sourceTasks={sourceTasks}
+                  monitoringEnabled={monitoringEnvironments.has(environmentId)}
                   formatTime={formatTime}
                   onStartAction={(action) =>
                     run(itemKey, () => startWork({ environmentId, input: { id: item.id, action } }))
@@ -1158,9 +1221,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                     date === null ? null : overdue ? gt`Overdue ${{ date }}` : gt`Due ${{ date }}`
                   }
                   snoozedUntilLabel={
-                    snoozedUntil === null
-                      ? null
-                      : gt`Until ${{ time: formatTime(snoozedUntil, now.getTime()) }}`
+                    item.archivedAt || snoozedUntil === OPEN_ITEM_ARCHIVE_UNTIL
+                      ? gt`Archived`
+                      : snoozedUntil === null
+                        ? null
+                        : gt`Until ${{ time: formatTime(snoozedUntil, now.getTime()) }}`
                   }
                   onOpenThread={
                     threadId === null ? null : () => openThread({ environmentId, threadId })

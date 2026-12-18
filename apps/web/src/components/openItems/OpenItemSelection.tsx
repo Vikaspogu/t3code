@@ -34,6 +34,10 @@ export function useOpenItemSelection(
     (item) =>
       item.status === "open" &&
       item.repeat == null &&
+      item.checkBackAt == null &&
+      item.watch == null &&
+      item.archivedAt == null &&
+      item.attentionAt == null &&
       item.inProgressAt == null &&
       item.workThreadId == null &&
       item.workRevision == null &&

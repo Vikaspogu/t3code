@@ -18,7 +18,6 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { Schema } from "effect";
 import {
   ArrowRightIcon,
   BarChart3Icon,
@@ -86,6 +85,7 @@ import {
   type OpenItemBand,
   type OpenItemPriority,
   type OpenItemPriorityOverrides,
+  OpenItemPriorityOverridesSchema,
   openItemSelectionKey,
   openItemsFilterOrigins,
   classifyOpenItemPriority,
@@ -114,14 +114,6 @@ import {
   type OpenItemsTab,
   OpenItemsWorkbench,
 } from "./OpenItemsWorkbench";
-
-const OpenItemPriorityOverridesSchema = Schema.Record(
-  Schema.String,
-  Schema.Struct({
-    priority: Schema.Literals(["now", "today", "low"]),
-    updatedAt: Schema.Number,
-  }),
-);
 
 const EMPTY_PRIORITY_OVERRIDES: OpenItemPriorityOverrides = {};
 
@@ -244,7 +236,10 @@ function OpenItemsBoard({
           input.title !== undefined ||
           input.dueAt !== undefined ||
           input.repeat !== undefined ||
-          input.counterparty !== undefined
+          input.counterparty !== undefined ||
+          input.checkBackAt !== undefined ||
+          input.watch !== undefined ||
+          input.archived !== undefined
         ) {
           markReviewed([updated]);
         }
@@ -1490,6 +1485,10 @@ function OpenItemsBoard({
                     onPageChange={handlePageChange}
                     onJumpToBand={handleJumpToBand}
                     snoozedItems={board.later}
+                    monitoringFeatureEnvironmentIds={
+                      openItems.monitoringFeatureEnvironmentIds ?? []
+                    }
+                    sourceHealthByEnvironment={sourceHealthByEnvironment}
                     selectedItem={selectedItem}
                     selectedKey={effectiveSelectedKey}
                     selectedEnvironmentId={selectedEnvironmentId}

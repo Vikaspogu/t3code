@@ -259,7 +259,7 @@ describe("scheduledTaskOpenItemsSources", () => {
         itemId: `item-${index}`,
         result: "still_open" as const,
       }));
-    expect(OPEN_ITEM_REPORT_MAX_CHECKS).toBe(100);
+    expect(OPEN_ITEM_REPORT_MAX_CHECKS).toBe(300);
     expect(
       decodeReport({
         scheduledTaskId: ScheduledTaskId.make("task-1"),

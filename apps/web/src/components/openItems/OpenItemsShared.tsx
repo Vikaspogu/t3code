@@ -31,6 +31,8 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ActivityIcon,
   AlertCircleIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   BotIcon,
   CalendarClockIcon,
   CheckCircle2Icon,
@@ -427,6 +429,59 @@ export function OpenItemThreadLink({
     >
       {label ?? thread.title}
     </button>
+  );
+}
+
+export function OpenItemDeferralBadge({ item }: { readonly item: OpenItem }) {
+  const gt = useGT();
+  if (!item.snoozedUntil) return null;
+  return (
+    <Badge size="sm" variant="outline" className="shrink-0">
+      {item.archivedAt ? (
+        <>
+          <ArchiveIcon aria-hidden />
+          {gt`Archived`}
+        </>
+      ) : (
+        <>
+          <ClockIcon aria-hidden />
+          {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
+        </>
+      )}
+    </Badge>
+  );
+}
+
+export function OpenItemRestoreButton({
+  item,
+  actions,
+  iconOnly = false,
+}: {
+  readonly item: OpenItem;
+  readonly actions: OpenItemActions;
+  readonly iconOnly?: boolean;
+}) {
+  const gt = useGT();
+  const [pending, setPending] = useState(false);
+  const restore = async () => {
+    if (pending) return;
+    setPending(true);
+    await actions.update({ id: item.id, expectedUpdatedAt: item.updatedAt, archived: false });
+    setPending(false);
+  };
+  return (
+    <Button
+      type="button"
+      size={iconOnly ? "icon-xs" : "compact"}
+      variant={iconOnly ? "ghost-muted" : "outline"}
+      aria-label={gt`Restore`}
+      title={gt`Restore`}
+      disabled={pending}
+      onClick={() => void restore()}
+    >
+      <ArchiveRestoreIcon aria-hidden />
+      {iconOnly ? null : gt`Restore`}
+    </Button>
   );
 }
 
@@ -1180,7 +1235,7 @@ function formatDueDate(iso: string): string {
   );
 }
 
-export function formatWhen(iso: string): string {
+function formatWhen(iso: string): string {
   return new Intl.DateTimeFormat(getFormattingLocale(), {
     weekday: "short",
     hour: "numeric",

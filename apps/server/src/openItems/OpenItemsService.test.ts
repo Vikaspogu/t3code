@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  OPEN_ITEM_ARCHIVE_UNTIL,
   OpenItemError,
   type MessageId,
   type OrchestrationV2ConversationMessage,
@@ -111,6 +112,63 @@ const listTitles = Effect.gen(function* () {
   const [first] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
   return first?.items.map((item) => `${item.title}:${item.status}`) ?? [];
 });
+
+it.effect(
+  "recovers missed check-backs and honors a later snooze, cancellation and completion",
+  () =>
+    Effect.gen(function* () {
+      const due = "2027-01-08T09:00:00-05:00";
+      yield* TestClock.setTime(Date.parse(due) - 60_000);
+      const save = Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const ids: OpenItemId[] = [];
+        for (const title of ["Refund", "Confirmation", "Review", "Receipt"]) {
+          const { item } = yield* service.add({ title, direction: "waiting_on_other" });
+          yield* service.update({ id: item.id, checkBackAt: due });
+          ids.push(item.id);
+        }
+        const [missed, snoozed, cancelled, completed] = ids;
+        yield* service.update({ id: snoozed!, snoozedUntil: "2027-01-08T09:05:00-05:00" });
+        yield* service.update({ id: cancelled!, checkBackAt: null });
+        yield* service.update({ id: completed!, status: "done" });
+        return { missed, snoozed, cancelled, completed };
+      });
+      const ids = yield* save.pipe(Effect.provide(OpenItems.layer), Effect.scoped);
+      yield* TestClock.adjust(Duration.minutes(2));
+      yield* Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const snapshot = service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const [restart] = yield* snapshot;
+        assert.isTrue(restart?.monitoringFeatures);
+        const item = restart?.items.find((row) => row.id === ids.missed);
+        assert.strictEqual(item?.direction, "needs_me");
+        assert.strictEqual(item?.attentionAt, "2027-01-08T14:01:00.000Z");
+        assert.isNull(item?.checkBackAt ?? null);
+        assert.strictEqual(
+          restart?.items.find((row) => row.id === ids.snoozed)?.direction,
+          "waiting_on_other",
+        );
+        yield* TestClock.adjust(Duration.minutes(4));
+        const [later] = yield* snapshot;
+        assert.deepStrictEqual(
+          later?.items.find((row) => row.id === ids.missed),
+          item,
+        );
+        const awake = later?.items.find((row) => row.id === ids.snoozed);
+        assert.strictEqual(awake?.direction, "needs_me");
+        assert.isNull(awake?.snoozedUntil);
+        assert.strictEqual(awake?.attentionAt, "2027-01-08T14:05:00.000Z");
+        for (const id of [ids.cancelled, ids.completed]) {
+          const current = later?.items.find((row) => row.id === id);
+          assert.strictEqual(current?.direction, "waiting_on_other");
+          assert.isNull(current?.checkBackAt ?? null);
+          assert.isNull(current?.attentionAt ?? null);
+        }
+      }).pipe(Effect.provide(OpenItems.layer));
+    }).pipe(
+      Effect.provide(Layer.merge(SqlitePersistence.layerMemory, SecureRandom.layerWebCrypto)),
+    ),
+);
 
 it.layer(layer)("OpenItemsService", (it) => {
   it.effect("persists, updates, and clears projectId on open items", () =>
@@ -705,12 +763,17 @@ it.layer(layer)("OpenItemsService", (it) => {
         const { id } = yield* current;
         yield* service.update({ id, inProgress: true });
         const check = (
-          result: "waiting_on_other" | "needs_me" | "in_progress" | "resolved",
-          ts: string,
+          result: "waiting_on_other" | "needs_me" | "in_progress" | "resolved" | "activity",
+          ts: string | null,
           root = proposal.messageId,
+          observedAt?: string,
         ) =>
           Effect.gen(function* () {
-            const run = yield* claimRun(scheduledTaskId, ["slack"], `run:${result}:${ts}:${root}`);
+            const run = yield* claimRun(
+              scheduledTaskId,
+              ["slack"],
+              `run:${result}:${ts}:${root}:${observedAt}`,
+            );
             return yield* service.report(
               {
                 scheduledTaskId,
@@ -721,7 +784,12 @@ it.layer(layer)("OpenItemsService", (it) => {
                     itemId: id,
                     result,
                     evidence: "Can you send logs?",
-                    slackReplyUrl: `https://app.slack.com/archives/C123/p${ts}?thread_ts=${root}`,
+                    ...(ts
+                      ? {
+                          slackReplyUrl: `https://app.slack.com/archives/C123/p${ts}?thread_ts=${root}`,
+                        }
+                      : {}),
+                    ...(observedAt ? { observedAt } : {}),
                   },
                 ],
               },
@@ -750,6 +818,61 @@ it.layer(layer)("OpenItemsService", (it) => {
         assert.strictEqual((yield* current).status, "open");
         yield* check("resolved", "1712345685000100");
         assert.strictEqual((yield* current).status, "done");
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE scheduled_tasks SET open_items_enabled = 1 WHERE task_id = ${scheduledTaskId}`;
+        yield* service.update({ id, archived: true }).pipe(Effect.flip);
+        yield* service.update({ id, status: "open", direction: "waiting_on_other" });
+        yield* service.update({ id, archived: true });
+        assert.strictEqual((yield* current).snoozedUntil, OPEN_ITEM_ARCHIVE_UNTIL);
+        yield* service.update({ id, snoozedUntil: null });
+        assert.isUndefined((yield* current).archivedAt);
+        yield* service.update({ id, archived: true, checkBackAt: "2027-02-01T00:00:00Z" });
+        const archived = yield* current;
+        yield* TestClock.setTime(1712345688000);
+        yield* check("needs_me", "1712345686000100", "1712345700.000000");
+        yield* check("needs_me", "1712345690000100");
+        yield* check("resolved", "1712345686000100");
+        assert.deepStrictEqual(yield* current, archived);
+        yield* check("needs_me", "1712345687000100");
+        const reply = yield* current;
+        assert.strictEqual(reply.direction, "needs_me");
+        assert.strictEqual(reply.attentionEvidence, "Can you send logs?");
+        assert.isUndefined(reply.checkBackAt);
+        assert.isUndefined(reply.archivedAt);
+        assert.isNull(reply.snoozedUntil);
+
+        const watch = { scheduledTaskId, sourceKey: "slack", condition: "Someone requests logs" };
+        yield* service.update({ id, watch, archived: true, direction: "waiting_on_other" });
+        const watched = yield* current;
+        yield* TestClock.adjust(Duration.seconds(4));
+        const observedAt = DateTime.formatIso(yield* DateTime.now);
+        const freshTs = "1712345691000100";
+        yield* check("activity", null, undefined, observedAt);
+        yield* check("activity", freshTs, "1712345700.000000", observedAt);
+        yield* check("activity", "1712345688000100", undefined, observedAt);
+        yield* check("activity", "1712345693000100", undefined, observedAt);
+        yield* check("activity", freshTs, undefined, watched.updatedAt);
+        yield* check("activity", freshTs);
+        assert.deepStrictEqual(yield* current, watched);
+
+        const match = yield* check("activity", freshTs, undefined, observedAt);
+        assert.deepStrictEqual(match.checks, [{ itemId: id, result: "activity" }]);
+        const awake = yield* current;
+        assert.strictEqual(awake.direction, "needs_me");
+        assert.strictEqual(awake.attentionEvidence, "Can you send logs?");
+        assert.strictEqual(
+          awake.source?.url,
+          `https://app.slack.com/archives/C123/p${freshTs}?thread_ts=${proposal.messageId}`,
+        );
+        assert.isUndefined(awake.watch);
+        assert.isUndefined(awake.archivedAt);
+        assert.isNull(awake.snoozedUntil);
+
+        yield* service.update({ id, watch });
+        const rearmed = yield* current;
+        yield* TestClock.adjust(Duration.seconds(1));
+        yield* check("activity", freshTs, undefined, DateTime.formatIso(yield* DateTime.now));
+        assert.deepStrictEqual(yield* current, rearmed);
         yield* service.delete({ id });
       }),
   );
@@ -1652,6 +1775,138 @@ it.layer(layer)("OpenItemsService", (it) => {
   } as const;
   const personalOk = { source: "custom", sourceId: personal.id, status: "ok" } as const;
   const workOk = { ...personalOk, sourceId: work.id };
+
+  it.effect("keeps custom and manual watches scoped, revision-bound and wake-only", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const sql = yield* SqlClient.SqlClient;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:watch");
+      const createdAt = DateTime.formatIso(yield* DateTime.now);
+      yield* claimRun(scheduledTaskId, []);
+      const customSources = [personal, work];
+      yield* sql`
+        UPDATE scheduled_tasks SET open_items_enabled = 1, open_items_sources_json = '["slack"]',
+          open_items_custom_sources_json = ${JSON.stringify(customSources)}
+        WHERE task_id = ${scheduledTaskId}
+      `;
+      const prepare = (runId: string) =>
+        Effect.gen(function* () {
+          const result = yield* service.prepareRun({
+            taskId: scheduledTaskId,
+            runId,
+            createdAt,
+            startedAt: DateTime.formatIso(yield* DateTime.now),
+            customSources,
+            sources: [],
+          });
+          return { context: result?.contextBlock ?? "", authorize: () => Effect.succeed(runId) };
+        });
+      const seed = yield* prepare("run:seed-watch");
+      yield* service.report(
+        { scheduledTaskId, proposals: [record], sources: [personalOk, workOk] },
+        seed.authorize,
+      );
+      const { item: manual } = yield* service.add({
+        title: "Private thread title",
+        direction: "waiting_on_other",
+        threadId: ThreadId.make("thread:private"),
+      });
+      const snapshot = service.subscribe().pipe(
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.map(([list]) => list!.items),
+      );
+      const custom = (yield* snapshot).find(
+        (row) => row.source?.scheduledTaskId === scheduledTaskId,
+      )!;
+      const watch = {
+        scheduledTaskId,
+        sourceKey: `custom:${personal.id}`,
+        condition: "Refund posted",
+      };
+      for (const input of [
+        { id: manual.id, archived: true },
+        { id: custom.id, archived: true },
+        { id: custom.id, watch: { ...watch, sourceKey: `custom:${work.id}` } },
+        { id: manual.id, watch: { ...watch, sourceKey: "slack" } },
+        { id: manual.id, watch: { ...watch, sourceKey: "jira" } },
+      ])
+        yield* service.update(input).pipe(Effect.flip);
+      yield* sql`UPDATE scheduled_tasks SET enabled = 0 WHERE task_id = ${scheduledTaskId}`;
+      yield* service.update({ id: manual.id, watch }).pipe(Effect.flip);
+      yield* sql`UPDATE scheduled_tasks SET enabled = 1 WHERE task_id = ${scheduledTaskId}`;
+      yield* service.update({ id: custom.id, watch, archived: true });
+      yield* service.update({ id: manual.id, watch, archived: true });
+      yield* TestClock.adjust(Duration.minutes(1));
+      const late = yield* prepare("run:late-watch");
+      assert.include(late.context, manual.id);
+      assert.include(late.context, custom.id);
+      assert.include(late.context, watch.condition);
+      assert.notInclude(late.context, manual.title);
+      assert.notInclude(late.context, manual.threadId!);
+      const observedAt = DateTime.formatIso(yield* DateTime.now);
+      const activity = {
+        itemId: manual.id,
+        result: "activity" as const,
+        evidence: "Refund issued",
+        observedAt,
+      };
+      const final = { scheduledTaskId, proposals: [record], sources: [personalOk, workOk] };
+      yield* service.update({ id: manual.id, title: "Changed since dispatch" });
+      yield* service.report(
+        {
+          ...final,
+          checks: [activity, { itemId: custom.id, result: "resolved", evidence: "Closed" }],
+        },
+        late.authorize,
+      );
+      const pending = yield* snapshot;
+      assert.isOk(pending.find((row) => row.id === manual.id)?.archivedAt);
+      assert.isOk(pending.find((row) => row.id === custom.id)?.archivedAt);
+      yield* TestClock.adjust(Duration.minutes(1));
+      const current = yield* prepare("run:current-watch");
+      const fresh = { ...activity, observedAt: DateTime.formatIso(yield* DateTime.now) };
+      yield* service.report(
+        { ...final, checks: [fresh, { ...activity, itemId: custom.id, observedAt: createdAt }] },
+        current.authorize,
+      );
+      const awake = (yield* snapshot).find((row) => row.id === manual.id)!;
+      assert.strictEqual(awake.direction, "needs_me");
+      assert.strictEqual(awake.attentionEvidence, fresh.evidence);
+      assert.strictEqual(awake.attentionAt, fresh.observedAt);
+      assert.isNull(awake.snoozedUntil);
+      assert.isUndefined(awake.watch);
+      assert.isUndefined(awake.archivedAt);
+      const next = yield* prepare("run:replay-watch");
+      assert.notInclude(next.context, manual.id);
+      assert.include(next.context, custom.id);
+      yield* service.report(
+        {
+          ...final,
+          checks: [fresh, { ...fresh, itemId: custom.id, observedAt: "2099-01-01T00:00:00Z" }],
+        },
+        next.authorize,
+      );
+      assert.deepStrictEqual(
+        (yield* snapshot).find((row) => row.id === manual.id),
+        awake,
+      );
+      assert.deepStrictEqual(
+        (yield* snapshot).find((row) => row.id === custom.id),
+        pending.find((row) => row.id === custom.id),
+      );
+      const restore = yield* service.update({ id: custom.id, watch: null });
+      assert.isNull(restore.item.snoozedUntil);
+      assert.isNull(restore.item.archivedAt);
+      // Reusing the schedule ID must not transfer the private condition to a new task.
+      yield* sql`UPDATE scheduled_tasks SET open_items_sources_json = '["outlook"]' WHERE task_id = ${scheduledTaskId}`;
+      yield* service.update({ id: manual.id, watch: { ...watch, sourceKey: "outlook" } });
+      yield* sql`UPDATE scheduled_tasks SET created_at = ${fresh.observedAt} WHERE task_id = ${scheduledTaskId}`;
+      yield* service.update({ id: manual.id, archived: true }).pipe(Effect.flip);
+      yield* service.delete({ id: manual.id });
+      yield* service.delete({ id: custom.id });
+    }),
+  );
 
   it.effect(
     "checks named actions at selection, reservation, claim and retry, including concurrent clicks",

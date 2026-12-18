@@ -109,6 +109,7 @@ export function useOpenItems() {
       ...scope,
       loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       inboxFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
+      monitoringFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       itemEnvironmentByObject: new Map<OpenItem, EnvironmentId>(),
       transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
       items: NO_OPEN_ITEMS,
@@ -126,6 +127,7 @@ export function useOpenItems() {
   const items: OpenItem[] = [];
   const loadedEnvironmentIds: EnvironmentId[] = [];
   const inboxFeatureEnvironmentIds: EnvironmentId[] = [];
+  const monitoringFeatureEnvironmentIds: EnvironmentId[] = [];
   const itemEnvironmentByObject = new Map<OpenItem, EnvironmentId>();
   const transitionEnvironmentByObject = new Map<OpenItemTransition, EnvironmentId>();
   const ambiguousIds = new Set<OpenItemId>();
@@ -149,6 +151,7 @@ export function useOpenItems() {
     if (!AsyncResult.isSuccess(result)) continue;
     loadedEnvironmentIds.push(envId);
     if (result.value.inboxFeatures) inboxFeatureEnvironmentIds.push(envId);
+    if (result.value.monitoringFeatures) monitoringFeatureEnvironmentIds.push(envId);
     hasSettled = true;
     for (const item of result.value.items) {
       items.push(item);
@@ -174,6 +177,7 @@ export function useOpenItems() {
     ...scope,
     loadedEnvironmentIds,
     inboxFeatureEnvironmentIds,
+    monitoringFeatureEnvironmentIds,
     itemEnvironmentByObject,
     transitionEnvironmentByObject,
     items: items.length > 0 ? items : NO_OPEN_ITEMS,

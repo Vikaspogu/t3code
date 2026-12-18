@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type ProviderRuntimeModeLimit,
   OpenItemId,
+  OPEN_ITEM_ARCHIVE_UNTIL,
   type OpenItem,
   type OpenItemAddInput,
   type OpenItemSourceHealth,
@@ -50,6 +51,7 @@ const state = vi.hoisted(() => ({
   environmentIds: null as ReadonlyArray<EnvironmentId> | null,
   loadedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
   inboxFeatureEnvironmentIds: [] as EnvironmentId[],
+  monitoringFeatureEnvironmentIds: [] as EnvironmentId[],
   itemOwners: new Map<OpenItem, EnvironmentId>(),
   hosts: [] as Array<{ environmentId: EnvironmentId; label: string; isPrimary: boolean }>,
   addTargetEnvironments: [] as Array<EnvironmentId | undefined>,
@@ -61,6 +63,7 @@ const state = vi.hoisted(() => ({
   configureSlackCmd: Symbol("configureSlackCmd"),
   disconnectSlackCmd: Symbol("disconnectSlackCmd"),
   tasks: [] as Array<ScheduledTask>,
+  tasksByHost: new Map<string, readonly ScheduledTask[]>(),
   providers: [] as Array<ServerProvider>,
   tasksLoaded: true,
   listeners: new Set<() => void>(),
@@ -119,6 +122,11 @@ vi.mock(import("../../state/openItems"), async (original) => {
       if (shouldFail) {
         return false;
       }
+      for (const item of state.items) {
+        const host = state.itemOwners.get(item);
+        const updated = items.find((entry) => entry.id === item.id);
+        if (host && updated) state.itemOwners.set(updated, host);
+      }
       state.items = items;
       for (const listener of state.listeners) listener();
       return true;
@@ -137,6 +145,7 @@ vi.mock(import("../../state/openItems"), async (original) => {
       environmentIds: state.environmentIds ?? [environmentId],
       enabled: state.environmentIds?.length !== 0,
       inboxFeatureEnvironmentIds: state.inboxFeatureEnvironmentIds,
+      monitoringFeatureEnvironmentIds: state.monitoringFeatureEnvironmentIds,
       itemEnvironmentByObject: useSyncExternalStore(subscribe, () => state.itemOwners),
       transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
       loadedEnvironmentIds: state.loadedEnvironmentIds ??
@@ -198,11 +207,15 @@ vi.mock(import("../../state/openItems"), async (original) => {
             if (item.id !== id) return item;
             const nextStatus = patch.status ?? item.status;
             const nextSnoozedUntil =
-              patch.snoozedUntil !== undefined
-                ? patch.snoozedUntil
-                : patch.inProgress === true
-                  ? null
-                  : item.snoozedUntil;
+              patch.archived !== undefined
+                ? patch.archived
+                  ? OPEN_ITEM_ARCHIVE_UNTIL
+                  : null
+                : patch.snoozedUntil !== undefined
+                  ? patch.snoozedUntil
+                  : patch.inProgress === true
+                    ? null
+                    : item.snoozedUntil;
             let nextInProgressAt = item.inProgressAt ?? null;
             if (nextStatus !== "open" || nextSnoozedUntil !== null) {
               nextInProgressAt = null;
@@ -211,10 +224,11 @@ vi.mock(import("../../state/openItems"), async (original) => {
             } else if (patch.inProgress === false || patch.direction !== undefined) {
               nextInProgressAt = null;
             }
-            const { inProgress: _ignored, link, ...restPatch } = patch;
+            const { inProgress: _ignored, link, archived, ...restPatch } = patch;
             return {
               ...item,
               ...restPatch,
+              ...(archived === undefined ? {} : { archivedAt: archived ? stamp() : null }),
               ...(link ? { relatedItemIds: link.related ? [link.id] : [] } : {}),
               snoozedUntil: nextSnoozedUntil,
               inProgressAt: nextInProgressAt,
@@ -281,17 +295,22 @@ vi.mock(import("@effect/atom-react"), async (original) => {
     ...actual,
     useAtomValue: ((atom: unknown) => {
       if (atom === "providers") return state.providers;
-      if (atom === "tasks") {
-        return [
-          state.tasksLoaded ? AsyncResult.success({ tasks: state.tasks }) : AsyncResult.initial(),
-        ];
+      if (typeof atom === "string" && atom.startsWith("tasks:")) {
+        return atom
+          .slice("tasks:".length)
+          .split("\n")
+          .map((host) =>
+            state.tasksLoaded
+              ? AsyncResult.success({ tasks: state.tasksByHost.get(host) ?? state.tasks })
+              : AsyncResult.initial(),
+          );
       }
       return actual.useAtomValue(atom as never);
     }) as never,
   };
 });
 vi.mock(import("../../state/scheduledTasks"), () => ({
-  scheduledTasksListAtom: (() => "tasks") as never,
+  scheduledTasksListAtom: ((key: string) => `tasks:${key}`) as never,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
@@ -390,6 +409,7 @@ function actionTask(id: ScheduledTaskId, reader: OpenItemsCustomSource): Schedul
   const openItemsCustomSources: ScheduledTask["openItemsCustomSources"] = [reader];
   return {
     id,
+    title: "Daily scan",
     createdAt: state.now.toISOString(),
     enabled: true,
     openItemsEnabled: true,
@@ -412,10 +432,12 @@ describe("OpenItemsPage", () => {
     state.environmentIds = null;
     state.loadedEnvironmentIds = null;
     state.inboxFeatureEnvironmentIds = [];
+    state.monitoringFeatureEnvironmentIds = [];
     state.itemOwners.clear();
     state.transitions = [];
     state.sourceHealth = [];
     state.tasks = [];
+    state.tasksByHost.clear();
     state.providers = [];
     state.tasksLoaded = true;
     state.threads = [];
@@ -882,6 +904,179 @@ describe("OpenItemsPage", () => {
     expect(state.items).toMatchObject([{ id: reminder.id, dueAt: null }]);
   });
 
+  it("edits and cancels a local check-back without changing the commitment or losing a failed draft", async () => {
+    await using _env = await openTestEnv();
+    state.monitoringFeatureEnvironmentIds = [EnvironmentId.make("primary")];
+    const dueAt = new Date(2026, 11, 12).toISOString();
+    state.items = [
+      makeItem("Response", { direction: "waiting_on_other", counterparty: "Lee", dueAt }),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} initialTab="waiting" />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText("Waiting on Lee")).toBeVisible();
+    const edit = detail.getByRole("button", { name: "Follow up", exact: true });
+    await userEvent.click(edit);
+    const time = page.getByLabelText("Check back (local time)");
+    const save = page.getByRole("button", { name: "Save follow-up" });
+    await userEvent.fill(time, "2026-12-03T09:10");
+    await expect.element(save).toBeDisabled();
+    await userEvent.fill(time, "2026-12-04T11:10");
+    const pending = Promise.withResolvers<void>();
+    state.hold = pending.promise;
+    state.failNextWrite = true;
+    await userEvent.click(save);
+    await expect.element(save).toBeDisabled();
+    pending.resolve();
+    await expect.element(save).toBeEnabled();
+    await expect.element(time).toHaveValue("2026-12-04T11:10");
+    await userEvent.click(save);
+    await expect.element(time).not.toBeInTheDocument();
+    expect(state.items[0]?.checkBackAt).toBe(new Date(2026, 11, 4, 11, 10).toISOString());
+    await userEvent.click(edit);
+    await userEvent.fill(time, "2026-12-05T09:30");
+    await userEvent.click(save);
+    await expect.element(time).not.toBeInTheDocument();
+    expect(state.items[0]?.checkBackAt).toBe(new Date(2026, 11, 5, 9, 30).toISOString());
+    await userEvent.click(edit);
+    await userEvent.click(page.getByRole("button", { name: "Clear check-back" }));
+    await userEvent.click(save);
+    await expect.element(time).not.toBeInTheDocument();
+    expect(state.items).toMatchObject([
+      { checkBackAt: null, direction: "waiting_on_other", dueAt },
+    ]);
+  });
+
+  it("limits a watch to the selected machine, archives it in Later and allows restore and cancellation", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [primary, remote];
+    state.inboxFeatureEnvironmentIds = [primary, remote];
+    state.monitoringFeatureEnvironmentIds = [remote];
+    const local = makeItem("Legacy item");
+    const manual = makeItem("Track a refund", {
+      counterparty: "Travel desk",
+    });
+    state.itemOwners.set(manual, remote);
+    state.items = [local, manual];
+    const id = ScheduledTaskId.make("mail");
+    const reader = {
+      id: "00000000-0000-4000-8000-000000000012",
+      label: "Receipts",
+      tool: "mail",
+      instructions: "Check receipts",
+    };
+    state.tasksByHost.set(primary, [actionTask(id, { ...reader, label: "Private account" })]);
+    state.tasksByHost.set(remote, [actionTask(id, reader)]);
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    const edit = detail.getByRole("button", { name: "Follow up", exact: true });
+    await userEvent.click(screen.getByRole("button", { name: /Legacy item/ }));
+    await expect.element(edit).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Track a refund/ }));
+    await userEvent.click(edit);
+    await userEvent.click(page.getByLabelText("Watch source"));
+    await expect
+      .element(page.getByRole("option", { name: /Private account|Slack/ }))
+      .not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("option", { name: /Receipts/ }));
+    const condition = page.getByLabelText("Watch for");
+    const save = page.getByRole("button", { name: "Save follow-up" });
+    await userEvent.fill(condition, "   ");
+    await expect.element(save).toBeDisabled();
+    await userEvent.fill(condition, "  Refund issued for order 46  ");
+    await userEvent.click(page.getByRole("checkbox", { name: /Archive until/ }));
+    await userEvent.click(save);
+    await expect.element(condition).not.toBeInTheDocument();
+    expect(state.items[1]?.watch).toEqual({
+      scheduledTaskId: id,
+      sourceKey: `custom:${reader.id}`,
+      condition: "Refund issued for order 46",
+    });
+    expect(state.items[1]?.archivedAt).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Later/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Track a refund.*Archived/ }));
+    await expect.element(detail.getByText("For Travel desk")).toBeVisible();
+    await expect.element(detail.getByText(/Until /)).not.toBeInTheDocument();
+    await userEvent.click(detail.getByRole("button", { name: "Restore" }));
+    await expect.element(screen.getByRole("button", { name: /Later/ })).not.toBeInTheDocument();
+    expect(state.items[1]?.archivedAt).toBeNull();
+    expect(state.items[1]?.watch).toBeTruthy();
+    state.tasksByHost.set(remote, []);
+    await userEvent.click(screen.getByRole("button", { name: /Track a refund/ }));
+    await userEvent.click(edit);
+    await userEvent.click(page.getByRole("button", { name: "Stop watching" }));
+    await userEvent.click(save);
+    await expect.element(save).not.toBeInTheDocument();
+    expect(state.items[1]?.watch).toBeNull();
+    expect(state.items[0]).toEqual(local);
+    expect(state.startWorkCommand).not.toHaveBeenCalled();
+  });
+
+  it("binds a sourced follow-up to its own record and shows its evidence in a read-only session", async () => {
+    await using _env = await openTestEnv();
+    state.monitoringFeatureEnvironmentIds = [EnvironmentId.make("primary")];
+    const scheduledTaskId = ScheduledTaskId.make("reviews");
+    const reader = {
+      id: "00000000-0000-4000-8000-000000000010",
+      label: "Reviews",
+      tool: "review",
+      instructions: "Read reviews",
+    };
+    state.tasks = [actionTask(scheduledTaskId, reader)];
+    state.sourceHealth = [
+      {
+        scheduledTaskId,
+        source: "custom",
+        sourceId: reader.id,
+        label: reader.label,
+        lastSuccessAt: null,
+        consecutiveFailures: 1,
+        nextAllowedAt: null,
+        lastError: "failed",
+      },
+    ];
+    const evidence = "A reviewer approved the change.";
+    state.items = [
+      makeItem("Review changes", {
+        source: {
+          kind: "custom",
+          scheduledTaskId,
+          sourceId: reader.id,
+          label: reader.label,
+          recordId: "review-12",
+          excerpt: "Review request",
+        },
+        attentionAt: state.now.toISOString(),
+        attentionEvidence: evidence,
+      }),
+    ];
+    state.canWrite = false;
+    {
+      await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+      await expect.element(screen.getByText(evidence)).toBeVisible();
+      await expect
+        .element(screen.getByRole("button", { name: "Follow up" }))
+        .not.toBeInTheDocument();
+    }
+    state.canWrite = true;
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Follow up" }));
+    await expect.element(page.getByLabelText("Watch source")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("checkbox", { name: /Archive until/ }))
+      .not.toBeInTheDocument();
+    await userEvent.fill(page.getByLabelText("Watch for"), "CI passes");
+    await userEvent.click(page.getByRole("button", { name: "Save follow-up" }));
+    await expect.element(page.getByLabelText("Watch for")).not.toBeInTheDocument();
+    await expect.element(screen.getByText(/The last check failed/)).toBeVisible();
+    expect(state.items[0]?.watch).toEqual({
+      scheduledTaskId,
+      sourceKey: `custom:${reader.id}`,
+      condition: "CI passes",
+    });
+  });
+
   it("refuses to add an item with a due date it cannot read", async () => {
     await using _env = await openTestEnv();
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
@@ -995,6 +1190,15 @@ describe("OpenItemsPage", () => {
       makeItem("first", { title: "First selected" }),
       makeItem("second", { title: "Second selected" }),
       makeItem("third", { title: "Third selected" }),
+      makeItem("tracked", {
+        title: "Pending refund",
+        checkBackAt: new Date(2026, 11, 7).toISOString(),
+      }),
+      makeItem("resurfaced", {
+        title: "Refund received",
+        attentionAt: state.now.toISOString(),
+        attentionEvidence: "Refund confirmed",
+      }),
       makeItem("repeat", {
         title: "Recurring reminder",
         repeat: { frequency: "daily", timeZone: "UTC" },
@@ -1007,6 +1211,8 @@ describe("OpenItemsPage", () => {
       .element(screen.getByRole("checkbox", { name: "Select First selected" }))
       .toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Select Recurring reminder" }).query()).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Select Pending refund" }).query()).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Select Refund received" }).query()).toBeNull();
     await userEvent.click(screen.getByRole("checkbox", { name: "Select page" }));
     state.failNextWrite = true;
     await userEvent.click(screen.getByRole("button", { name: "Mark done" }));
@@ -1029,7 +1235,7 @@ describe("OpenItemsPage", () => {
     expect(state.items.find((entry) => entry.id === "repeat")?.status).toBe("open");
   });
 
-  it("persists a named deadline view on just its own machine and can remove it", async () => {
+  it("keeps notification hours and a named deadline view on their own machine and can reset both", async () => {
     await using _env = await openTestEnv();
     state.items = [
       makeItem("undated", { title: "No deadline" }),
@@ -1038,6 +1244,12 @@ describe("OpenItemsPage", () => {
     {
       await using screen = await render(<OpenItemsPage draftThreadId={null} />);
       await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+      await userEvent.click(page.getByRole("button", { name: "Any time" }));
+      await userEvent.fill(page.getByLabelText("Start", { exact: true }), "18:00");
+      await expect.element(page.getByRole("button", { name: "Save hours" })).toBeDisabled();
+      await userEvent.fill(page.getByLabelText("End", { exact: true }), "06:30");
+      await userEvent.click(page.getByRole("button", { name: "Save hours" }));
+      await expect.element(page.getByRole("button", { name: /18:00.*06:30/ })).toBeVisible();
       await userEvent.click(page.getByRole("button", { name: "Upcoming", exact: true }));
       await userEvent.fill(page.getByLabelText("View name"), "My week");
       await userEvent.click(page.getByRole("button", { name: "Save view" }));
@@ -1050,15 +1262,19 @@ describe("OpenItemsPage", () => {
       await using screen = await render(<OpenItemsPage draftThreadId={null} />);
       await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
       await expect.element(page.getByLabelText("View name")).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Any time" })).toBeVisible();
       expect(page.getByRole("button", { name: "My week", exact: true }).query()).toBeNull();
     }
     state.environmentIds = null;
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: /18:00.*06:30/ }));
+    await userEvent.click(page.getByRole("button", { name: "Any time" }));
     await userEvent.click(page.getByRole("button", { name: "My week", exact: true }));
     await expect.element(screen.getByRole("button", { name: /Next week/ })).toBeVisible();
     expect(screen.getByRole("button", { name: /No deadline/ }).query()).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Views", exact: true }));
+    await expect.element(page.getByRole("button", { name: "Any time" })).toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Delete view My week" }));
     await expect
       .element(page.getByRole("button", { name: "My week", exact: true }))

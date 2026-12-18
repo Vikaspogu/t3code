@@ -8,6 +8,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
   isOpenItemUnseen,
+  openItemArrivalMs,
   OPEN_ITEMS_LAST_SEEN_STORAGE_KEY,
 } from "../components/openItems/openItemsBoard.logic";
 
@@ -130,11 +131,11 @@ export function buildOpenItemsWatermarks<
   }
   for (const item of items) {
     const envId = resolveEnvironmentId(item);
-    const createdAtMs = Date.parse(item.createdAt);
-    if (!Number.isFinite(createdAtMs) || createdAtMs < 0) continue;
+    const arrivalMs = openItemArrivalMs(item);
+    if (!Number.isFinite(arrivalMs) || arrivalMs < 0) continue;
     const prev = watermarks.get(envId) ?? 0;
-    if (createdAtMs > prev) {
-      watermarks.set(envId, createdAtMs);
+    if (arrivalMs > prev) {
+      watermarks.set(envId, arrivalMs);
     }
   }
   return watermarks;

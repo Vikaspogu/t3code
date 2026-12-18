@@ -23,6 +23,9 @@ export const OPEN_ITEM_SEARCH_MAX_LENGTH = 256;
 export const OPEN_ITEM_SEARCH_PAGE_SIZE = 50;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
 export const OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE = 20;
+export const OPEN_ITEM_WATCH_MAX_LENGTH = 240;
+// Older clients show archived items under Later and can still wake them.
+export const OPEN_ITEM_ARCHIVE_UNTIL = "9999-12-31T23:59:59.999Z";
 
 const OpenItemTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(OPEN_ITEM_TITLE_MAX_LENGTH));
 // IsoDateTime is any string, and engines disagree on non-ISO formats, so a stored date that
@@ -351,8 +354,30 @@ const commitmentFields = {
   repeat: Schema.optionalKey(Schema.NullOr(OpenItemRepeat)),
 };
 
+const isWatchKind = Schema.is(OpenItemsSourceKind);
+const isWatchId = Schema.is(CustomId);
+export const OpenItemWatch = Schema.Struct({
+  scheduledTaskId: ScheduledTaskId,
+  sourceKey: customText(80).check(
+    Schema.makeFilter(
+      (key) => isWatchKind(key) || (key.startsWith("custom:") && isWatchId(key.slice(7))),
+    ),
+  ),
+  condition: customText(OPEN_ITEM_WATCH_MAX_LENGTH),
+});
+export type OpenItemWatch = typeof OpenItemWatch.Type;
+
+const monitoringFields = {
+  checkBackAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
+  watch: Schema.optionalKey(Schema.NullOr(OpenItemWatch)),
+};
+
 export const OpenItem = Schema.Struct({
   ...commitmentFields,
+  ...monitoringFields,
+  archivedAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
+  attentionAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
+  attentionEvidence: Schema.optionalKey(Schema.NullOr(sourceText(500))),
   id: OpenItemId,
   relatedItemIds: Schema.optionalKey(Schema.Array(OpenItemId)),
   excludedItemIds: Schema.optionalKey(Schema.Array(OpenItemId)),
@@ -594,6 +619,7 @@ export const OpenItemListResult = Schema.Struct({
   /** All open and recently closed items, or a page of matches across the full history. */
   items: ForwardCompatibleArray(OpenItem),
   inboxFeatures: Schema.optionalKey(Schema.Literal(true)),
+  monitoringFeatures: Schema.optionalKey(Schema.Literal(true)),
   hasMore: Schema.optionalKey(Schema.Boolean),
   /** Close, reopen, and dismiss events in the same recent window. */
   transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
@@ -615,6 +641,8 @@ export type OpenItemAddInput = typeof OpenItemAddInput.Type;
 /** Edit, Done, Reopen, Snooze and Unsnooze are all partial updates; absent keys stay unchanged. */
 export const OpenItemUpdateInput = Schema.Struct({
   ...commitmentFields,
+  ...monitoringFields,
+  archived: Schema.optionalKey(Schema.Boolean),
   id: OpenItemId,
   expectedUpdatedAt: Schema.optionalKey(OpenItemDate),
   link: Schema.optionalKey(Schema.Struct({ id: OpenItemId, related: Schema.Boolean })),
@@ -714,12 +742,14 @@ export type OpenItemReportSourceStatus = typeof OpenItemReportSourceStatus.Type;
 export const OpenItemReportCheck = Schema.Struct({
   itemId: OpenItemId,
   result: Schema.Literals([
+    "activity",
     "resolved",
     "still_open",
     "needs_me",
     "waiting_on_other",
     "in_progress",
   ]),
+  observedAt: Schema.optionalKey(OpenItemDate),
   /** For Slack text repairs use the listed permalink; state changes need a newer reply. */
   slackReplyUrl: Schema.optionalKey(sourceText(2048)),
   /** A short quote from the reply, or evidence of resolution for other sources. */
@@ -731,7 +761,8 @@ export const OpenItemReportCheck = Schema.Struct({
 export type OpenItemReportCheck = typeof OpenItemReportCheck.Type;
 
 export const OPEN_ITEM_REPORT_MAX_CHECKS =
-  OpenItemsSourceKind.literals.length * OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE;
+  (OpenItemsSourceKind.literals.length + OPEN_ITEMS_CUSTOM_SOURCE_LIMIT) *
+  OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE;
 
 /** Task identity comes from the authenticated scheduled task; each link is checked against its source. */
 export const OpenItemReportInput = Schema.Struct({

@@ -15,6 +15,7 @@ import {
   type ProjectId,
   type RepositoryIdentity,
 } from "@t3tools/contracts";
+import { Schema } from "effect";
 
 export type OpenItemOrigin = ReturnType<typeof openItemOrigin>;
 export type OpenItemsSourceFilter = OpenItemOrigin | "all";
@@ -174,6 +175,8 @@ export interface OpenItemsBoardBadge {
 }
 
 const at = (iso: string) => Date.parse(iso);
+export const openItemArrivalMs = (item: Pick<OpenItem, "createdAt" | "attentionAt">) =>
+  at(item.attentionAt ?? item.createdAt);
 const isSnoozed = (item: OpenItem, now: Date) =>
   item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 
@@ -183,17 +186,14 @@ export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, no
     return false;
   }
   if (isSnoozed(item, now)) return false;
-  const createdAtMs = at(item.createdAt);
-  return Number.isFinite(createdAtMs) && createdAtMs > lastSeenAtMs;
+  return openItemArrivalMs(item) > lastSeenAtMs;
 }
 
-export function maxOpenItemCreatedAtMs(items: ReadonlyArray<OpenItem>): number | null {
+export function maxOpenItemArrivalMs(items: ReadonlyArray<OpenItem>): number | null {
   let maxMs = Number.NEGATIVE_INFINITY;
   for (const item of items) {
-    const createdAtMs = at(item.createdAt);
-    if (Number.isFinite(createdAtMs) && createdAtMs > maxMs) {
-      maxMs = createdAtMs;
-    }
+    const arrival = openItemArrivalMs(item);
+    if (arrival > maxMs) maxMs = arrival;
   }
   return Number.isFinite(maxMs) ? maxMs : null;
 }
@@ -236,8 +236,7 @@ export function openItemsBoardBadge(
       : needsMe.filter((item) => {
           const watermark = typeof lastSeenAtMs === "function" ? lastSeenAtMs(item) : lastSeenAtMs;
           if (watermark === null) return false;
-          const createdAtMs = at(item.createdAt);
-          return Number.isFinite(createdAtMs) && createdAtMs > watermark;
+          return openItemArrivalMs(item) > watermark;
         }).length;
   return {
     count: needsMe.length + agentsWaitingCount,
@@ -382,6 +381,13 @@ export interface OpenItemPriorityOverrideEntry {
 export type OpenItemPriorityOverrides = Readonly<Record<string, OpenItemPriorityOverrideEntry>>;
 
 export const OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY = "t3code:open-items:priority-overrides:v1";
+export const OpenItemPriorityOverridesSchema = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    priority: Schema.Literals(["now", "today", "low"]),
+    updatedAt: Schema.Number,
+  }),
+);
 const OPEN_ITEM_PRIORITY_OVERRIDES_CAP = 200;
 
 export function openItemSelectionKey(

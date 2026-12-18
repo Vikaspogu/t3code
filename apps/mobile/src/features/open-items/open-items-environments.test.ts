@@ -156,7 +156,11 @@ it("keeps cached items but enables inbox features only for settled, supported en
   });
   const laptopItem = item("laptop-open", "open");
   const cached = (id: string) =>
-    AsyncResult.success({ items: [item(id, "open")], inboxFeatures: true });
+    AsyncResult.success({
+      items: [item(id, "open")],
+      inboxFeatures: true,
+      monitoringFeatures: true,
+    });
   const cause = Cause.fail("offline");
   const transition: OpenItemTransition = {
     id: "t1",
@@ -168,12 +172,14 @@ it("keeps cached items but enables inbox features only for settled, supported en
 
   const merged = mergeOpenItemsResults([
     [laptop, AsyncResult.success({ items: [laptopItem, item("laptop-done", "done")] })],
+    [personal, AsyncResult.success({ items: [], inboxFeatures: true })],
     [
       server,
       AsyncResult.success({
         items: [item("server-open", "open")],
         transitions: [transition],
         inboxFeatures: true,
+        monitoringFeatures: true,
       }),
     ],
     [EnvironmentId.make("loading"), AsyncResult.initial()],
@@ -192,7 +198,8 @@ it("keeps cached items but enables inbox features only for settled, supported en
     "broken-open",
   ]);
   expect(merged.environmentIdByItem.get(laptopItem)).toBe(laptop);
-  expect([...merged.inboxEnvironments]).toEqual([server]);
+  expect([...merged.inboxEnvironments]).toEqual([personal, server]);
+  expect([...merged.monitoringEnvironments]).toEqual([server]);
   expect(merged.environmentIdByTransition.get(transition)).toBe(server);
   expect(merged.transitions).toEqual([transition]);
   expect(merged.isPending).toBe(true);
@@ -268,7 +275,11 @@ it("lists only scheduled tasks that report Open items", () => {
   const slack = { id: "slack", openItemsEnabled: true } as unknown as ScheduledTask;
   const plain = { id: "plain" } as unknown as ScheduledTask;
 
-  expect(
-    openItemsSourceTasks([[environmentId, AsyncResult.success({ tasks: [slack, plain] })]]),
-  ).toEqual([{ environmentId, task: slack }]);
+  const snapshot = AsyncResult.success({ tasks: [slack, plain] });
+  expect(openItemsSourceTasks([[environmentId, snapshot]])).toEqual([
+    { environmentId, task: slack, stale: false },
+  ]);
+  expect(openItemsSourceTasks([[environmentId, AsyncResult.waiting(snapshot)]])).toEqual([
+    { environmentId, task: slack, stale: true },
+  ]);
 });

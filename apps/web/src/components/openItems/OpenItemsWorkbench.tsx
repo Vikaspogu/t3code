@@ -2,7 +2,12 @@ import {
   isOpenItemInProgress,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenItem,
+  OpenItemSourceHealth,
+  OpenItemTransition,
+} from "@t3tools/contracts";
 import {
   BellRingIcon,
   BotIcon,
@@ -48,9 +53,10 @@ import type { OpenItemSelection } from "./OpenItemSelection";
 import { OpenItemDetailPane } from "./OpenItemDetailPane";
 import {
   formatHistoryDay,
-  formatWhen,
   type OpenItemActions,
+  OpenItemDeferralBadge,
   OpenItemDueBadge,
+  OpenItemRestoreButton,
   OpenItemSnoozeMenu,
   OpenItemSourceIcon,
   type OpenItemTitleEdit,
@@ -96,6 +102,8 @@ export function OpenItemsWorkbench({
   waitingItems,
   doneProjection,
   snoozedItems,
+  monitoringFeatureEnvironmentIds,
+  sourceHealthByEnvironment,
   selectedItem,
   selectedKey,
   selectedEnvironmentId,
@@ -143,6 +151,8 @@ export function OpenItemsWorkbench({
   readonly waitingItems: ReadonlyArray<OpenItem>;
   readonly doneProjection: DoneItemsProjection;
   readonly snoozedItems: ReadonlyArray<OpenItem>;
+  readonly monitoringFeatureEnvironmentIds: readonly EnvironmentId[];
+  readonly sourceHealthByEnvironment: ReadonlyMap<EnvironmentId, readonly OpenItemSourceHealth[]>;
   readonly selectedItem: OpenItem | null;
   readonly selectedKey: string | null;
   readonly selectedEnvironmentId: EnvironmentId | null;
@@ -178,6 +188,10 @@ export function OpenItemsWorkbench({
 }) {
   const gt = useGT();
   const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const hasArchived = snoozedItems.some((item) => item.archivedAt != null);
+  const laterTitle = hasArchived
+    ? gt({ context: "section for snoozed and archived items" })`Later`
+    : gt`Snoozed`;
   const [activityOpen, setActivityOpen] = useState(false);
   const [expandedActivityIds, setExpandedActivityIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -355,12 +369,7 @@ export function OpenItemsWorkbench({
               </Badge>
             ) : null}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
-            {snoozed && item.snoozedUntil !== null ? (
-              <Badge size="sm" variant="outline" className="shrink-0">
-                <ClockIcon aria-hidden />
-                {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-              </Badge>
-            ) : null}
+            {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
             <span className="ms-auto whitespace-nowrap tabular-nums">
               {isDone && doneEntry
                 ? doneEntry.closedBy === "agent"
@@ -393,6 +402,10 @@ export function OpenItemsWorkbench({
               >
                 <RotateCcwIcon aria-hidden />
               </Button>
+            ) : item.archivedAt ? (
+              itemEnvId && monitoringFeatureEnvironmentIds.includes(itemEnvId) ? (
+                <OpenItemRestoreButton item={item} actions={actions} iconOnly />
+              ) : null
             ) : snoozed ? (
               <Button
                 size="icon-xs"
@@ -690,7 +703,7 @@ export function OpenItemsWorkbench({
           </nav>
         ) : null}
         {snoozedItems.length > 0 ? (
-          <section aria-label={gt`Snoozed`} className="mt-3 border-t border-border/60">
+          <section aria-label={laterTitle} className="mt-3 border-t border-border/60">
             <button
               type="button"
               aria-expanded={snoozedOpen}
@@ -703,10 +716,12 @@ export function OpenItemsWorkbench({
                 <ChevronRightIcon aria-hidden className="size-3.5" />
               )}
               <ClockIcon aria-hidden className="size-3.5" />
-              <span>{gt`Snoozed`}</span>
+              <span>{laterTitle}</span>
               <span className="tabular-nums">{snoozedItems.length}</span>
               <span className="ms-auto hidden @min-[52rem]/open-items:block">
-                {gt`Hidden from Needs you until wake time`}
+                {hasArchived
+                  ? gt`Snoozed and archived items`
+                  : gt`Hidden from Needs you until wake time`}
               </span>
             </button>
             {snoozedOpen ? (
@@ -729,6 +744,12 @@ export function OpenItemsWorkbench({
             <OpenItemDetailPane
               item={selectedItem}
               inboxItems={inboxItems}
+              monitoringHealth={
+                selectedEnvironmentId &&
+                monitoringFeatureEnvironmentIds.includes(selectedEnvironmentId)
+                  ? (sourceHealthByEnvironment.get(selectedEnvironmentId) ?? [])
+                  : undefined
+              }
               itemKey={selectedKey}
               environmentId={selectedEnvironmentId}
               now={now}

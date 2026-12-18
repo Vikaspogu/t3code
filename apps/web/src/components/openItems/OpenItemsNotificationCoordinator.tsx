@@ -6,6 +6,11 @@ import { getMessages, mSource, msg } from "gt-react";
 import { InboxIcon } from "lucide-react";
 
 import {
+  readLocalStorageValue,
+  subscribeLocalStorageKey,
+  writeLocalStorageValue,
+} from "../../hooks/useLocalStorage";
+import {
   getClientSettings,
   isClientSettingsHydrated,
   persistClientSettingsUpdate,
@@ -26,7 +31,22 @@ import {
   playNotificationSound,
 } from "../../threadNotifications";
 import { toastManager } from "../ui/toast";
-import { isOpenItemUnseen, maxOpenItemCreatedAtMs } from "./openItemsBoard.logic";
+import {
+  delayedKey,
+  DelayedIds,
+  nextOpenItemDelivery,
+  notificationHoursKey,
+  OpenItemNotificationHours,
+} from "./openItemNotificationHours";
+import {
+  isOpenItemUnseen,
+  maxOpenItemArrivalMs,
+  openItemArrivalMs,
+  openItemSelectionKey,
+  OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+  OpenItemPriorityOverridesSchema,
+  resolveOpenItemPriority,
+} from "./openItemsBoard.logic";
 
 const DEFAULT_BATCH_DELAY_MS = 1_500;
 
@@ -58,10 +78,9 @@ export function startOpenItemsNotifications(
 ): () => void {
   const batchDelayMs = options?.batchDelayMs ?? DEFAULT_BATCH_DELAY_MS;
   const watched = new Map<EnvironmentId, () => void>();
-  const baselinedEnvs = new Set<EnvironmentId>();
-  const knownIdsByEnv = new Map<EnvironmentId, Set<string>>();
   const pendingBatch = new Map<string, PendingArrival>();
   let batchTimer: ReturnType<typeof setTimeout> | null = null;
+  let deliveryTimer: ReturnType<typeof setTimeout> | null = null;
   let activeToast: { id: ToastId; batch: ReadonlyArray<PendingArrival> } | null = null;
   let activeNotification: {
     notification: Notification;
@@ -91,8 +110,21 @@ export function startOpenItemsNotifications(
     notification.close();
   };
 
-  const clearPendingBatch = () => {
+  const saveDeferred = (id: EnvironmentId) => {
+    const arrivals = Array.from(pendingBatch.values())
+      .filter((entry) => entry.environmentId === id)
+      .map(({ item }) => [item.id, openItemArrivalMs(item)] as const);
+    writeLocalStorageValue(delayedKey(id), arrivals.length ? arrivals : null, null, DelayedIds);
+  };
+
+  const clearPendingBatch = (preserve = false) => {
+    const affected = new Set(Array.from(pendingBatch.values(), (entry) => entry.environmentId));
     pendingBatch.clear();
+    if (!preserve) for (const id of affected) saveDeferred(id);
+    if (deliveryTimer !== null) {
+      clearTimeout(deliveryTimer);
+      deliveryTimer = null;
+    }
     if (batchTimer !== null) {
       clearTimeout(batchTimer);
       batchTimer = null;
@@ -105,10 +137,7 @@ export function startOpenItemsNotifications(
         pendingBatch.delete(key);
       }
     }
-    if (pendingBatch.size === 0 && batchTimer !== null) {
-      clearTimeout(batchTimer);
-      batchTimer = null;
-    }
+    if (pendingBatch.size === 0) clearPendingBatch();
   };
 
   const closeAllPresented = () => {
@@ -124,21 +153,54 @@ export function startOpenItemsNotifications(
 
   let stopped = false;
   const flushBatch = async () => {
+    if (batchTimer !== null) clearTimeout(batchTimer);
     batchTimer = null;
     if (pendingBatch.size === 0) return;
     const m = await getMessages().catch(() => mSource);
     if (stopped || pendingBatch.size === 0) return;
-    const candidates = [...pendingBatch.values()];
-    pendingBatch.clear();
-
-    if (isLookingAtOpenItems()) return;
+    if (isLookingAtOpenItems()) return clearPendingBatch();
 
     const now = new Date();
-    const unseen = candidates
-      .filter((entry) =>
-        isActionableUnseen(entry.item, readOpenItemsLastSeenAt(entry.environmentId), now),
-      )
-      .sort((a, b) => Date.parse(b.item.createdAt) - Date.parse(a.item.createdAt));
+    const overrides = readLocalStorageValue(
+      OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+      {},
+      OpenItemPriorityOverridesSchema,
+    );
+    const openings = new Map<EnvironmentId, number>();
+    const unseen: PendingArrival[] = [];
+    let next = Infinity;
+    for (const [key, entry] of pendingBatch) {
+      const { item, environmentId } = entry;
+      const opening =
+        openings.get(environmentId) ??
+        nextOpenItemDelivery(
+          readLocalStorageValue(
+            notificationHoursKey(environmentId),
+            null,
+            OpenItemNotificationHours,
+          ),
+          now,
+        );
+      openings.set(environmentId, opening);
+      if (isActionableUnseen(item, readOpenItemsLastSeenAt(environmentId), now)) {
+        const priority = resolveOpenItemPriority(item, now, overrides[key]);
+        if (opening > now.getTime() && priority.priority !== "now") {
+          next = Math.min(next, opening);
+          if (!priority.isManual && item.dueAt && Date.parse(item.dueAt) > now.getTime()) {
+            next = Math.min(next, Date.parse(item.dueAt));
+          }
+          continue;
+        }
+        unseen.push(entry);
+      }
+      pendingBatch.delete(key);
+    }
+    for (const id of openings.keys()) saveDeferred(id);
+    if (deliveryTimer !== null) clearTimeout(deliveryTimer);
+    deliveryTimer = Number.isFinite(next)
+      ? setTimeout(() => void flushBatch(), Math.max(0, next - Date.now()))
+      : null;
+    unseen.sort((a, b) => openItemArrivalMs(b.item) - openItemArrivalMs(a.item));
 
     if (unseen.length === 0) return;
 
@@ -217,11 +279,8 @@ export function startOpenItemsNotifications(
     }
   };
 
-  const enqueueArrivals = (environmentId: EnvironmentId, items: ReadonlyArray<OpenItem>) => {
-    for (const item of items) {
-      const key = `${environmentId}:${item.id}`;
-      pendingBatch.set(key, { key, environmentId, item });
-    }
+  const scheduleFlush = () => {
+    if (pendingBatch.size === 0) return;
     if (batchDelayMs <= 0) {
       void flushBatch();
       return;
@@ -234,36 +293,42 @@ export function startOpenItemsNotifications(
   const watchEnvironment = (environmentId: EnvironmentId): (() => void) => {
     const atom = serverEnvironment.openItemsLive({ environmentId, input: {} });
     let watching = true;
+    let known: Map<string, number> | null = null;
+    const unsubscribeHours = subscribeLocalStorageKey(
+      notificationHoursKey(environmentId),
+      scheduleFlush,
+    );
     const unsubscribe = registry.subscribe(
       atom,
       (result) => {
         if (!watching || !AsyncResult.isSuccess(result)) return;
         const items = result.value.items;
-        const maxCreatedAt = maxOpenItemCreatedAtMs(items);
-        const nextKnownIds = new Set<string>();
+        const baseline = known === null;
+        const deferred = baseline
+          ? new Map(readLocalStorageValue(delayedKey(environmentId), null, DelayedIds) ?? [])
+          : null;
+        const prev = known;
+        known = new Map();
         const latestById = new Map<string, OpenItem>();
         for (const item of items) {
-          nextKnownIds.add(item.id);
+          known.set(item.id, openItemArrivalMs(item));
           latestById.set(item.id, item);
         }
 
-        if (!baselinedEnvs.has(environmentId)) {
-          baselinedEnvs.add(environmentId);
-          knownIdsByEnv.set(environmentId, nextKnownIds);
-          seedOpenItemsLastSeenIfUnset(environmentId, maxCreatedAt ?? 0);
-          return;
+        if (baseline) {
+          seedOpenItemsLastSeenIfUnset(environmentId, maxOpenItemArrivalMs(items) ?? 0);
+          if (!deferred?.size) return;
         }
-
-        const prevKnownIds = knownIdsByEnv.get(environmentId) ?? new Set<string>();
-        knownIdsByEnv.set(environmentId, nextKnownIds);
 
         const now = new Date();
         const lastSeenAt = readOpenItemsLastSeenAt(environmentId);
 
         // Revalidate already-queued arrivals against the latest snapshot so completed, snoozed,
         // or removed items do not fire stale notifications when the debounce batch flushes.
+        let changed = baseline;
         for (const [key, entry] of pendingBatch) {
           if (entry.environmentId !== environmentId) continue;
+          changed = true;
           const latest = latestById.get(entry.item.id);
           if (latest === undefined || !isActionableUnseen(latest, lastSeenAt, now)) {
             pendingBatch.delete(key);
@@ -271,27 +336,41 @@ export function startOpenItemsNotifications(
             pendingBatch.set(key, { key, environmentId, item: latest });
           }
         }
-        if (pendingBatch.size === 0 && batchTimer !== null) {
-          clearTimeout(batchTimer);
-          batchTimer = null;
-        }
-
-        const fresh: OpenItem[] = [];
-        for (const item of items) {
-          if (prevKnownIds.has(item.id)) continue;
-          if (isActionableUnseen(item, lastSeenAt, now)) {
-            fresh.push(item);
+        if (!isLookingAtOpenItems()) {
+          for (const item of items) {
+            const arrival = openItemArrivalMs(item);
+            if (
+              deferred
+                ? deferred.get(item.id) !== arrival
+                : (prev?.get(item.id) ?? -Infinity) >= arrival
+            )
+              continue;
+            if (!isActionableUnseen(item, lastSeenAt, now)) continue;
+            const key = openItemSelectionKey(environmentId, item.id);
+            pendingBatch.set(key, { key, environmentId, item });
+            changed = true;
           }
         }
-
-        if (fresh.length > 0 && !isLookingAtOpenItems()) {
-          enqueueArrivals(environmentId, fresh);
+        if (changed) {
+          if (
+            baseline ||
+            deliveryTimer !== null ||
+            readLocalStorageValue(
+              notificationHoursKey(environmentId),
+              null,
+              OpenItemNotificationHours,
+            )
+          )
+            saveDeferred(environmentId);
+          if (pendingBatch.size === 0) clearPendingBatch();
+          else scheduleFlush();
         }
       },
       { immediate: true },
     );
     return () => {
       watching = false;
+      unsubscribeHours();
       unsubscribe();
     };
   };
@@ -339,9 +418,13 @@ export function startOpenItemsNotifications(
       if (activeSet.has(envId)) continue;
       stop();
       watched.delete(envId);
-      baselinedEnvs.delete(envId);
-      knownIdsByEnv.delete(envId);
       clearPendingForEnvironment(envId);
+      if (
+        !notificationsEnabled ||
+        (selection !== null && selection !== envId) ||
+        configs.get(envId)?.settings.openItemsEnabled === false
+      )
+        saveDeferred(envId);
       soundGeneration += 1;
       if (activeToast?.batch.some((entry) => entry.environmentId === envId)) closeActiveToast();
       if (activeNotification?.batch.some((entry) => entry.environmentId === envId)) {
@@ -374,10 +457,11 @@ export function startOpenItemsNotifications(
     const allSeen = (batch: ReadonlyArray<PendingArrival>) =>
       batch.every(({ environmentId, item }) => {
         const seenAt = readOpenItemsLastSeenAt(environmentId);
-        return seenAt !== null && Date.parse(item.createdAt) <= seenAt;
+        return seenAt !== null && openItemArrivalMs(item) <= seenAt;
       });
     if (activeToast !== null && allSeen(activeToast.batch)) closeActiveToast();
     if (activeNotification !== null && allSeen(activeNotification.batch)) closeActiveNotification();
+    if (deliveryTimer !== null) scheduleFlush();
   });
   const unsubscribeRouter = router.subscribe("onResolved", () => {
     if (router.state.location.pathname === "/open-items") {
@@ -386,9 +470,15 @@ export function startOpenItemsNotifications(
     }
   });
 
+  const unsubscribePriority = subscribeLocalStorageKey(
+    OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+    scheduleFlush,
+  );
+  window.addEventListener("focus", scheduleFlush);
+  document.addEventListener("visibilitychange", scheduleFlush);
   return () => {
     stopped = true;
-    clearPendingBatch();
+    clearPendingBatch(true);
     closeAllPresented();
     unsubscribePaired();
     unsubscribeConnected();
@@ -397,11 +487,12 @@ export function startOpenItemsNotifications(
     unsubscribeHydration();
     unsubscribeSeen();
     unsubscribeRouter();
+    unsubscribePriority();
+    window.removeEventListener("focus", scheduleFlush);
+    document.removeEventListener("visibilitychange", scheduleFlush);
     for (const stop of watched.values()) {
       stop();
     }
     watched.clear();
-    baselinedEnvs.clear();
-    knownIdsByEnv.clear();
   };
 }

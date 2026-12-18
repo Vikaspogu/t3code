@@ -8,6 +8,7 @@ import {
   type EnvironmentId,
   type OpenItem,
   type OpenItemId,
+  type OpenItemSourceHealth,
 } from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
@@ -16,7 +17,6 @@ import {
   CalendarX2Icon,
   CheckIcon,
   ChevronDownIcon,
-  ClockIcon,
   ExternalLinkIcon,
   EyeIcon,
   HourglassIcon,
@@ -54,9 +54,10 @@ import {
 } from "./openItemsBoard.logic";
 import {
   formatHistoryDay,
-  formatWhen,
   type OpenItemActions,
+  OpenItemDeferralBadge,
   OpenItemDueBadge,
+  OpenItemRestoreButton,
   OpenItemSnoozeMenu,
   OpenItemSourceIcon,
   OpenItemThreadLink,
@@ -65,6 +66,7 @@ import {
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { useRepeatLabels } from "./OpenItemCommitment";
+import { OpenItemFollowUp } from "./OpenItemFollowUp";
 import { OpenItemRelationships } from "./OpenItemRelationships";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
 import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
@@ -73,6 +75,7 @@ export function OpenItemDetailPane({
   item,
   itemKey,
   inboxItems,
+  monitoringHealth,
   environmentId,
   now,
   actions,
@@ -98,6 +101,7 @@ export function OpenItemDetailPane({
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
   readonly priority: OpenItemBand | null;
   readonly inboxItems?: readonly OpenItem[] | undefined;
+  readonly monitoringHealth: readonly OpenItemSourceHealth[] | undefined;
   readonly isManualPriority: boolean;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
@@ -277,12 +281,7 @@ export function OpenItemDetailPane({
         ) : null}
         {inProgress && workStatus != null ? <OpenItemWorkStatusBadge status={workStatus} /> : null}
         {pdf && !snoozed ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null}
-        {snoozed && item.snoozedUntil !== null ? (
-          <Badge size="sm" variant="outline" className="shrink-0">
-            <ClockIcon aria-hidden />
-            {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-          </Badge>
-        ) : null}
+        {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
         {doneMeta?.closedBy === "agent" ? (
           <Badge size="sm" variant="info" className="shrink-0">
             <BotIcon aria-hidden />
@@ -400,10 +399,21 @@ export function OpenItemDetailPane({
         </p>
       ) : null}
 
+      {!isDone && item.attentionAt ? (
+        <div className="grid gap-1 text-xs">
+          <span className="font-medium text-info-foreground">
+            {item.attentionEvidence ? gt`New activity` : gt`Check-back due`}
+          </span>
+          {item.attentionEvidence ? (
+            <p className="wrap-anywhere whitespace-pre-wrap">{item.attentionEvidence}</p>
+          ) : null}
+        </div>
+      ) : null}
+
       {!itemEdit && (item.repeat || item.counterparty) ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {item.counterparty ? (
-            <span>
+            <span className="wrap-anywhere">
               {item.direction === "waiting_on_other"
                 ? gt`Waiting on ${{ person: item.counterparty }}`
                 : gt`For ${{ person: item.counterparty }}`}
@@ -594,7 +604,15 @@ export function OpenItemDetailPane({
                   <CheckIcon aria-hidden />
                   {gt`Done`}
                 </Button>
-                {snoozed ? (
+                {item.archivedAt ? (
+                  monitoringHealth ? (
+                    <OpenItemRestoreButton
+                      key={`restore:${itemKey}`}
+                      item={item}
+                      actions={actions}
+                    />
+                  ) : null
+                ) : snoozed ? (
                   <Button
                     size="compact"
                     variant="outline"
@@ -613,14 +631,32 @@ export function OpenItemDetailPane({
                     }
                   />
                 )}
-                <div className="ms-auto hidden @min-[24rem]/detail:block">
-                  <Button size="xs" variant="ghost-destructive" onClick={dismiss}>
-                    <Trash2Icon aria-hidden />
-                    {gt`Dismiss`}
-                  </Button>
-                </div>
               </>
             )
+          ) : null}
+          {!isDone && !inProgress && monitoringHealth && environmentId ? (
+            <OpenItemFollowUp
+              key={`follow-up:${itemKey}`}
+              item={item}
+              environmentId={environmentId}
+              health={monitoringHealth}
+              now={now}
+              canWrite={canWrite}
+              onSave={async (input) => {
+                const token = input.archived && !snoozed ? onBeforeRemoveSelected(itemKey) : null;
+                const ok = await actions.update(input);
+                if (token !== null) onAfterRemoveSelected(itemKey, ok, token);
+                return ok;
+              }}
+            />
+          ) : null}
+          {canWrite && !isDone ? (
+            <div className="ms-auto hidden @min-[24rem]/detail:block">
+              <Button size="xs" variant="ghost-destructive" onClick={dismiss}>
+                <Trash2Icon aria-hidden />
+                {gt`Dismiss`}
+              </Button>
+            </div>
           ) : null}
         </div>
       ) : null}

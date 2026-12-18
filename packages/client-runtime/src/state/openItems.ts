@@ -3,6 +3,9 @@ import {
   customOpenItemKey,
   type EnvironmentId,
   type OpenItem,
+  OPEN_ITEM_SOURCE_LABELS,
+  scheduledTaskOpenItemsSources,
+  type ScheduledTask,
   type ServerSettings,
 } from "@t3tools/contracts";
 import * as Hash from "effect/Hash";
@@ -33,6 +36,42 @@ const OPEN_ITEM_DUE_SOON_MS = 24 * 60 * 60 * 1_000;
 export function openItemSourceKey(item: OpenItem) {
   const source = item.source;
   return source?.kind === "custom" ? customOpenItemKey(source.sourceId) : (source?.kind ?? "t3");
+}
+
+export function openItemWatchSources(
+  item: OpenItem,
+  tasks: ReadonlyArray<
+    Pick<
+      ScheduledTask,
+      | "id"
+      | "title"
+      | "createdAt"
+      | "enabled"
+      | "openItemsEnabled"
+      | "openItemsSources"
+      | "openItemsCustomSources"
+    >
+  >,
+) {
+  const routes: Array<{ scheduledTaskId: ScheduledTask["id"]; sourceKey: string; label: string }> =
+    [];
+  for (const task of tasks) {
+    if (!task.enabled || !task.openItemsEnabled) continue;
+    if (
+      item.source &&
+      (item.source.scheduledTaskId !== task.id ||
+        Date.parse(task.createdAt) > Date.parse(item.createdAt))
+    )
+      continue;
+    const add = (sourceKey: string, label: string) => {
+      if (item.source ? openItemSourceKey(item) !== sourceKey : sourceKey === "slack") return;
+      routes.push({ scheduledTaskId: task.id, sourceKey, label: `${task.title} / ${label}` });
+    };
+    for (const key of scheduledTaskOpenItemsSources(task)) add(key, OPEN_ITEM_SOURCE_LABELS[key]);
+    for (const reader of task.openItemsCustomSources ?? [])
+      add(customOpenItemKey(reader.id), reader.label);
+  }
+  return routes;
 }
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
@@ -316,6 +355,7 @@ export function openItemReviewRevision(item: OpenItem) {
       source?.kind === "custom" ? source.recordId : source?.messageId,
       source?.actionIds,
       source?.kind === "custom" ? source.pdfReceipt?.signature : null,
+      ...(item.attentionAt ? [item.attentionAt, item.attentionEvidence] : []),
     ]),
   ).toString(36);
 }
