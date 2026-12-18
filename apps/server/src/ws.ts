@@ -3629,6 +3629,7 @@ export const layerWsRpc = (
                   .startWork(input)
                   .pipe(
                     Effect.provide(intakeContext),
+                    Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
                     Effect.provideService(
                       ManagedProjectFolders.ManagedProjectFolders,
                       managedFolders,

@@ -54,6 +54,19 @@ import {
   type OpenItemTitleEdit,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
+import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
+
+function PendingImportBadge({
+  item,
+  environmentId,
+}: {
+  item: OpenItem;
+  environmentId: EnvironmentId | null;
+}) {
+  const gt = useGT();
+  const { pdfReceipt } = useOpenItemSourceActions(item, environmentId);
+  return pdfReceipt ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null;
+}
 
 export type OpenItemsTab = "needs-you" | "in-progress" | "waiting" | "done";
 export type OpenItemSnoozeMenuTarget =
@@ -315,6 +328,9 @@ export function OpenItemsWorkbench({
           <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate">{sourceLabel}</span>
             {rowWorkStatus !== null ? <OpenItemWorkStatusBadge status={rowWorkStatus} /> : null}
+            {sourceKind === "custom" && !isDone && !inProgress && !snoozed ? (
+              <PendingImportBadge item={item} environmentId={itemEnvId} />
+            ) : null}
             {item.direction === "maybe" && !isDone ? (
               <Badge size="sm" variant="warning" className="shrink-0">
                 <EyeIcon aria-hidden />

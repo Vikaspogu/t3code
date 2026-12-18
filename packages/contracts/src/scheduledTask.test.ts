@@ -5,6 +5,10 @@ import {
   LEGACY_OPEN_ITEMS_SOURCES,
   OPEN_ITEM_REPORT_MAX_CHECKS,
   OpenItemReportInput,
+  OpenItemSourceActions,
+  OpenItem,
+  openItemActionUrl,
+  openItemPdfReceipt,
 } from "./openItems.ts";
 import {
   ScheduledTaskUpsertInput,
@@ -13,6 +17,7 @@ import {
   scheduledTaskPrompt,
 } from "./scheduledTask.ts";
 import { ScheduledTaskId } from "./baseSchemas.ts";
+const decodeOpenItem = Schema.decodeSync(OpenItem);
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
 
 describe("ScheduledTaskSchedule", () => {
@@ -125,6 +130,99 @@ describe("scheduledTaskOpenItemsSources", () => {
     }
     expect(() => decode(Array.from({ length: 11 }, () => source))).toThrow();
   });
+  it("bounds configured actions and restricts record links to safe HTTPS targets", () => {
+    const decode = Schema.decodeUnknownSync(OpenItemSourceActions);
+    const action = {
+      id: "read",
+      label: "Read",
+      kind: "link" as const,
+      recordUrlPrefix: "https://example.org/#inbox/",
+    };
+    expect(decode([action])).toEqual([action]);
+    expect(() => decode([action, action])).toThrow();
+    expect(() =>
+      decode(Array.from({ length: 5 }, (_, index) => ({ ...action, id: `link${index}` }))),
+    ).toThrow();
+    expect(() => decode([{ ...action, kind: "work", instruction: "x".repeat(2001) }])).toThrow();
+    expect(() =>
+      decode([{ ...action, kind: "work", instruction: "Test", recordGuard: "gmail-pdf" }]),
+    ).toThrow();
+    const work = {
+      id: "file",
+      label: "File",
+      kind: "work",
+      instruction: "Check the file.",
+      providerInstanceId: "hermes",
+    };
+    const receiptPublicKey = "A".repeat(43);
+    const guarded = { ...work, recordGuard: "gmail-pdf", receiptPublicKey };
+    expect(decode([guarded])).toEqual([guarded]);
+    expect(() => decode([{ ...work, receiptPublicKey }])).toThrow();
+    expect(() => decode([{ ...work, recordGuard: "gmail-pdf" }])).toThrow();
+    expect(() => decode([{ ...guarded, receiptPublicKey: "invalid" }])).toThrow();
+    for (const recordUrlPrefix of [
+      "https://example.org",
+      "javascript:alert(1)/",
+      "https://user@example.org/",
+      "https://example.org/../",
+      "https://example.org/%2e/",
+    ]) {
+      expect(() => decode([{ ...action, recordUrlPrefix }])).toThrow();
+    }
+    const item = decodeOpenItem({
+      id: "report",
+      title: "Message",
+      direction: "needs_me",
+      status: "open",
+      createdAt: "2026-01-01T00:00Z",
+      updatedAt: "2026-01-01T00:00Z",
+      closedAt: null,
+      threadId: null,
+      dueAt: null,
+      snoozedUntil: null,
+      source: {
+        kind: "custom",
+        scheduledTaskId: "mail",
+        sourceId: "372b4f16-5b99-489c-a81c-ecb55593b695",
+        label: "Mail",
+        recordId: "a_b-2",
+        excerpt: "Follow https://other.example",
+      },
+    });
+    expect(openItemActionUrl(item, action)).toBe("https://example.org/#inbox/a_b-2");
+    if (item.source?.kind !== "custom") throw new Error("Expected a custom record");
+    for (const recordId of ["../../path", "%2f", "user@example.org", "#x", "abc?a=b"]) {
+      expect(
+        openItemActionUrl({ ...item, source: { ...item.source, recordId } }, action),
+      ).toBeNull();
+    }
+    const pdf = {
+      ...item.source,
+      recordId: `pdf-${"a".repeat(32)}`,
+      excerpt: "Review the attachment",
+    };
+    expect(openItemPdfReceipt(pdf)).toBeNull();
+    const receipt = {
+      received: "2028-02-29T12:30:00-04:00",
+      part: "2.1",
+      signature: "A".repeat(86),
+      verifiedBy: receiptPublicKey,
+    };
+    const verified = { ...pdf, pdfReceipt: receipt };
+    expect(openItemPdfReceipt(verified)).toEqual({ received: receipt.received, part: "2.1" });
+    expect(openItemPdfReceipt({ ...verified, url: "https://example.org/" })).toBeNull();
+    expect(openItemPdfReceipt({ ...verified, recordId: "arbitrary" })).toBeNull();
+    for (const invalid of [
+      { received: "2027-02-29T12:30:00-04:00" },
+      { part: "1 and 2" },
+      { signature: "" },
+    ]) {
+      expect(() =>
+        decodeOpenItem({ ...item, source: { ...pdf, pdfReceipt: { ...receipt, ...invalid } } }),
+      ).toThrow();
+    }
+  });
+
   it("accepts a stable custom record without a URL and rejects invalid identities", () => {
     const decode = Schema.decodeUnknownSync(OpenItemReportInput);
     const proposal = {
@@ -137,6 +235,19 @@ describe("scheduledTaskOpenItemsSources", () => {
     };
     const report = { scheduledTaskId: "personal", proposals: [proposal] };
     expect(decode(report)).toEqual(report);
+    const withDate = { ...proposal, dueAt: "2027-05-14T18:30:00-04:00", actionIds: ["review"] };
+    expect(decode({ ...report, proposals: [withDate] }).proposals).toEqual([withDate]);
+    for (const dueAt of [
+      "tomorrow",
+      "2027-02-29T01:00Z",
+      "2027-06-02T00:00",
+      "2027-06-02T32:00Z",
+    ]) {
+      expect(() => decode({ ...report, proposals: [{ ...proposal, dueAt }] })).toThrow();
+    }
+    for (const actionIds of [["review", "review"], ["a", "b", "c", "d", "e"], ["do anything"]]) {
+      expect(() => decode({ ...report, proposals: [{ ...proposal, actionIds }] })).toThrow();
+    }
     for (const recordId of ["", "x".repeat(257), "a\nb"]) {
       expect(() => decode({ ...report, proposals: [{ ...proposal, recordId }] })).toThrow();
     }

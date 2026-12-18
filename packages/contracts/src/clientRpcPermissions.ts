@@ -164,7 +164,9 @@ export function clientRpcRequiredScopes(
       payload !== undefined &&
       ("retry" in payload
         ? payload.retry.worktree
-        : payload.draft.projectId !== null && payload.draft.workspaceStrategy.type === "worktree");
+        : "draft" in payload &&
+          payload.draft.projectId !== null &&
+          payload.draft.workspaceStrategy.type === "worktree");
     return worktree
       ? [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthSourceControlWriteScope]
       : [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];

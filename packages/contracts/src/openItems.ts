@@ -12,7 +12,10 @@ import {
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import type { ScheduledTask } from "./scheduledTask.ts";
+import type { ServerProvider } from "./server.ts";
 
 export const OPEN_ITEM_TITLE_MAX_LENGTH = 500;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
@@ -79,14 +82,14 @@ const customText = (max: number) =>
   );
 
 function customUrl(value: string) {
-  const url = URL.parse(value);
-  return url &&
-    /^https:\/\/[^/\\@?#\s]+(?:[/?#]|$)/u.test(value) &&
-    !url.username &&
-    !url.password &&
-    !/[\s\\]/u.test(value)
-    ? url
-    : null;
+  if (!/^https:\/\/[^/\\@?#\s]+(?:[/?#]|$)/u.test(value) || /[\s\\\p{Cc}]/u.test(value))
+    return null;
+  try {
+    const url = new URL(value);
+    return url.username || url.password ? null : url;
+  } catch {
+    return null;
+  }
 }
 
 const CustomAccount = customText(200);
@@ -100,12 +103,103 @@ const CustomOrigin = customText(2048).check(
   ),
 );
 
-const customSourceFields = {
+export const OPEN_ITEM_SOURCE_ACTION_LIMIT = 4;
+const ActionId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,39}$/));
+const actionFields = { id: ActionId, label: customText(60) };
+
+const isRecordUrlPrefix = (prefix: string) => {
+  const url = customUrl(prefix);
+  return (
+    url !== null &&
+    prefix.startsWith(url.origin + "/") &&
+    !/[%\\\s]|\/\.{1,2}(?:\/|[?#]|$)/u.test(prefix) &&
+    /(?:\/|\?id=|#[a-zA-Z0-9_-]*)$/u.test(prefix)
+  );
+};
+
+export const OpenItemReceiptPublicKey = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u),
+);
+export const OpenItemPdfReceipt = Schema.Struct({
+  received: OpenItemDate.check(Schema.isMaxLength(40)),
+  part: Schema.String.check(Schema.isMaxLength(64), Schema.isPattern(/^\d+(?:\.\d+)*$/u)),
+  signature: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{86}$/u)),
+});
+export type OpenItemPdfReceipt = typeof OpenItemPdfReceipt.Type;
+// Only a verified source returned by the server carries a verification key.
+const VerifiedPdfReceipt = Schema.Struct({
+  ...OpenItemPdfReceipt.fields,
+  verifiedBy: OpenItemReceiptPublicKey,
+});
+
+export const OpenItemSourceAction = Schema.Union([
+  Schema.Struct({
+    ...actionFields,
+    kind: Schema.Literal("link"),
+    recordUrlPrefix: Schema.optionalKey(
+      customText(1700).check(
+        Schema.makeFilter(isRecordUrlPrefix, { expected: "a safe HTTPS record URL prefix" }),
+      ),
+    ),
+  }),
+  Schema.Struct({
+    ...actionFields,
+    kind: Schema.Literal("work"),
+    instruction: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+    providerInstanceId: Schema.optionalKey(ProviderInstanceId),
+    recordGuard: Schema.optionalKey(Schema.Literal("gmail-pdf")),
+    receiptPublicKey: Schema.optionalKey(OpenItemReceiptPublicKey),
+  }).check(
+    Schema.makeFilter(
+      (action) =>
+        action.recordGuard
+          ? action.providerInstanceId !== undefined && action.receiptPublicKey !== undefined
+          : action.receiptPublicKey === undefined,
+      {
+        expected: "a specific provider and receipt verification key for guarded work",
+      },
+    ),
+  ),
+]);
+export type OpenItemSourceAction = typeof OpenItemSourceAction.Type;
+
+export const OpenItemSourceActions = Schema.Array(OpenItemSourceAction).check(
+  Schema.isMaxLength(OPEN_ITEM_SOURCE_ACTION_LIMIT),
+  Schema.makeFilter((actions) => new Set(actions.map(({ id }) => id)).size === actions.length, {
+    expected: "distinct action IDs",
+  }),
+);
+export type OpenItemSourceActions = typeof OpenItemSourceActions.Type;
+export const OpenItemsSourceActions = Schema.Array(
+  Schema.Struct({ source: OpenItemsSourceKind, actions: OpenItemSourceActions }),
+).check(
+  Schema.isMaxLength(OpenItemsSourceKind.literals.length),
+  Schema.makeFilter(
+    (groups) => new Set(groups.map(({ source }) => source)).size === groups.length,
+    { expected: "one set of actions per source" },
+  ),
+);
+export type OpenItemsSourceActions = typeof OpenItemsSourceActions.Type;
+const ActionIds = Schema.Array(ActionId).check(
+  Schema.isMaxLength(OPEN_ITEM_SOURCE_ACTION_LIMIT),
+  Schema.makeFilter((ids) => new Set(ids).size === ids.length, { expected: "distinct action IDs" }),
+);
+
+const customReaderFields = {
   label: customText(80),
   tool: customText(128).check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/)),
   account: Schema.optionalKey(CustomAccount),
   origin: Schema.optionalKey(CustomOrigin),
   instructions: customText(2000),
+};
+// Agent-facing schedule schemas contain read criteria only, never work instructions.
+export const OpenItemsCustomReaderDraft = Schema.Struct({
+  ...customReaderFields,
+  id: Schema.optionalKey(CustomId),
+});
+const customSourceFields = {
+  ...customReaderFields,
+  actions: Schema.optionalKey(OpenItemSourceActions),
 };
 export const OpenItemsCustomSourceDraft = Schema.Struct({
   ...customSourceFields,
@@ -135,6 +229,7 @@ export function openItemSourceRefKey(ref: OpenItemSourceRef) {
 const customItemFields = {
   recordId: customText(256),
   excerpt: customText(280),
+  actionIds: Schema.optionalKey(ActionIds),
   url: Schema.optionalKey(
     customText(2048).check(
       Schema.makeFilter((value) => customUrl(value) !== null, {
@@ -145,6 +240,8 @@ const customItemFields = {
 };
 export const OpenItemsCustomRecord = Schema.Struct({
   ...customItemFields,
+  pdfReceipt: Schema.optionalKey(OpenItemPdfReceipt),
+  dueAt: Schema.optionalKey(OpenItemDate),
   title: customText(OPEN_ITEM_TITLE_MAX_LENGTH),
   direction: OpenItemDirection,
   account: Schema.optionalKey(CustomAccount),
@@ -160,6 +257,8 @@ export function isOpenItemsCustomRecordValid(
   return (
     isCustomRecord(record) &&
     source.account === record.account &&
+    (record.actionIds === undefined ||
+      record.actionIds.every((id) => source.actions?.some((action) => action.id === id))) &&
     (record.url === undefined ||
       (source.origin !== undefined &&
         customUrl(record.url)?.origin === source.origin.replace(/\/$/, "")))
@@ -202,9 +301,11 @@ const OpenItemCustomSource = Schema.Struct({
   sourceId: CustomId,
   label: customText(80),
   ...customItemFields,
+  pdfReceipt: Schema.optionalKey(VerifiedPdfReceipt),
 });
 export const OpenItemSlackSource = Schema.Struct({
   kind: Schema.Literal("slack"),
+  actionIds: Schema.optionalKey(ActionIds),
   scheduledTaskId: ScheduledTaskId,
   conversationKey: sourceText(200),
   messageId: sourceText(320),
@@ -219,6 +320,7 @@ export type OpenItemSlackSource = typeof OpenItemSlackSource.Type;
 
 export const OpenItemExternalSource = Schema.Struct({
   kind: Schema.Literals(["jira", "outlook", "github", "gitlab"]),
+  actionIds: Schema.optionalKey(ActionIds),
   scheduledTaskId: ScheduledTaskId,
   /** Jira issue key, Outlook conversation ID, or GitHub/GitLab <repo>#<number>. */
   conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),
@@ -253,6 +355,121 @@ export const OpenItem = Schema.Struct({
   closedAt: Schema.NullOr(IsoDateTime),
 });
 export type OpenItem = typeof OpenItem.Type;
+
+export function openItemActionUrl(item: OpenItem, action: OpenItemSourceAction): string | null {
+  const source = item.source;
+  if (!source || action.kind !== "link") return null;
+  const prefix = action.recordUrlPrefix;
+  if (prefix === undefined) {
+    return source.url && customUrl(source.url) ? source.url : null;
+  }
+  if (
+    source.kind !== "custom" ||
+    !isRecordUrlPrefix(prefix) ||
+    !/^[a-zA-Z0-9_-]{1,256}$/u.test(source.recordId)
+  )
+    return null;
+  const target = prefix + encodeURIComponent(source.recordId);
+  return customUrl(target)?.origin === customUrl(prefix)?.origin ? target : null;
+}
+
+const isVerifiedReceipt = Schema.is(VerifiedPdfReceipt);
+
+export function openItemPdfReceipt(source: typeof OpenItemSource.Type) {
+  if (
+    source.kind !== "custom" ||
+    source.url !== undefined ||
+    !/^pdf-[a-f0-9]{32}$/u.test(source.recordId) ||
+    !isVerifiedReceipt(source.pdfReceipt)
+  )
+    return null;
+  const { received, part } = source.pdfReceipt;
+  return { received, part };
+}
+
+export function openItemSourceActions(
+  item: OpenItem,
+  task:
+    | Pick<
+        ScheduledTask,
+        | "id"
+        | "createdAt"
+        | "enabled"
+        | "openItemsEnabled"
+        | "openItemsSources"
+        | "openItemsCustomSources"
+        | "openItemsSourceActions"
+      >
+    | undefined,
+): readonly OpenItemSourceAction[] {
+  const source = item.source;
+  if (
+    !source ||
+    !task?.enabled ||
+    !task.openItemsEnabled ||
+    task.id !== source.scheduledTaskId ||
+    !(Date.parse(task.createdAt) <= Date.parse(item.createdAt)) ||
+    item.status !== "open"
+  )
+    return [];
+  let actions: readonly OpenItemSourceAction[] | undefined;
+  if (source.kind === "custom") {
+    const reader = task.openItemsCustomSources?.find(({ id }) => id === source.sourceId);
+    if (
+      !reader ||
+      (source.url !== undefined &&
+        (!reader.origin || customUrl(source.url)?.origin !== reader.origin.replace(/\/$/, "")))
+    )
+      return [];
+    actions = reader.actions;
+  } else {
+    if (!(task.openItemsSources ?? LEGACY_OPEN_ITEMS_SOURCES).includes(source.kind)) return [];
+    actions = task.openItemsSourceActions?.find(
+      ({ source: kind }) => kind === source.kind,
+    )?.actions;
+  }
+  return (actions ?? []).filter((action) => {
+    if (source.actionIds !== undefined && !source.actionIds.includes(action.id)) return false;
+    if (action.kind === "link") return openItemActionUrl(item, action) !== null;
+    return (
+      item.workThreadId == null &&
+      item.inProgressAt == null &&
+      (action.recordGuard === undefined ||
+        (item.direction === "needs_me" &&
+          source.kind === "custom" &&
+          source.pdfReceipt?.verifiedBy === action.receiptPublicKey &&
+          openItemPdfReceipt(source) !== null))
+    );
+  });
+}
+
+export function isOpenItemActionProviderReady(
+  action: OpenItemSourceAction,
+  instanceId: ProviderInstanceId,
+  providers: readonly ServerProvider[],
+  model?: string,
+): boolean {
+  if (
+    action.kind !== "work" ||
+    (action.providerInstanceId && action.providerInstanceId !== instanceId)
+  )
+    return false;
+  const provider = providers.find((entry) => entry.instanceId === instanceId);
+  return (
+    !!provider?.enabled &&
+    provider.installed &&
+    provider.status === "ready" &&
+    provider.availability !== "unavailable" &&
+    provider.auth.status !== "unauthenticated" &&
+    (model === undefined || provider.models.some(({ slug }) => slug === model)) &&
+    (provider.supportedRuntimeModes?.includes("approval-required") ?? true) &&
+    (action.recordGuard === undefined ||
+      (action.providerInstanceId === instanceId &&
+        provider.driver === "hermes" &&
+        provider.auth.status === "authenticated" &&
+        providers.filter((entry) => entry.enabled && entry.driver === "hermes").length === 1))
+  );
+}
 
 export const OpenItemListInput = Schema.Struct({
   slackStatusOnly: Schema.optionalKey(Schema.Boolean),
@@ -371,7 +588,16 @@ export type OpenItemWorkInput = typeof OpenItemWorkInput.Type;
 
 const OpenItemWorkRetry = Schema.Struct({ commandId: CommandId, worktree: Schema.Boolean });
 
+export const OpenItemActionRequest = Schema.Struct({
+  id: ActionId,
+  sourceRevision: OpenItemsCustomRevision,
+  itemUpdatedAt: OpenItemDate,
+  modelSelection: ModelSelection,
+});
+export type OpenItemActionRequest = typeof OpenItemActionRequest.Type;
+
 export const OpenItemStartWorkInput = Schema.Union([
+  Schema.Struct({ ...OpenItemWorkInput.fields, action: OpenItemActionRequest }),
   Schema.Struct({ ...OpenItemWorkInput.fields, draft: OpenItemWorkDraft }),
   Schema.Struct({ ...OpenItemWorkInput.fields, retry: OpenItemWorkRetry }),
 ]);
@@ -381,6 +607,7 @@ export const OpenItemWorkState = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("available"),
     selectableRuntimeModes: Schema.optionalKey(Schema.Literal(true)),
+    sourceActions: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({ status: Schema.Literal("unavailable") }),
   Schema.Struct({
@@ -393,6 +620,8 @@ export type OpenItemWorkState = typeof OpenItemWorkState.Type;
 
 const OpenItemBuiltinProposal = Schema.Struct({
   title: OpenItemTitle,
+  dueAt: Schema.optionalKey(OpenItemDate),
+  actionIds: Schema.optionalKey(ActionIds),
   direction: OpenItemDirection,
   source: OpenItemsSourceKind,
   conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),

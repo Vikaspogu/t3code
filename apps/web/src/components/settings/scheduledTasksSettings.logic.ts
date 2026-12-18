@@ -9,6 +9,7 @@ import {
   MAX_WEBHOOK_DELIVERY_AGE_MINUTES,
   OpenItemsSourceKind,
   type OpenItemsCustomSourceDraft,
+  type OpenItemsSourceActions,
   type ProjectId,
   ScheduledTaskId,
   type ScheduledTask,
@@ -152,6 +153,7 @@ export interface DraftState {
   readonly openItemsEnabled: boolean;
   readonly openItemsSources: ReadonlyArray<OpenItemsSourceKind>;
   readonly openItemsCustomSources: ReadonlyArray<OpenItemsCustomSourceDraft>;
+  readonly openItemsSourceActions: OpenItemsSourceActions;
   readonly openItemsCustomRevision: number;
   readonly openItemsSlackSocketEnabled: boolean;
   readonly scheduleMode: ScheduleMode;
@@ -412,6 +414,7 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     openItemsEnabled: task.openItemsEnabled === true,
     openItemsSources: scheduledTaskOpenItemsSources(task),
     openItemsCustomSources: task.openItemsCustomSources ?? [],
+    openItemsSourceActions: task.openItemsSourceActions ?? [],
     openItemsCustomRevision: task.openItemsCustomRevision ?? 0,
     openItemsSlackSocketEnabled: task.openItemsSlackSocketEnabled !== false,
     scheduleMode: schedule.type === "fixed_time" ? "fixed" : schedule.type,
@@ -485,6 +488,7 @@ export function toOpenItemsDraft(current: DraftState, defaultTitle: string): Dra
     openItemsEnabled: true,
     openItemsSources: [],
     openItemsCustomSources: [],
+    openItemsSourceActions: [],
     openItemsCustomRevision: 0,
     threadMode: "fresh_session",
     workspaceMode: "root",

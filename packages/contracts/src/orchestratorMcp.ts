@@ -4,6 +4,11 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
+  OPEN_ITEMS_CUSTOM_SOURCE_LIMIT,
+  OpenItemsCustomReaderDraft,
+  OpenItemsCustomSource,
+} from "./openItems.ts";
+import {
   ContextTransferId,
   EnvironmentId,
   GitRefName,
@@ -913,13 +918,19 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
 
+const customReaders = Schema.optional(
+  Schema.Array(OpenItemsCustomReaderDraft).check(
+    Schema.isMaxLength(OPEN_ITEMS_CUSTOM_SOURCE_LIMIT),
+  ),
+);
+
 export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
   prompt: OrchestratorMcpPrompt,
   schedule: OrchestratorMcpSchedule,
   openItemsSources: ScheduledTaskUpsertInput.fields.openItemsSources,
-  openItemsCustomSources: ScheduledTaskUpsertInput.fields.openItemsCustomSources,
+  openItemsCustomSources: customReaders,
   openItemsCustomRevision: ScheduledTaskUpsertInput.fields.openItemsCustomRevision,
   openItemsEnabled: Schema.optional(
     Schema.Boolean.annotate({ description: "True to report Open items from this task." }),
@@ -972,7 +983,11 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   lastRunStatus: ScheduledTaskRunStatus,
   openItemsEnabled: Schema.Boolean,
   openItemsSources: ScheduledTask.fields.openItemsSources,
-  openItemsCustomSources: ScheduledTask.fields.openItemsCustomSources,
+  openItemsCustomSources: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ ...OpenItemsCustomReaderDraft.fields, id: OpenItemsCustomSource.fields.id }),
+    ).check(Schema.isMaxLength(OPEN_ITEMS_CUSTOM_SOURCE_LIMIT)),
+  ),
   openItemsCustomRevision: ScheduledTask.fields.openItemsCustomRevision,
   lastRunQueued: ScheduledTask.fields.lastRunQueued,
   webhookUrl: Schema.optional(Schema.String).annotate({
@@ -1014,7 +1029,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   title: Schema.optional(OrchestratorMcpTitle),
   openItemsEnabled: Schema.optional(Schema.Boolean),
   openItemsSources: ScheduledTaskUpsertInput.fields.openItemsSources,
-  openItemsCustomSources: ScheduledTaskUpsertInput.fields.openItemsCustomSources,
+  openItemsCustomSources: customReaders,
   openItemsCustomRevision: ScheduledTaskUpsertInput.fields.openItemsCustomRevision,
   schedule: Schema.optional(OrchestratorMcpSchedule),
   enabled: Schema.optional(Schema.Boolean),

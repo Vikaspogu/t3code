@@ -1,12 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import type { OpenItemWorkState } from "@t3tools/contracts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { appAtomRegistry } from "../../state/atom-registry";
 import {
   OpenItemsBadgeContext,
   OpenItemsBadgeProvider,
@@ -15,14 +15,33 @@ import { OpenItemsRouteScreen } from "./OpenItemsRouteScreen";
 
 const counts = Atom.make({ items: 2, agents: 0 });
 const availability = Atom.make<"online" | "loading" | "offline">("online");
+const sourceActionsEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const workState = Atom.make((get) =>
+  AsyncResult.success<OpenItemWorkState>({
+    status: "available",
+    ...(get(sourceActionsEnabled) ? { sourceActions: true } : {}),
+  }),
+);
 
-const { Children, Control } = vi.hoisted(() => ({
+const { Children, Control, openURL, startWork } = vi.hoisted(() => ({
+  openURL: vi.fn(async (_url: string) => {}),
+  startWork: vi.fn(async () => ({ _tag: "Success", value: { status: "open_thread" } })),
   Children: ({ children }: { children?: ReactNode }) => children,
-  Control: ({ label, onPress }: { label: string; onPress?: () => void }) => (
-    <button onClick={onPress}>{label}</button>
+  Control: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
   ),
 }));
-vi.mock("react-native", () => ({ View: Children }));
+vi.mock("react-native", () => ({ View: Children, Linking: { openURL } }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ isFocused: () => true }) }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/RelativeTime", () => ({ RelativeTime: () => null }));
@@ -87,42 +106,78 @@ vi.mock("../../state/threads", async () => {
     },
   };
 });
-vi.mock("../../state/query", () => ({}));
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
+  const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
+  const config = Atom.make({
+    settings: {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { reviewer: { driver: "hermes", enabled: true } },
+    },
+    providers: [
+      {
+        instanceId: "reviewer",
+        driver: "hermes",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        status: "ready",
+        models: [{ slug: "review-model", name: "Review", isDefault: true }],
+      },
+    ],
+  });
   const denied = Atom.make(false);
+  const allowed = Atom.make(true);
   const command = { permissionAtom: () => denied };
   return {
     serverEnvironment: {
+      configValueAtom: () => config,
+      openItemWork: () => workState,
+      startOpenItemWork: { permissionAtom: () => allowed, run: startWork },
       updateOpenItem: command,
       deleteOpenItem: command,
       runScheduledTaskNow: command,
     },
   };
 });
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: { run?: () => void }) => command.run ?? vi.fn(),
+}));
 vi.mock("../settings/settings-navigation", () => ({}));
 vi.mock("../threads/useMessageTimeFormatter", () => ({ useMessageTimeFormatter: () => String }));
 vi.mock("../threads/useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
 vi.mock("./useOpenItemsClock", () => ({ useOpenItemsClock: () => new Date(0) }));
 vi.mock("./open-items-state", async () => {
   const { Atom } = await import("effect/reactivity");
-  const items = ["Tasks", "Gitea"].map((label, index) => ({
-    id: label,
-    title: `Review ${label}`,
+  const items = [
+    { label: "Tasks", sourceId: "0", recordId: "42" },
+    { label: "Gitea", sourceId: "1", recordId: "42", url: "https://git.example.org/issue/42" },
+    ...["A", "B"].map((key, index) => ({
+      label: `PDF ${key}`,
+      sourceId: "files",
+      recordId: `pdf-${String(index).repeat(32)}`,
+      pdfReceipt: {
+        received: "2026-12-15T17:04:00-05:00",
+        part: "2.1",
+        signature: "A".repeat(86),
+        verifiedBy: key + "A".repeat(42),
+      },
+    })),
+  ].map((source) => ({
+    id: source.label,
+    title: `Review ${source.label}`,
     threadId: null,
-    dueAt: null,
+    dueAt: source.label === "Gitea" ? new Date(2026, 4, 12, 12).toISOString() : null,
     snoozedUntil: null,
     status: "open",
     direction: "needs_me",
     createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(1).toISOString(),
     source: {
       kind: "custom",
-      sourceId: String(index),
-      label,
-      recordId: "42",
+      scheduledTaskId: "scan",
       excerpt: "Today",
-      ...(index ? { url: "https://git.example.org/issue/42" } : {}),
+      ...source,
     },
   }));
   return {
@@ -139,7 +194,58 @@ vi.mock("./open-items-state", async () => {
     openItemsEnvironmentIdsAtom: Atom.make((get) =>
       get(availability) === "online" ? ["home"] : [],
     ),
-    openItemsSourceTasksAtom: Atom.make([]),
+    openItemsSourceTasksAtom: Atom.make(
+      ["work", "home"].map((environmentId) => ({
+        environmentId,
+        task: {
+          id: "scan",
+          title: "Scan",
+          createdAt: new Date(0).toISOString(),
+          enabled: true,
+          threadId: null,
+          openItemsEnabled: true,
+          openItemsCustomRevision: 7,
+          openItemsSources: [],
+          openItemsCustomSources: [
+            {
+              id: "files",
+              label: "Files",
+              tool: "files",
+              actions: [
+                {
+                  id: "file",
+                  kind: "work",
+                  label: "File attachment",
+                  providerInstanceId: "reviewer",
+                  instruction: "File this attachment.",
+                  recordGuard: "gmail-pdf",
+                  receiptPublicKey: "A".repeat(43),
+                },
+              ],
+            },
+            {
+              id: "1",
+              label: "Gitea",
+              tool: "gitea",
+              origin: "https://git.example.org",
+              actions: [
+                { id: "review", kind: "link", label: "Review at " + environmentId },
+                {
+                  id: "draft",
+                  kind: "work",
+                  label: "Prepare reply",
+                  providerInstanceId: "reviewer",
+                  instruction: "Draft a private reply.",
+                },
+              ],
+            },
+          ],
+          lastRunStatus: "never",
+          lastRunAt: null,
+          nextRunAt: null,
+        },
+      })),
+    ),
   };
 });
 
@@ -198,16 +304,17 @@ it("keeps the badge live while the hidden tab waits to refresh its list", () => 
   }
 });
 
-it("filters two tools with the same record ID and offers only available links", () => {
+it("scopes links and supervised work to the owning environment and server capability", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
   const container = document.createElement("div");
   const root = createRoot(container);
   try {
     act(() =>
       root.render(
-        <RegistryContext.Provider value={appAtomRegistry}>
+        <RegistryContext value={registry}>
           <OpenItemsRouteScreen />
-        </RegistryContext.Provider>,
+        </RegistryContext>,
       ),
     );
     function press(text: string) {
@@ -219,9 +326,51 @@ it("filters two tools with the same record ID and offers only available links", 
     }
     expect(container.querySelector("header")?.textContent).toContain("Tasks");
     press("Review Gitea");
-    expect(container.querySelector("section")?.textContent).toContain("Open in Gitea");
+    expect(container.querySelector("section")?.textContent).toContain("Due May 12");
+    expect(container.querySelector("section")?.textContent).toContain("Review at home");
+    expect(container.querySelector("section")?.textContent).not.toContain("Review at work");
     expect(container.querySelector("section")?.textContent).not.toContain("Done");
+    press("Prepare reply");
+    expect(startWork).not.toHaveBeenCalled();
+    press("Review at home");
+    expect(openURL).toHaveBeenCalledExactlyOnceWith("https://git.example.org/issue/42");
+    act(() => registry.set(sourceActionsEnabled, true));
+    press("Review Gitea");
+    await act(async () => press("Prepare reply"));
+    expect(startWork).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "home",
+      input: {
+        id: "Gitea",
+        action: {
+          id: "draft",
+          sourceRevision: 7,
+          itemUpdatedAt: new Date(1).toISOString(),
+          modelSelection: { instanceId: "reviewer", model: "review-model" },
+        },
+      },
+    });
+    act(() => registry.set(counts, { items: 4, agents: 0 }));
+    press("Review PDF B");
+    expect(container.querySelector("section")?.textContent).not.toContain("File attachment");
+    expect(container.querySelector("section")?.textContent).not.toContain("Gmail PDF received");
     press("Close");
+    press("Review PDF A");
+    expect(container.querySelector("section")?.textContent).toContain(
+      "Gmail PDF received 2026-12-15T17:04:00-05:00 (part 2.1).",
+    );
+    await act(async () => press("File attachment"));
+    expect(startWork).toHaveBeenLastCalledWith({
+      environmentId: "home",
+      input: {
+        id: "PDF A",
+        action: {
+          id: "file",
+          sourceRevision: 7,
+          itemUpdatedAt: new Date(1).toISOString(),
+          modelSelection: { instanceId: "reviewer", model: "review-model" },
+        },
+      },
+    });
     press("Tasks");
     expect(container.textContent).toContain("Review Tasks");
     expect(container.textContent).not.toContain("Review Gitea");
@@ -230,6 +379,7 @@ it("filters two tools with the same record ID and offers only available links", 
     expect(container.textContent).not.toContain("Open in Tasks");
   } finally {
     act(() => root.unmount());
+    registry.dispose();
     vi.unstubAllGlobals();
   }
 });

@@ -3,7 +3,12 @@ import {
   openItemLinkHost,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemId } from "@t3tools/contracts";
+import {
+  openItemActionUrl,
+  type EnvironmentId,
+  type OpenItem,
+  type OpenItemId,
+} from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
   BellRingIcon,
@@ -32,7 +37,7 @@ import { cn } from "~/lib/utils";
 
 import { useProjects } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -59,6 +64,7 @@ import {
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
+import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
 
 export function OpenItemDetailPane({
   item,
@@ -104,6 +110,7 @@ export function OpenItemDetailPane({
   const [pendingProjectItemIds, setPendingProjectItemIds] = useState<ReadonlySet<OpenItemId>>(
     () => new Set(),
   );
+  const sourceActions = useOpenItemSourceActions(item, environmentId);
 
   if (item === null || itemKey === null) {
     return (
@@ -122,7 +129,11 @@ export function OpenItemDetailPane({
   const externalUrl = item.source?.url ?? null;
   const hasSlackLink = item.source?.kind === "slack" && externalUrl !== null;
   const linkHost = openItemLinkHost(item);
-  const externalExcerpt = item.source?.excerpt ?? null;
+  const pdf = sourceActions.pdfReceipt;
+  const externalExcerpt = pdf
+    ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
+    : (item.source?.excerpt ?? null);
+  const linkActions = sourceActions.actions.filter((action) => action.kind === "link");
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
   const inProgress = isOpenItemInProgress(item, now);
@@ -159,9 +170,9 @@ export function OpenItemDetailPane({
         ) ?? null)
       : null;
 
-  const openExternal = () => {
-    if (externalUrl === null) return;
-    void openInSystemBrowser(externalUrl).catch(() => {
+  const openLink = (url: string | null) => {
+    if (url === null) return;
+    void openInSystemBrowser(url).catch(() => {
       toastManager.add(stackedThreadToast({ type: "error", title: gt`Could not open link` }));
     });
   };
@@ -178,9 +189,7 @@ export function OpenItemDetailPane({
 
   const startEdit = () =>
     setEdit((current) =>
-      current?.id === item.id
-        ? current
-        : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
+      current?.id === item.id ? current : { id: item.id, saving: false, session: Symbol("edit") },
     );
 
   const moveTo = (direction: "needs_me" | "waiting_on_other") => {
@@ -226,7 +235,7 @@ export function OpenItemDetailPane({
             tone="muted"
             className="min-w-0 max-w-full"
             aria-label={gt`Open in ${{ source: sourceName ?? "" }}`}
-            onClick={openExternal}
+            onClick={() => openLink(externalUrl)}
           >
             {source}
             <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
@@ -261,6 +270,7 @@ export function OpenItemDetailPane({
           </Tooltip>
         ) : null}
         {inProgress && workStatus != null ? <OpenItemWorkStatusBadge status={workStatus} /> : null}
+        {pdf && !snoozed ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null}
         {snoozed && item.snoozedUntil !== null ? (
           <Badge size="sm" variant="outline" className="shrink-0">
             <ClockIcon aria-hidden />
@@ -364,7 +374,7 @@ export function OpenItemDetailPane({
           edit={itemEdit}
           setEdit={setEdit}
           saveOnBlur={false}
-          onSave={(title) => actions.update({ id: item.id, title })}
+          onSave={actions.update}
         />
       ) : (
         <h2
@@ -496,11 +506,43 @@ export function OpenItemDetailPane({
 
       {canWrite || hasSlackLink || (environmentId !== null && !isDone) ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/60 pt-3 empty:hidden">
+          {linkActions.map((action) => {
+            const url = openItemActionUrl(item, action);
+            if (!url) return null;
+            return (
+              <Tooltip key={action.id}>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="compact"
+                      className="max-w-full"
+                      variant={sourceActions.actions[0] === action ? "default" : "outline"}
+                      onClick={() => openLink(url)}
+                    >
+                      <span className="truncate">{action.label}</span>
+                      <ExternalLinkIcon aria-hidden />
+                    </Button>
+                  }
+                />
+                <TooltipPopup>{new URL(url).host}</TooltipPopup>
+              </Tooltip>
+            );
+          })}
           {environmentId !== null && !isDone ? (
-            <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
+            <OpenItemWorkAction
+              key={itemKey}
+              item={item}
+              environmentId={environmentId}
+              sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
+            />
           ) : null}
-          {hasSlackLink ? (
-            <Button type="button" size="compact" variant="outline" onClick={openExternal}>
+          {hasSlackLink && linkActions.length === 0 ? (
+            <Button
+              type="button"
+              size="compact"
+              variant="outline"
+              onClick={() => openLink(externalUrl)}
+            >
               {gt`Open Slack thread`}
               <ExternalLinkIcon aria-hidden />
             </Button>

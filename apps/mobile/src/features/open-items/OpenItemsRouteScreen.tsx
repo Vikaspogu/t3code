@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   agentsWaiting,
   nextThreadWake,
@@ -17,12 +18,18 @@ import {
 import { resolveSnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import {
   customOpenItemKey,
+  isOpenItemActionProviderReady,
   OPEN_ITEM_SOURCE_LABELS,
+  openItemActionUrl,
+  openItemPdfReceipt,
+  openItemSourceActions,
   OpenItemsSourceKind,
   ThreadId,
   scheduledTaskOpenItemsSources,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemActionRequest,
+  type OpenItemSourceAction,
   type OpenItemTransition,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
@@ -46,14 +53,16 @@ import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
+import { buildModelOptions, resolveNewTaskModelSelection } from "../../lib/modelOptions";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { formatEnvironmentQueryError } from "../../state/query";
+import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
+import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
 import { openSettings } from "../settings/settings-navigation";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
@@ -217,9 +226,106 @@ function WorkStatusLabel({ status }: { readonly status: OpenItemWorkStatus | nul
   );
 }
 
+function SourceWorkActions({
+  item,
+  environmentId,
+  actions,
+  sourceRevision,
+  busy,
+  onStart,
+}: {
+  readonly item: OpenItem;
+  readonly environmentId: EnvironmentId;
+  readonly actions: readonly Extract<OpenItemSourceAction, { kind: "work" }>[];
+  readonly sourceRevision: number;
+  readonly busy: boolean;
+  readonly onStart: (request: OpenItemActionRequest) => Promise<void>;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const work = useEnvironmentQuery(
+    canStart
+      ? serverEnvironment.openItemWork({
+          environmentId,
+          input: {
+            id: item.id,
+            revision: item.workRevision ? `${item.updatedAt}/${item.workRevision}` : item.updatedAt,
+          },
+        })
+      : null,
+  );
+  if (!canStart) return null;
+  const state = work.successResult?.value;
+  const denied = managedRuntimeModeDenial(config?.managedPolicy, "approval-required", resolve);
+  if (work.error || state?.status === "recovery_needed") {
+    return (
+      <ListActionRow
+        label={gt`Check again`}
+        description={work.error ?? gt`Start not confirmed`}
+        onPress={work.refresh}
+        disabled={busy || work.isPending}
+      />
+    );
+  }
+  return actions.map((action) => {
+    const instanceId = action.providerInstanceId;
+    const selection =
+      instanceId === undefined
+        ? scheduledTaskDefaultModel(config, null)
+        : resolveNewTaskModelSelection({
+            draftSelection: null,
+            projectDefaultSelection: null,
+            stickySelection: null,
+            modelOptions: buildModelOptions(config, null, instanceId, null).filter(
+              (option) => option.selection.instanceId === instanceId && !option.isLegacy,
+            ),
+          });
+    const available = !denied && state?.status === "available" && state.sourceActions === true;
+    const ready =
+      selection &&
+      isOpenItemActionProviderReady(
+        action,
+        selection.instanceId,
+        config?.providers ?? [],
+        selection.model,
+      );
+    return (
+      <ListActionRow
+        key={action.id}
+        label={action.label}
+        icon="text.bubble"
+        loading={work.isPending}
+        disabled={busy || !available || !ready}
+        description={
+          !available
+            ? (denied ?? gt`Unavailable`)
+            : !ready || !selection
+              ? gt`Provider unavailable`
+              : `${gt`Supervised action with ${{ agent: selection.instanceId }}`}\n${action.instruction}`
+        }
+        onPress={() => {
+          if (!busy && available && ready && selection) {
+            void onStart({
+              id: action.id,
+              sourceRevision,
+              itemUpdatedAt: item.updatedAt,
+              modelSelection: selection,
+            }).finally(work.refresh);
+          }
+        }}
+      />
+    );
+  });
+}
+
 function OpenItemRow({
   item,
   environmentId,
+  sourceTasks,
+  formatTime,
+  onStartAction,
   inProgress,
   workStatus,
   needsReview,
@@ -235,6 +341,9 @@ function OpenItemRow({
 }: {
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId;
+  readonly sourceTasks: readonly OpenItemsSourceTask[];
+  readonly formatTime: ReturnType<typeof useMessageTimeFormatter>;
+  readonly onStartAction: (request: OpenItemActionRequest) => Promise<void>;
   readonly inProgress: boolean;
   readonly workStatus: OpenItemWorkStatus | null;
   readonly needsReview: boolean;
@@ -267,12 +376,27 @@ function OpenItemRow({
   };
 
   const [showDetails, setShowDetails] = useState(false);
+  const task = showDetails
+    ? sourceTasks.find(
+        (entry) =>
+          entry.environmentId === environmentId && entry.task.id === item.source?.scheduledTaskId,
+      )?.task
+    : undefined;
+  const configured = task ? openItemSourceActions(item, task) : [];
+  const workActions =
+    snoozedUntilLabel === null ? configured.filter((action) => action.kind === "work") : [];
+  const pdf =
+    item.source && workActions.some((action) => action.recordGuard === "gmail-pdf")
+      ? openItemPdfReceipt(item.source)
+      : null;
+  const excerpt = pdf
+    ? gt`Gmail PDF received ${{ time: formatTime(pdf.received) }} (part ${{ part: pdf.part }}).`
+    : item.source?.excerpt;
   const doneLabel = done ? gt`Reopen` : gt({ context: "button, mark an open item as done" })`Done`;
   const toggleDone = () => onUpdate({ status: done ? "open" : "done" });
-  const openSource = () => {
-    if (sourceUrl === null) return;
-    void Linking.openURL(sourceUrl).catch(() => {
-      if (isCurrent()) Dialog.alert(gt`Could not open link`, sourceUrl);
+  const openSource = (url: string) => {
+    void Linking.openURL(url).catch(() => {
+      if (isCurrent()) Dialog.alert(gt`Could not open link`, url);
     });
   };
   const status = (
@@ -298,6 +422,19 @@ function OpenItemRow({
   );
   const renderActions = () => {
     const actions: (ComponentProps<typeof ListActionRow> & { id: string })[] = [];
+    let includesSource = false;
+    for (const action of configured) {
+      const url = openItemActionUrl(item, action);
+      if (!url) continue;
+      if (url === sourceUrl) includesSource = true;
+      actions.push({
+        id: `link:${action.id}`,
+        label: action.label,
+        icon: "arrow.up.right",
+        description: new URL(url).host,
+        onPress: () => openSource(url),
+      });
+    }
     if (canUpdate) {
       actions.push({
         id: "completion",
@@ -358,13 +495,13 @@ function OpenItemRow({
         onPress: onOpenWorkThread,
       });
     }
-    if (sourceUrl) {
+    if (sourceUrl && !includesSource) {
       actions.push({
         id: "source",
         label: gt`Open in ${{ source }}`,
         icon: "arrow.up.right",
         description: linkHost ?? undefined,
-        onPress: openSource,
+        onPress: () => openSource(sourceUrl),
       });
     }
     if (canDismiss) {
@@ -376,9 +513,24 @@ function OpenItemRow({
         onPress: onDismiss,
       });
     }
-    if (actions.length === 0) return null;
+    if (actions.length === 0 && workActions.length === 0) return null;
     return (
       <ListSection>
+        {workActions.length > 0 ? (
+          <SourceWorkActions
+            item={item}
+            environmentId={environmentId}
+            actions={workActions}
+            sourceRevision={task?.openItemsCustomRevision ?? 0}
+            busy={busy}
+            onStart={async (request) => {
+              if (!busy && isCurrent()) {
+                setShowDetails(false);
+                await onStartAction(request);
+              }
+            }}
+          />
+        ) : null}
         {actions.map(({ id, onPress, ...action }) => (
           <ListActionRow
             key={id}
@@ -439,9 +591,9 @@ function OpenItemRow({
                 </Text>
               </View>
               {status}
-              {item.source?.excerpt ? (
+              {excerpt ? (
                 <Text selectable textRole="footnote" className="w-full text-foreground-secondary">
-                  {item.source.excerpt}
+                  {excerpt}
                 </Text>
               ) : null}
             </View>
@@ -782,6 +934,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
   const formatDate = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" });
 
   const update = useAtomCommand(serverEnvironment.updateOpenItem, { reportFailure: false });
+  const startWork = useAtomCommand(serverEnvironment.startOpenItemWork, { reportFailure: false });
   const dismiss = useAtomCommand(serverEnvironment.deleteOpenItem, { reportFailure: false });
   // Keyed by environment + item, so a row moving to another section keeps its in-flight state.
   const pendingKeys = useRef(new Set<string>());
@@ -857,6 +1010,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   key={itemKey}
                   item={item}
                   environmentId={environmentId}
+                  sourceTasks={sourceTasks}
+                  formatTime={formatTime}
+                  onStartAction={(action) =>
+                    run(itemKey, () => startWork({ environmentId, input: { id: item.id, action } }))
+                  }
                   isCurrent={isCurrent}
                   inProgress={section.key === "in-progress"}
                   workStatus={openItemWorkStatus(workThread)}

@@ -783,6 +783,20 @@ it.effect("requires source control permission to start or retry an Open item wor
     };
     const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope] as const;
     const operator = yield* clientWith(...scopes);
+    const action = {
+      id: input.id,
+      action: {
+        id: "review",
+        sourceRevision: 1,
+        itemUpdatedAt: "2026-05-14T00:00:00Z",
+        modelSelection: input.draft.modelSelection,
+      },
+    };
+    const reader = yield* clientWith(AuthOrchestrationReadScope);
+    expect(yield* reader[method](action).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthOrchestrationOperateScope,
+    });
+    expect(yield* operator[method](action)).toEqual({ status: "available" });
     expect(yield* operator[method](input).pipe(Effect.flip)).toMatchObject({
       requiredPermission: AuthSourceControlWriteScope,
     });

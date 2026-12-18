@@ -299,7 +299,19 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const check = yield* fixture();
-      assert.deepStrictEqual(yield* check.run(), { status: "ok", sample });
+      assert.deepStrictEqual(
+        yield* check.run({
+          ...input,
+          source: {
+            ...input.source,
+            actions: [
+              { kind: "work", id: "review", label: "Review", instruction: "Private work details." },
+            ],
+          },
+        }),
+        { status: "ok", sample },
+      );
+      assert.notInclude(JSON.stringify(check.requests), "Private work details.");
       assert.isTrue(check.closed());
       assert.lengthOf(check.launches, 1);
       assert.notInclude(check.launches[0]!, "secret");

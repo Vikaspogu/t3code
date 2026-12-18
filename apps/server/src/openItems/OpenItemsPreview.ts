@@ -3,7 +3,7 @@ import {
   isOpenItemsCustomRecordValid,
   managedRuntimeModeDenial,
   openItemsPreviewTool,
-  OpenItemsCustomSourceDraft,
+  OpenItemsCustomReaderDraft,
   OpenItemsPreviewInput,
   OpenItemsPreviewResult,
 } from "@t3tools/contracts";
@@ -36,7 +36,7 @@ import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.t
 import { ServerSettingsService } from "../serverSettings.ts";
 
 const isDraft = Schema.is(OpenItemsPreviewInput);
-const encodeSource = Schema.encodeEffect(Schema.fromJsonString(OpenItemsCustomSourceDraft));
+const encodeSource = Schema.encodeEffect(Schema.fromJsonString(OpenItemsCustomReaderDraft));
 const decodeAnswer = Schema.decodeOption(Schema.fromJsonString(OpenItemsPreviewResult), {
   onExcessProperty: "error",
 });

@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  openItemDueAtFromLocalDate,
   openItemDueState,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
@@ -8,6 +9,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { localSnoozeDate as localDate } from "@t3tools/client-runtime/state/thread-settled";
 import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
@@ -71,6 +73,7 @@ import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -91,7 +94,8 @@ type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
 
 export type OpenItemTitleEdit = {
   readonly id: OpenItem["id"];
-  readonly title: string;
+  readonly title?: string;
+  readonly dueDate?: string;
   readonly saving: boolean;
   // Each opened editor gets its own session, so a late save can only close the editor that sent it.
   readonly session: symbol;
@@ -268,7 +272,7 @@ export function OpenItemTitleEditor({
   readonly item: OpenItem;
   readonly edit: OpenItemTitleEdit;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly onSave: (title: string) => Promise<boolean>;
+  readonly onSave: OpenItemActions["update"];
   readonly saveOnBlur?: boolean;
 }) {
   const gt = useGT();
@@ -276,12 +280,23 @@ export function OpenItemTitleEditor({
     setEdit((current) =>
       current?.session !== edit.session ? current : next === null ? null : { ...current, ...next },
     );
+  const title = edit.title ?? item.title;
+  const currentDate = item.dueAt === null ? "" : localDate(new Date(item.dueAt));
+  const dueDate = edit.dueDate ?? currentDate;
+  const dateChanged = item.status === "open" && dueDate !== currentDate;
+  const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
+  const invalidDate = dateChanged && dueDate !== "" && dueAt === null;
   const save = async () => {
-    const trimmed = edit.title.trim();
-    if (edit.saving) return;
-    if (trimmed.length === 0 || trimmed === item.title) return patch(null);
+    const trimmed = title.trim();
+    if (edit.saving || invalidDate) return;
+    if (trimmed.length === 0 || (trimmed === item.title && !dateChanged)) return patch(null);
     patch({ saving: true });
-    patch((await onSave(trimmed)) ? null : { saving: false });
+    const saved = await onSave({
+      id: item.id,
+      ...(trimmed !== item.title ? { title: trimmed } : {}),
+      ...(dateChanged ? { dueAt } : {}),
+    });
+    patch(saved ? null : { saving: false });
   };
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -290,7 +305,7 @@ export function OpenItemTitleEditor({
         size="sm"
         rows={2}
         aria-label={gt`Open item title`}
-        value={edit.title}
+        value={title}
         maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
         readOnly={edit.saving}
         onChange={(event) => patch({ title: event.currentTarget.value })}
@@ -308,12 +323,25 @@ export function OpenItemTitleEditor({
         }}
       />
       {!saveOnBlur ? (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {item.status === "open" ? (
+            <div className="w-36">
+              <Input
+                size="sm"
+                type="date"
+                aria-label={gt`Due date`}
+                aria-invalid={invalidDate}
+                value={dueDate}
+                readOnly={edit.saving}
+                onChange={(event) => patch({ dueDate: event.currentTarget.value })}
+              />
+            </div>
+          ) : null}
           <Button
             type="button"
             size="compact"
             variant="outline"
-            disabled={edit.saving}
+            disabled={edit.saving || invalidDate}
             onClick={() => void save()}
           >
             {gt`Save`}

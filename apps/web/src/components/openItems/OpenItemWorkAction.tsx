@@ -11,8 +11,10 @@ import {
   AuthSourceControlWriteScope,
   DEFAULT_RUNTIME_MODE,
   GitRefName,
+  isOpenItemActionProviderReady,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemSourceAction,
   type OpenItemWorkDraft,
   type OpenItemStartWorkInput,
   type OpenItemWorkState,
@@ -23,6 +25,7 @@ import {
 import { useGT, useMessages } from "gt-react";
 import {
   ExternalLinkIcon,
+  PlayIcon,
   MessageSquareIcon,
   MessageSquarePlusIcon,
   RefreshCwIcon,
@@ -32,7 +35,10 @@ import { useContext, useId, useState } from "react";
 
 import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { providerInstanceEntriesFor } from "../../providerInstances";
+import {
+  getDefaultProviderInstanceModel,
+  providerInstanceEntriesFor,
+} from "../../providerInstances";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { useOpenItemsTargetGuard } from "../../state/openItems";
@@ -46,9 +52,14 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { resolveCompatibleRuntimeMode, resolveRuntimeModeOptions } from "../chat/runtimeModeConfig";
+import {
+  resolveCompatibleRuntimeMode,
+  resolveRuntimeModeOptions,
+  runtimeModeDenial,
+} from "../chat/runtimeModeConfig";
 import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -64,8 +75,10 @@ import {
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorktreeBaseBranchPicker } from "../WorktreeBaseBranchPicker";
 import { matchOpenItemProject } from "./openItemsBoard.logic";
+import type { useOpenItemSourceActions } from "./useOpenItemSourceActions";
 
 const openItemStartsAtom = Atom.make<ReadonlyMap<string, "starting" | number>>(new Map()).pipe(
   Atom.keepAlive,
@@ -111,12 +124,104 @@ function useOpenItemWork(item: OpenItem, environmentId: EnvironmentId) {
   );
 }
 
+function SourceWorkAction({
+  item,
+  action,
+  sourceRevision,
+  primary,
+  environmentId,
+  saving,
+  runStart,
+}: {
+  item: OpenItem;
+  action: Extract<OpenItemSourceAction, { kind: "work" }>;
+  sourceRevision: number;
+  primary: boolean;
+  environmentId: EnvironmentId;
+  saving: boolean;
+  runStart: (input: OpenItemStartWorkInput) => Promise<void>;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const policy = useManagedPolicy(environmentId);
+  const settings = useEnvironmentSettings(environmentId);
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
+  const instanceId = action.providerInstanceId;
+  const model = instanceId && getDefaultProviderInstanceModel(providers, instanceId);
+  const modelSelection = instanceId
+    ? model
+      ? { instanceId, model }
+      : null
+    : scheduledTaskDefaultModel(
+        settings,
+        null,
+        providerInstanceEntriesFor(providers, settings, null),
+      );
+  const denied = runtimeModeDenial(policy, "approval-required", messages);
+  if (
+    !modelSelection ||
+    denied ||
+    !isOpenItemActionProviderReady(
+      action,
+      modelSelection.instanceId,
+      providers,
+      modelSelection.model,
+    )
+  ) {
+    return (
+      <>
+        <Button size="compact" variant="outline" disabled className="max-w-full">
+          <span className="truncate">{action.label}</span>
+        </Button>
+        <Badge size="sm" variant="warning">
+          {denied ?? gt`Agent unavailable`}
+        </Badge>
+      </>
+    );
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="compact"
+            className="max-w-full"
+            variant={primary ? "default" : "outline"}
+            disabled={saving}
+            onClick={() =>
+              void runStart({
+                id: item.id,
+                action: {
+                  id: action.id,
+                  sourceRevision,
+                  itemUpdatedAt: item.updatedAt,
+                  modelSelection,
+                },
+              })
+            }
+          >
+            <PlayIcon aria-hidden />
+            <span className="truncate">{action.label}</span>
+          </Button>
+        }
+      />
+      <TooltipPopup>
+        <span className="block font-medium">{gt`Supervised action with ${{ agent: modelSelection.instanceId }}`}</span>
+        <span className="line-clamp-5 wrap-anywhere whitespace-pre-wrap">{action.instruction}</span>
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 export function OpenItemWorkAction({
   item,
   environmentId,
+  sourceActions,
 }: {
   item: OpenItem;
   environmentId: EnvironmentId;
+  sourceActions: ReturnType<typeof useOpenItemSourceActions>;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -209,9 +314,37 @@ export function OpenItemWorkAction({
   }
   if (!canStart || (status?.status !== "available" && !open && !saving)) return null;
 
+  const supportsActions = status?.status === "available" && status.sourceActions === true;
+  const hasAction = sourceActions.actions.some(
+    (action) => action.kind === "link" || supportsActions,
+  );
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button size="compact" />}>
+      {supportsActions && !open
+        ? sourceActions.actions.map((action, index) =>
+            action.kind === "work" ? (
+              <SourceWorkAction
+                key={action.id}
+                item={item}
+                action={action}
+                sourceRevision={sourceActions.sourceRevision}
+                primary={index === 0}
+                environmentId={environmentId}
+                saving={saving}
+                runStart={runStart}
+              />
+            ) : null,
+          )
+        : null}
+      <DialogTrigger
+        render={
+          <Button
+            size="compact"
+            variant={hasAction ? "outline" : "default"}
+            disabled={saving && hasAction}
+          />
+        }
+      >
         <MessageSquarePlusIcon aria-hidden />
         {gt`Ask agent`}
       </DialogTrigger>
