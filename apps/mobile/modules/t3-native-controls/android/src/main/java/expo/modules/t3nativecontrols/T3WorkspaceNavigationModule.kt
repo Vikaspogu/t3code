@@ -14,15 +14,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -49,7 +50,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
@@ -403,7 +403,7 @@ class T3WorkspaceNavigationView(
         .semantics { contentDescription = title },
     ) {
       Row(
-        Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
+        Modifier.fillMaxHeight().clipToBounds().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         tabIcon(tab, tint = tint)
@@ -439,22 +439,29 @@ class T3WorkspaceNavigationView(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
   ) {
-    if (tab == "openItems" && openItemsBadge.isNotEmpty()) {
-      BadgedBox(badge = {
-        // Center the measured badge on the icon's trailing edge, even with scaled digits.
-        Badge(modifier = Modifier.layout { measurable, constraints ->
-          val badge = measurable.measure(constraints)
-          layout(badge.width, badge.height) {
-            badge.placeRelative(-badge.width / 2, 2.dp.roundToPx())
-          }
-        }) {
-          Text(openItemsBadge, maxLines = 1)
-        }
-      }) {
-        Icon(tabIconPainter(tab), contentDescription = null, modifier = modifier, tint = tint)
-      }
-    } else {
+    Box(contentAlignment = Alignment.Center) {
       Icon(tabIconPainter(tab), contentDescription = null, modifier = modifier, tint = tint)
+      if (tab == "openItems" && openItemsBadge.isNotEmpty()) {
+        // Keep the digits readable inside the 16dp pill, even with large system and app fonts.
+        val badgeFontSize = with(LocalDensity.current) {
+          (10 * textScale).sp.toDp().coerceIn(10.dp, 12.dp).toSp()
+        }
+        // Leave an 8dp margin at the round tab edge and 5dp above the checkmark's center.
+        // Wrap last so longer counts grow inward without enlarging the icon's layout box.
+        Badge(
+          modifier = Modifier
+            .size(ICON_SIZE)
+            .offset(x = (ITEM_HEIGHT - ICON_SIZE) / 2 - 8.dp, y = (-5).dp - ICON_SIZE / 2)
+            .wrapContentSize(Alignment.BottomEnd, unbounded = true),
+        ) {
+          Text(
+            openItemsBadge,
+            fontSize = badgeFontSize,
+            lineHeight = badgeFontSize * 1.2f,
+            maxLines = 1,
+          )
+        }
+      }
     }
   }
 

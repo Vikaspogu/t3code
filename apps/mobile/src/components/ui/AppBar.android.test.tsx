@@ -3,10 +3,17 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "android" },
   View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
   Keyboard: { dismiss: () => {} },
   BackHandler: { addEventListener: () => ({ remove: () => {} }) },
 }));
+vi.mock("react-native-screens", () => ({
+  FormSheet: ({ isOpen, children }: { isOpen: boolean; children: ReactNode }) =>
+    isOpen ? <section>{children}</section> : null,
+}));
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
+vi.mock("./AppBar", () => import("./AppBar.android"));
 const useIsFocusedMock = vi.fn<() => boolean>(() => {
   throw new Error("Couldn't find a navigation object.");
 });
@@ -15,10 +22,19 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => useIsFocusedMock(),
 }));
 vi.mock("./AndroidScreenHeader.android", () => ({
-  AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidScreenHeader: (props: { readonly title: string; readonly leading?: ReactNode }) => (
+    <>
+      {props.leading}
+      <h1>{props.title}</h1>
+    </>
+  ),
+  AndroidHeaderIconButton: (props: {
+    readonly accessibilityLabel: string;
+    readonly onPress: () => void;
+  }) => <button aria-label={props.accessibilityLabel} onClick={props.onPress} />,
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
-  useHasWorkspaceAppBar: () => false,
+  useHasWorkspaceAppBar: vi.fn(() => false),
   WorkspaceAppBar: () => null,
 }));
 vi.mock("./AndroidAnchoredMenu.android", () => ({
@@ -49,6 +65,8 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
 
 import { AppBar } from "./AppBar.android";
 import { BottomSheetContext } from "./BottomSheetContext";
+import { Sheet } from "./Sheet.android";
+import { useHasWorkspaceAppBar } from "./WorkspaceAppBar.android";
 
 const roots: Root[] = [];
 
@@ -64,6 +82,7 @@ function render(node: ReactNode) {
 
 afterEach(() => {
   for (const root of roots.splice(0)) act(() => root.unmount());
+  vi.mocked(useHasWorkspaceAppBar).mockReset();
   document.body.innerHTML = "";
 });
 
@@ -72,6 +91,36 @@ it("renders a sheet bar without search outside a navigation container", () => {
 
   expect(container.textContent).toBe("Arrange threads");
 });
+
+it("closes the workspace detail sheet from its own header", () => {
+  vi.mocked(useHasWorkspaceAppBar).mockReturnValue(true);
+  const container = render(
+    <Sheet title="Mail" onClose={() => {}}>
+      Read message
+    </Sheet>,
+  );
+
+  expect(container.querySelector("section h1")?.textContent).toBe("Mail");
+  act(() => container.querySelector<HTMLButtonElement>('section [aria-label="Close"]')?.click());
+  expect(container.querySelector("section")).toBeNull();
+});
+
+it.each([
+  { sheet: true, inBottomSheet: false },
+  { sheet: false, inBottomSheet: true },
+])(
+  "keeps the title local with sheet=$sheet and inBottomSheet=$inBottomSheet",
+  ({ sheet, inBottomSheet }) => {
+    vi.mocked(useHasWorkspaceAppBar).mockReturnValue(true);
+    const container = render(
+      <BottomSheetContext value={inBottomSheet}>
+        <AppBar sheet={sheet} title="Mail" />
+      </BottomSheetContext>,
+    );
+
+    expect(container.querySelector("h1")?.textContent).toBe("Mail");
+  },
+);
 
 it("keeps the refresh button while searching in a bottom sheet", () => {
   useIsFocusedMock.mockReturnValueOnce(true);
