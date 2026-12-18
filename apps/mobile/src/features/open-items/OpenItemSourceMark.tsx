@@ -15,7 +15,7 @@ export function OpenItemSourceMark({ source }: { readonly source?: OpenItem["sou
   return (
     <View
       aria-hidden
-      className={`mt-0.5 size-5 shrink-0 items-center justify-center rounded-md ${kind ? "bg-subtle-strong" : "bg-primary/15"}`}
+      className={`mt-0.5 size-6 shrink-0 items-center justify-center rounded-md ${kind ? "bg-subtle-strong" : "bg-primary/15"}`}
     >
       {kind === "github" || kind === "gitlab" ? (
         <Image

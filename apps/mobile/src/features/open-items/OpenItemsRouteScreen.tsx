@@ -152,7 +152,7 @@ function CompactRow({
   readonly completion?: ReactNode;
 }) {
   return (
-    <View className="flex-row items-center">
+    <View className="flex-row items-center gap-1.5">
       <RowPressable
         accessibilityRole="button"
         onPress={onPress}
@@ -160,7 +160,7 @@ function CompactRow({
       >
         <OpenItemSourceMark source={source} />
         <View className="min-w-0 flex-1 gap-1">
-          <Text textRole="body" numberOfLines={1}>
+          <Text textRole="body" numberOfLines={2}>
             {title}
           </Text>
           <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -423,19 +423,24 @@ function OpenItemRow({
       />
       {showDetails ? (
         <Sheet title={source} onClose={() => setShowDetails(false)}>
-          <SheetScrollView contentContainerClassName="gap-4 px-5 pt-3">
-            <View className="gap-2">
-              <Text selectable textRole="headline" className="font-t3-medium">
-                {item.title}
-              </Text>
-              <View className="flex-row flex-wrap items-center gap-2">
+          <SheetScrollView contentContainerClassName="gap-4 px-5 pt-4">
+            <View className="flex-row flex-wrap items-center gap-2">
+              <View className="w-full flex-row items-baseline gap-3">
+                <Text
+                  selectable
+                  accessibilityRole="header"
+                  textRole="headline"
+                  className="min-w-0 flex-1 font-t3-medium"
+                >
+                  {item.title}
+                </Text>
                 <Text textRole="caption" className="text-foreground-muted">
                   <RelativeTime timestamp={item.createdAt} />
                 </Text>
-                {status}
               </View>
+              {status}
               {item.source?.excerpt ? (
-                <Text selectable textRole="footnote" className="text-foreground-secondary">
+                <Text selectable textRole="footnote" className="w-full text-foreground-secondary">
                   {item.source.excerpt}
                 </Text>
               ) : null}
@@ -974,15 +979,16 @@ function OpenItemsPage({
       menus={filterMenu ? [filterMenu] : undefined}
     >
       {headerOnly ? null : (
-        <ScreenScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          showsVerticalScrollIndicator={false}
-          className="flex-1"
-          contentContainerClassName="px-4 pt-1"
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-        >
-          <View className="w-full max-w-[720px] gap-2 self-center">{children}</View>
-        </ScreenScrollView>
+        <View className="flex-1 bg-screen" style={{ paddingBottom: insets.bottom }}>
+          <ScreenScrollView
+            contentInsetAdjustmentBehavior="automatic"
+            showsVerticalScrollIndicator={false}
+            className="flex-1"
+            contentContainerClassName="px-5 pt-1 pb-5"
+          >
+            <View className="w-full max-w-[720px] gap-2 self-center">{children}</View>
+          </ScreenScrollView>
+        </View>
       )}
     </SettingsScreen>
   );
