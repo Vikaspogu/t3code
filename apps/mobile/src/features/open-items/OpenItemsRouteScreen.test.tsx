@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, type OpenItemWorkState } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type OpenItemWorkState } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -22,6 +23,11 @@ const trip = Atom.make<{
   archivedAt?: string;
   snoozedUntil?: string;
   inProgressAt?: string;
+  workThreadId?: string;
+  workRevision?: string;
+  checklist?: { steps: { title: string; done: boolean }[]; notes?: string; reusable?: boolean };
+  status?: "open" | "done";
+  closedAt?: string;
   attentionEvidence?: string;
   relatedItemIds?: readonly string[];
   excludedItemIds?: readonly string[];
@@ -41,20 +47,30 @@ const preferences = Atom.make<Preferences>({
 const availability = Atom.make<"online" | "loading" | "offline">("online");
 const inboxEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const monitoringEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const checklistsEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const agentStatus = Atom.make<"failed" | "completed" | "approval" | null>(null).pipe(
+  Atom.keepAlive,
+);
 const sourceTasksStale = Atom.make(false).pipe(Atom.keepAlive);
 const withWork = Atom.make(false).pipe(Atom.keepAlive);
 const sourceActionsEnabled = Atom.make(false).pipe(Atom.keepAlive);
+const recoveredWork = Atom.make(false).pipe(Atom.keepAlive);
 const workState = Atom.make((get) =>
-  AsyncResult.success<OpenItemWorkState>({
-    status: "available",
-    ...(get(sourceActionsEnabled) ? { sourceActions: true } : {}),
-  }),
+  AsyncResult.success<OpenItemWorkState>(
+    get(recoveredWork)
+      ? { status: "open_thread", threadId: ThreadId.make("recovered") }
+      : {
+          status: "available",
+          ...(get(sourceActionsEnabled) ? { sourceActions: true } : {}),
+        },
+  ),
 );
 
 const { filesId, giteaId } = vi.hoisted(() => ({
   filesId: "19bf367a-79f9-434a-b302-bd8c941dad7e",
   giteaId: "19bf367a-79f9-434a-b302-bd8c941dad7f",
 }));
+const openThread = vi.hoisted(() => vi.fn());
 const { Children, Control, openURL, startWork, lookup, add, update } = vi.hoisted(() => ({
   update: vi.fn(async () => ({ _tag: "Success" })),
   lookup: vi.fn(async () => ({
@@ -121,7 +137,7 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/Button", () => ({ Button: Control }));
 vi.mock("../../components/ui/Chip", () => ({ Chip: Control }));
-vi.mock("../../components/ui/Dialog", () => ({}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => title,
 }));
@@ -130,8 +146,18 @@ vi.mock("../../components/ui/ListChoiceRow", () => ({ ListChoiceRow: Control }))
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: Control }));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: Children }));
 vi.mock("../../components/ui/RowPressable", () => ({
-  RowPressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
-    <button onClick={onPress}>{children}</button>
+  RowPressable: ({
+    children,
+    onPress,
+    disabled,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/Sheet", () => ({
@@ -202,7 +228,22 @@ vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
     environmentThreadShells: {
-      threadShellsAtom: Atom.make([]),
+      threadShellsAtom: Atom.make((get) => {
+        const status = get(agentStatus);
+        return status
+          ? ["work", "home"].map((environmentId) => ({
+              id: "same",
+              environmentId,
+              title: environmentId + " evidence",
+              archivedAt: null,
+              deletedAt: null,
+              updatedAt: new Date(0).toISOString(),
+              hasPendingApprovals: environmentId === "home" && status === "approval",
+              latestRun: { status: environmentId === "home" ? status : "completed" },
+              runtime: null,
+            }))
+          : [];
+      }),
       visibleThreadShellsAtom: Atom.make((get) =>
         Array.from({ length: get(counts).agents }, (_, id) => ({
           id: String(id),
@@ -280,7 +321,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 vi.mock("../settings/settings-navigation", () => ({}));
 vi.mock("../threads/useMessageTimeFormatter", () => ({ useMessageTimeFormatter: () => String }));
-vi.mock("../threads/useOpenLinkedThread", () => ({ useOpenLinkedThread: () => vi.fn() }));
+vi.mock("../threads/useOpenLinkedThread", () => ({ useOpenLinkedThread: () => openThread }));
 vi.mock("./useOpenItemsClock", () => ({ useOpenItemsClock: () => new Date(0) }));
 vi.mock("./open-items-state", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -333,6 +374,12 @@ vi.mock("./open-items-state", async () => {
         environmentIdByTransition: new Map(),
         inboxEnvironments: new Set(get(inboxEnabled) ? ["home"] : []),
         monitoringEnvironments: new Set(get(monitoringEnabled) ? ["home"] : []),
+        checklistTemplates: new Map([
+          ["work", [{ id: "a", title: "Work only", steps: ["Verify CI"] }]],
+          ...(get(checklistsEnabled)
+            ? [["home", [{ id: "a", title: "My holiday", steps: ["Check dates"] }]] as const]
+            : []),
+        ]),
         environmentIdByItem: new Map(
           rows.map((item) => [item, item.id === "work" ? "work" : "home"]),
         ),
@@ -924,4 +971,121 @@ it("isolates watch sources and restores archived items without exposing the snoo
     environmentId: "home",
     input: { id: "trip", expectedUpdatedAt: updatedAt, watch: null, archived: false },
   });
+});
+
+it("keeps checklist drafts on failure and scopes templates, revisions and progress to the owner", async () => {
+  using screen = mountInbox();
+  const { registry, press, input, type, button, container } = screen;
+  const first = new Date(10).toISOString();
+  const second = new Date(20).toISOString();
+  const detail = () => container.querySelector("section")?.textContent;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(inboxEnabled, true);
+    registry.set(trip, { updatedAt: first });
+  });
+  await press("Check reservation");
+  expect(detail()).not.toContain("Add checklist");
+  act(() => {
+    registry.set(checklistsEnabled, true);
+    registry.set(inboxEnabled, false);
+  });
+  expect(detail()).not.toContain("Add checklist");
+  act(() => registry.set(inboxEnabled, true));
+  await press("Add checklist");
+  await press("Use template");
+  expect(detail()).not.toContain("Work only");
+  await press("My holiday");
+  expect(input("Step 1").value).toBe("Check dates");
+  expect(input("Step 1").maxLength).toBe(160);
+  expect(input("Notes").value).toBe("");
+  expect(input("Notes").maxLength).toBe(2000);
+  type("Notes", "  Hotel B  ");
+  expect(update).not.toHaveBeenCalled();
+  update.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("conflict")));
+  await press("Save checklist");
+  const checklist = { steps: [{ title: "Check dates", done: false }], notes: "Hotel B" };
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: first, checklist },
+  });
+  expect(input("Notes").value).toBe("  Hotel B  ");
+  act(() => registry.set(trip, { updatedAt: second, checklist }));
+  expect(button("Save checklist").disabled).toBe(true);
+  await press("Discard edits");
+  await press("Check dates");
+  const finished = { ...checklist, steps: [{ title: "Check dates", done: true }] };
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: second, checklist: finished },
+  });
+  const third = new Date(30).toISOString();
+  act(() => registry.set(trip, { updatedAt: third, checklist: finished }));
+  await press("Check dates");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: third, checklist },
+  });
+  await press("Edit checklist");
+  await press("Use template");
+  await press("Rollout");
+  expect(input("Step 1").value).toBe("Check dates");
+  expect(input("Step 2").value).toBe("Define scope and a rollback plan");
+  expect(input("Notes").value).toBe("Hotel B");
+  await press("Discard edits");
+  await press("Edit checklist");
+  await press("Use as template");
+  await press("Save checklist");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: third, checklist: { ...finished, reusable: true } },
+  });
+  act(() => registry.set(trip, { updatedAt: third, checklist: { ...finished, reusable: true } }));
+  await press("Edit checklist");
+  await press("Use as template");
+  await press("Save checklist");
+  expect(update).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { id: "trip", expectedUpdatedAt: third, checklist: finished },
+  });
+  act(() => registry.set(inboxEnabled, false));
+  expect(detail()).toContain("Hotel B");
+  expect(detail()).not.toContain("Edit checklist");
+  expect(button("Check dates").disabled).toBe(true);
+  act(() => {
+    registry.set(inboxEnabled, true);
+    registry.set(trip, { updatedAt: third, checklist, status: "done", closedAt: third });
+  });
+  await press("Check reservation");
+  expect(detail()).toContain("Reopen");
+  expect(detail()).not.toContain("Edit checklist");
+  expect(button("Check dates").disabled).toBe(true);
+});
+
+it("opens the owning work thread even with a partial shell and never resubmits work on failure", async () => {
+  using screen = mountInbox();
+  const { registry, press, container } = screen;
+  const updatedAt = new Date(10).toISOString();
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(trip, { updatedAt, workThreadId: "same" });
+  });
+  await press("Check reservation");
+  await press("Open work thread");
+  expect(openThread).toHaveBeenCalledExactlyOnceWith({ environmentId: "home", threadId: "same" });
+  act(() => registry.set(agentStatus, "approval"));
+  expect(container.textContent).toContain("Needs approval");
+  act(() => registry.set(agentStatus, "failed"));
+  expect(container.textContent).toContain("Agent failed");
+  act(() => registry.set(agentStatus, "completed"));
+  expect(container.textContent).toContain("Ready for review");
+  act(() => {
+    registry.set(trip, { updatedAt, workRevision: "pending" });
+    registry.set(recoveredWork, true);
+  });
+  await press("Check reservation");
+  await press("Open work thread");
+  expect(openThread).toHaveBeenLastCalledWith({ environmentId: "home", threadId: "recovered" });
+  expect(startWork).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
 });

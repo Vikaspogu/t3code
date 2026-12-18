@@ -129,7 +129,12 @@ interface RemovalIntent {
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
-  if (target.closest("input, textarea, select, [contenteditable='true']")) return true;
+  if (
+    target.closest(
+      "input, textarea, select, [contenteditable='true'], [data-open-item-checklist-editor]",
+    )
+  )
+    return true;
   if (target.closest("[role='menu'], [role='dialog']:not([data-app-modal]), [role='alertdialog']"))
     return true;
   return false;
@@ -239,6 +244,7 @@ function OpenItemsBoard({
           input.counterparty !== undefined ||
           input.checkBackAt !== undefined ||
           input.watch !== undefined ||
+          input.checklist !== undefined ||
           input.archived !== undefined
         ) {
           markReviewed([updated]);
@@ -342,10 +348,12 @@ function OpenItemsBoard({
     allThreads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
   );
   const workStatusOf = (item: OpenItem) => {
-    if (item.workThreadId == null) return null;
     const itemEnvId = resolveEnvironmentId(item);
-    if (itemEnvId === null) return null;
-    return openItemWorkStatus(threadByScopedId.get(`${itemEnvId}:${item.workThreadId}`));
+    const thread =
+      item.workThreadId && itemEnvId
+        ? threadByScopedId.get(`${itemEnvId}:${item.workThreadId}`)
+        : undefined;
+    return openItemWorkStatus(thread, item.workThreadId != null);
   };
 
   const origins = openItemsFilterOrigins(items, sourceHealth);
@@ -521,6 +529,10 @@ function OpenItemsBoard({
   const selectedItem =
     effectiveSelectedKey === null ? null : (allInspectableByKey.get(effectiveSelectedKey) ?? null);
   const selectedEnvironmentId = selectedItem === null ? null : resolveEnvironmentId(selectedItem);
+  const checklistTemplates =
+    selectedEnvironmentId === null
+      ? undefined
+      : openItems.checklistTemplatesByEnvironment?.get(selectedEnvironmentId);
   const inboxItems =
     selectedEnvironmentId !== null &&
     selectedItem !== null &&
@@ -1489,6 +1501,7 @@ function OpenItemsBoard({
                       openItems.monitoringFeatureEnvironmentIds ?? []
                     }
                     sourceHealthByEnvironment={sourceHealthByEnvironment}
+                    checklistTemplates={checklistTemplates}
                     selectedItem={selectedItem}
                     selectedKey={effectiveSelectedKey}
                     selectedEnvironmentId={selectedEnvironmentId}

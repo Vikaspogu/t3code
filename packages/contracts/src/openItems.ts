@@ -24,6 +24,10 @@ export const OPEN_ITEM_SEARCH_PAGE_SIZE = 50;
 export const OPEN_ITEM_REPORT_MAX_PROPOSALS = 50;
 export const OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE = 20;
 export const OPEN_ITEM_WATCH_MAX_LENGTH = 240;
+export const OPEN_ITEM_CHECKLIST_MAX_STEPS = 24;
+export const OPEN_ITEM_STEP_MAX_LENGTH = 160;
+export const OPEN_ITEM_NOTES_MAX_LENGTH = 2000;
+export const OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT = 50;
 // Older clients show archived items under Later and can still wake them.
 export const OPEN_ITEM_ARCHIVE_UNTIL = "9999-12-31T23:59:59.999Z";
 
@@ -372,9 +376,33 @@ const monitoringFields = {
   watch: Schema.optionalKey(Schema.NullOr(OpenItemWatch)),
 };
 
+const OpenItemStepTitle = customText(OPEN_ITEM_STEP_MAX_LENGTH);
+export const OpenItemChecklist = Schema.Struct({
+  steps: Schema.Array(Schema.Struct({ title: OpenItemStepTitle, done: Schema.Boolean })).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(OPEN_ITEM_CHECKLIST_MAX_STEPS),
+  ),
+  notes: Schema.optionalKey(
+    sourceText(OPEN_ITEM_NOTES_MAX_LENGTH).check(Schema.isPattern(/^(?:[^\p{Cc}]|[\r\n\t])+$/u)),
+  ),
+  reusable: Schema.optionalKey(Schema.Boolean),
+});
+export type OpenItemChecklist = typeof OpenItemChecklist.Type;
+
+export const OpenItemChecklistTemplate = Schema.Struct({
+  id: OpenItemId,
+  title: OpenItemTitle,
+  steps: Schema.Array(OpenItemStepTitle).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(OPEN_ITEM_CHECKLIST_MAX_STEPS),
+  ),
+});
+export type OpenItemChecklistTemplate = typeof OpenItemChecklistTemplate.Type;
+
 export const OpenItem = Schema.Struct({
   ...commitmentFields,
   ...monitoringFields,
+  checklist: Schema.optionalKey(Schema.NullOr(OpenItemChecklist)),
   archivedAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   attentionAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
   attentionEvidence: Schema.optionalKey(Schema.NullOr(sourceText(500))),
@@ -485,6 +513,23 @@ export function openItemSourceActions(
   });
 }
 
+export function isOpenItemSupervisedProviderReady(
+  instanceId: ProviderInstanceId,
+  providers: readonly ServerProvider[],
+  model?: string,
+): boolean {
+  const provider = providers.find((entry) => entry.instanceId === instanceId);
+  return (
+    !!provider?.enabled &&
+    provider.installed &&
+    provider.status === "ready" &&
+    provider.availability !== "unavailable" &&
+    provider.auth.status !== "unauthenticated" &&
+    (model === undefined || provider.models.some(({ slug }) => slug === model)) &&
+    (provider.supportedRuntimeModes?.includes("approval-required") ?? true)
+  );
+}
+
 export function isOpenItemActionProviderReady(
   action: OpenItemSourceAction,
   instanceId: ProviderInstanceId,
@@ -498,16 +543,10 @@ export function isOpenItemActionProviderReady(
     return false;
   const provider = providers.find((entry) => entry.instanceId === instanceId);
   return (
-    !!provider?.enabled &&
-    provider.installed &&
-    provider.status === "ready" &&
-    provider.availability !== "unavailable" &&
-    provider.auth.status !== "unauthenticated" &&
-    (model === undefined || provider.models.some(({ slug }) => slug === model)) &&
-    (provider.supportedRuntimeModes?.includes("approval-required") ?? true) &&
+    isOpenItemSupervisedProviderReady(instanceId, providers, model) &&
     (action.recordGuard === undefined ||
       (action.providerInstanceId === instanceId &&
-        provider.driver === "hermes" &&
+        provider?.driver === "hermes" &&
         provider.auth.status === "authenticated" &&
         providers.filter((entry) => entry.enabled && entry.driver === "hermes").length === 1))
   );
@@ -620,6 +659,11 @@ export const OpenItemListResult = Schema.Struct({
   items: ForwardCompatibleArray(OpenItem),
   inboxFeatures: Schema.optionalKey(Schema.Literal(true)),
   monitoringFeatures: Schema.optionalKey(Schema.Literal(true)),
+  checklistTemplates: Schema.optionalKey(
+    Schema.Array(OpenItemChecklistTemplate).check(
+      Schema.isMaxLength(OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT),
+    ),
+  ),
   hasMore: Schema.optionalKey(Schema.Boolean),
   /** Close, reopen, and dismiss events in the same recent window. */
   transitions: Schema.optionalKey(ForwardCompatibleArray(OpenItemTransition)),
@@ -642,6 +686,7 @@ export type OpenItemAddInput = typeof OpenItemAddInput.Type;
 export const OpenItemUpdateInput = Schema.Struct({
   ...commitmentFields,
   ...monitoringFields,
+  checklist: Schema.optionalKey(Schema.NullOr(OpenItemChecklist)),
   archived: Schema.optionalKey(Schema.Boolean),
   id: OpenItemId,
   expectedUpdatedAt: Schema.optionalKey(OpenItemDate),
@@ -666,6 +711,7 @@ export const OpenItemDeleteResult = Schema.Struct({ id: OpenItemId });
 export type OpenItemDeleteResult = typeof OpenItemDeleteResult.Type;
 
 export const OpenItemWorkDraft = Schema.Struct({
+  checklistUpdatedAt: Schema.optionalKey(OpenItemDate),
   projectId: Schema.NullOr(ProjectId),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,

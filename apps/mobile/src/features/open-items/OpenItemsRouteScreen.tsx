@@ -4,6 +4,7 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import {
   agentsWaiting,
   nextThreadWake,
+  openItemChecklistProgress,
   openItemDueState,
   openItemLinkHost,
   openItemWatchSources,
@@ -31,6 +32,7 @@ import {
   type EnvironmentId,
   type OpenItem,
   type OpenItemActionRequest,
+  type OpenItemChecklistTemplate,
   type OpenItemSourceAction,
   type OpenItemTransition,
   type OpenItemUpdateInput,
@@ -82,6 +84,7 @@ import {
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { OpenItemSourceMark } from "./OpenItemSourceMark";
+import { ChecklistEditor, ItemChecklist } from "./OpenItemChecklist";
 import { OpenItemMonitoring } from "./OpenItemMonitoring";
 import { OpenItemCapture, OpenItemSearch, OpenItemRelated } from "./OpenItemTools";
 import { useInboxFilters } from "./useInboxFilters";
@@ -216,15 +219,17 @@ function WorkStatusLabel({ status }: { readonly status: OpenItemWorkStatus | nul
           ? gt`Agent failed`
           : status === "working"
             ? gt`Agent working`
-            : gt`Agent finished`;
+            : status === "needs_check"
+              ? gt`Check progress`
+              : gt`Ready for review`;
   const tone =
-    status === "needs_approval" || status === "needs_input"
+    status === "needs_approval" || status === "needs_input" || status === "needs_check"
       ? "text-warning-foreground"
       : status === "failed"
         ? "text-danger-foreground"
         : status === "working"
           ? "text-adaptive-sky-800-300"
-          : "text-adaptive-emerald-800-300";
+          : "text-primary-text";
   return (
     <Text textRole="caption" className={tone}>
       {label}
@@ -239,6 +244,7 @@ function SourceWorkActions({
   sourceRevision,
   busy,
   onStart,
+  onOpenWork,
 }: {
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId;
@@ -246,13 +252,14 @@ function SourceWorkActions({
   readonly sourceRevision: number;
   readonly busy: boolean;
   readonly onStart: (request: OpenItemActionRequest) => Promise<void>;
+  readonly onOpenWork: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
   const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const work = useEnvironmentQuery(
-    canStart
+    canStart || item.workRevision != null
       ? serverEnvironment.openItemWork({
           environmentId,
           input: {
@@ -262,10 +269,19 @@ function SourceWorkActions({
         })
       : null,
   );
-  if (!canStart) return null;
   const state = work.successResult?.value;
+  if (state?.status === "open_thread") {
+    return (
+      <ListActionRow
+        label={gt`Open work thread`}
+        icon="text.bubble"
+        disabled={busy}
+        onPress={() => onOpenWork(state.threadId)}
+      />
+    );
+  }
   const denied = managedRuntimeModeDenial(config?.managedPolicy, "approval-required", resolve);
-  if (work.error || state?.status === "recovery_needed") {
+  if (work.error || state?.status === "recovery_needed" || item.workRevision != null) {
     return (
       <ListActionRow
         label={gt`Check again`}
@@ -275,6 +291,7 @@ function SourceWorkActions({
       />
     );
   }
+  if (!canStart) return null;
   return actions.map((action) => {
     const instanceId = action.providerInstanceId;
     const selection =
@@ -331,6 +348,7 @@ function OpenItemRow({
   environmentId,
   sourceTasks,
   monitoringEnabled,
+  checklistTemplates,
   formatTime,
   onStartAction,
   inProgress,
@@ -348,11 +366,13 @@ function OpenItemRow({
   isCurrent,
   onOpenThread,
   onOpenWorkThread,
+  workDescription,
 }: {
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId;
   readonly sourceTasks: readonly OpenItemsSourceTask[];
   readonly monitoringEnabled: boolean;
+  readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly formatTime: ReturnType<typeof useMessageTimeFormatter>;
   readonly onStartAction: (request: OpenItemActionRequest) => Promise<void>;
   readonly inProgress: boolean;
@@ -365,11 +385,12 @@ function OpenItemRow({
   readonly dueLabel: string | null;
   readonly snoozedUntilLabel: string | null;
   readonly busy: boolean;
-  readonly onUpdate: (patch: Omit<OpenItemUpdateInput, "id">) => void;
+  readonly onUpdate: (patch: Omit<OpenItemUpdateInput, "id">, onSuccess?: () => void) => void;
   readonly onDismiss: () => void;
   readonly isCurrent: () => boolean;
   readonly onOpenThread: (() => void) | null;
-  readonly onOpenWorkThread: (() => void) | null;
+  readonly onOpenWorkThread: (threadId: ThreadId) => void;
+  readonly workDescription: string | undefined;
 }) {
   const gt = useGT();
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
@@ -387,8 +408,12 @@ function OpenItemRow({
   };
 
   const [showDetails, setShowDetails] = useState(false);
+  const [editingChecklist, setEditingChecklist] = useState<OpenItem | null>(null);
+  const canEditChecklist = checklistTemplates !== undefined && canUpdate && !done;
+  const progress = item.checklist ? openItemChecklistProgress(item.checklist) : null;
   const closeDetails = () => {
     setShowDetails(false);
+    setEditingChecklist(null);
     if (isCurrent()) onReviewed();
   };
   const task = showDetails
@@ -418,6 +443,8 @@ function OpenItemRow({
       : undefined;
   const workActions =
     snoozedUntilLabel === null ? configured.filter((action) => action.kind === "work") : [];
+  const inspectWork =
+    workActions.length > 0 || (item.workRevision != null && item.workThreadId == null);
   const pdf =
     item.source && workActions.some((action) => action.recordGuard === "gmail-pdf")
       ? openItemPdfReceipt(item.source)
@@ -439,7 +466,12 @@ function OpenItemRow({
           {reviewLabel}
         </Text>
       ) : null}
-      {inProgress ? <WorkStatusLabel status={workStatus} /> : null}
+      <WorkStatusLabel status={workStatus} />
+      {progress ? (
+        <Text textRole="caption" className="text-foreground-muted">
+          {gt`Checklist ${{ completed: progress.completed }}/${{ total: progress.total }}`}
+        </Text>
+      ) : null}
       {needsReview ? (
         <Text textRole="caption" className="text-warning-foreground">{gt`Needs review`}</Text>
       ) : null}
@@ -468,6 +500,19 @@ function OpenItemRow({
   );
   const renderActions = () => {
     const actions: (ComponentProps<typeof ListActionRow> & { id: string })[] = [];
+    const workThreadId = item.workThreadId;
+    if (workThreadId != null) {
+      actions.push({
+        id: "work-thread",
+        label: gt`Open work thread`,
+        icon: "text.bubble",
+        description:
+          workStatus === "finished"
+            ? [gt`Agent finished`, workDescription].filter(Boolean).join(" / ")
+            : workDescription,
+        onPress: () => onOpenWorkThread(workThreadId),
+      });
+    }
     let includesSource = false;
     for (const action of configured) {
       const url = openItemActionUrl(item, action);
@@ -543,14 +588,6 @@ function OpenItemRow({
         onPress: onOpenThread,
       });
     }
-    if (onOpenWorkThread) {
-      actions.push({
-        id: "work-thread",
-        label: gt`Open work thread`,
-        icon: "text.bubble",
-        onPress: onOpenWorkThread,
-      });
-    }
     if (sourceUrl && !includesSource) {
       actions.push({
         id: "source",
@@ -569,16 +606,22 @@ function OpenItemRow({
         onPress: onDismiss,
       });
     }
-    if (actions.length === 0 && workActions.length === 0) return null;
+    if (actions.length === 0 && !inspectWork) return null;
     return (
       <ListSection>
-        {workActions.length > 0 ? (
+        {inspectWork ? (
           <SourceWorkActions
             item={item}
             environmentId={environmentId}
             actions={workActions}
             sourceRevision={task?.openItemsCustomRevision ?? 0}
             busy={busy}
+            onOpenWork={(threadId) => {
+              if (!busy && isCurrent()) {
+                closeDetails();
+                onOpenWorkThread(threadId);
+              }
+            }}
             onStart={async (request) => {
               if (!busy && isCurrent()) {
                 closeDetails();
@@ -630,7 +673,11 @@ function OpenItemRow({
         }
       />
       {showDetails ? (
-        <Sheet title={source} onClose={closeDetails}>
+        <Sheet
+          title={source}
+          onClose={closeDetails}
+          dismissDisabled={!!editingChecklist && canEditChecklist}
+        >
           <SheetScrollView
             keyboardShouldPersistTaps="handled"
             contentContainerClassName="gap-4 px-5 pt-4"
@@ -666,23 +713,51 @@ function OpenItemRow({
                 </Text>
               ) : null}
             </View>
-            {renderActions()}
-            {canMonitor ? (
-              <OpenItemMonitoring
-                item={item}
-                sources={watchSources}
+            {editingChecklist && canEditChecklist ? (
+              <ChecklistEditor
+                original={editingChecklist}
+                templates={checklistTemplates}
+                stale={editingChecklist.updatedAt !== item.updatedAt}
                 busy={busy}
-                onUpdate={onUpdate}
+                onSave={(checklist) =>
+                  onUpdate({ checklist, expectedUpdatedAt: editingChecklist.updatedAt }, () =>
+                    setEditingChecklist(null),
+                  )
+                }
+                onCancel={() => setEditingChecklist(null)}
               />
-            ) : null}
-            {relatedItems ? (
-              <OpenItemRelated
-                item={item}
-                items={relatedItems()}
-                busy={busy}
-                onUpdate={canUpdate ? onUpdate : null}
-              />
-            ) : null}
+            ) : (
+              <>
+                {renderActions()}
+                <ItemChecklist
+                  checklist={item.checklist}
+                  busy={busy}
+                  {...(canEditChecklist
+                    ? {
+                        onEdit: () => setEditingChecklist(item),
+                        onChange: (checklist) =>
+                          onUpdate({ checklist, expectedUpdatedAt: item.updatedAt }),
+                      }
+                    : {})}
+                />
+                {canMonitor ? (
+                  <OpenItemMonitoring
+                    item={item}
+                    sources={watchSources}
+                    busy={busy}
+                    onUpdate={onUpdate}
+                  />
+                ) : null}
+                {relatedItems ? (
+                  <OpenItemRelated
+                    item={item}
+                    items={relatedItems()}
+                    busy={busy}
+                    onUpdate={canUpdate && !done ? onUpdate : null}
+                  />
+                ) : null}
+              </>
+            )}
           </SheetScrollView>
         </Sheet>
       ) : null}
@@ -942,6 +1017,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     environmentIdByTransition,
     inboxEnvironments,
     monitoringEnvironments,
+    checklistTemplates,
     isPending,
     failure,
   } = useAtomValueWhileVisible(openItemsAtom, visible);
@@ -1000,7 +1076,8 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     if (environmentId === undefined) return undefined;
     return threadsByKey.get(scopedThreadKey(environmentId, item.workThreadId));
   };
-  const workStatusOf = (item: OpenItem) => openItemWorkStatus(workThreadFor(item));
+  const workStatusOf = (item: OpenItem) =>
+    openItemWorkStatus(workThreadFor(item), item.workThreadId != null || item.workRevision != null);
   const groups = openItemSections(visibleItems, now, { workStatusOf });
   const visibleInProgressThreadKeys = new Set<string>();
   for (const item of groups.inProgress) {
@@ -1176,13 +1253,14 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   environmentId={environmentId}
                   sourceTasks={sourceTasks}
                   monitoringEnabled={monitoringEnvironments.has(environmentId)}
+                  checklistTemplates={checklistTemplates.get(environmentId)}
                   formatTime={formatTime}
                   onStartAction={(action) =>
                     run(itemKey, () => startWork({ environmentId, input: { id: item.id, action } }))
                   }
                   isCurrent={isCurrent}
                   inProgress={section.key === "in-progress"}
-                  workStatus={openItemWorkStatus(workThread)}
+                  workStatus={workStatusOf(item)}
                   needsReview={groups.needsReview.has(item)}
                   reviewLabel={inbox.reviewLabel(item)}
                   onReviewed={() => inbox.markReviewed(item)}
@@ -1193,11 +1271,12 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                       : null
                   }
                   busy={busyKeys.has(itemKey)}
-                  onUpdate={(patch) =>
+                  onUpdate={(patch, onSuccess) =>
                     void run(
                       itemKey,
                       () => update({ environmentId, input: { id: item.id, ...patch } }),
                       (value) => {
+                        onSuccess?.();
                         if (
                           patch.inProgress === true &&
                           typeof value === "object" &&
@@ -1230,14 +1309,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   onOpenThread={
                     threadId === null ? null : () => openThread({ environmentId, threadId })
                   }
-                  onOpenWorkThread={
-                    workThread === undefined
-                      ? null
-                      : () =>
-                          openThread({
-                            environmentId: workThread.environmentId,
-                            threadId: workThread.id,
-                          })
+                  onOpenWorkThread={(threadId) => openThread({ environmentId, threadId })}
+                  workDescription={
+                    workThread
+                      ? [workThread.title, formatTime(workThread.updatedAt)].join(" / ")
+                      : undefined
                   }
                 />
               );

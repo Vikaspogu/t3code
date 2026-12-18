@@ -35,11 +35,11 @@ import {
   ArchiveRestoreIcon,
   BotIcon,
   CalendarClockIcon,
-  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   CircleDotIcon,
   ClockIcon,
+  EyeIcon,
   GitBranchIcon,
   HashIcon,
   HelpCircleIcon,
@@ -245,10 +245,18 @@ export function OpenItemWorkStatusBadge({
       </Badge>
     );
   }
+  if (status === "needs_check") {
+    return (
+      <Badge size="sm" variant="warning" className="shrink-0">
+        <AlertCircleIcon aria-hidden />
+        {gt`Check progress`}
+      </Badge>
+    );
+  }
   return (
-    <Badge size="sm" variant="success" className="shrink-0">
-      <CheckCircle2Icon aria-hidden />
-      {gt`Agent finished`}
+    <Badge size="sm" variant="info" className="shrink-0">
+      <EyeIcon aria-hidden />
+      {gt`Ready for review`}
     </Badge>
   );
 }

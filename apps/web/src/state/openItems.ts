@@ -13,6 +13,7 @@ import {
 import type {
   EnvironmentId,
   OpenItemAddInput,
+  OpenItemChecklistTemplate,
   OpenItemId,
   OpenItemUpdateInput,
   OpenItem,
@@ -103,6 +104,10 @@ export function useOpenItems() {
   const { hydration, ...scope } = useOpenItemsEnvironmentScope();
   const { environmentId, environmentIds } = scope;
   const results = useAtomValue(openItemsLiveListAtom(environmentIdsKey(environmentIds)));
+  const checklistTemplatesByEnvironment = new Map<
+    EnvironmentId,
+    readonly OpenItemChecklistTemplate[]
+  >();
 
   if (environmentIds.length === 0) {
     return {
@@ -110,6 +115,7 @@ export function useOpenItems() {
       loadedEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       inboxFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
       monitoringFeatureEnvironmentIds: [] as ReadonlyArray<EnvironmentId>,
+      checklistTemplatesByEnvironment,
       itemEnvironmentByObject: new Map<OpenItem, EnvironmentId>(),
       transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
       items: NO_OPEN_ITEMS,
@@ -152,6 +158,9 @@ export function useOpenItems() {
     loadedEnvironmentIds.push(envId);
     if (result.value.inboxFeatures) inboxFeatureEnvironmentIds.push(envId);
     if (result.value.monitoringFeatures) monitoringFeatureEnvironmentIds.push(envId);
+    if (result.value.checklistTemplates !== undefined) {
+      checklistTemplatesByEnvironment.set(envId, result.value.checklistTemplates);
+    }
     hasSettled = true;
     for (const item of result.value.items) {
       items.push(item);
@@ -178,6 +187,7 @@ export function useOpenItems() {
     loadedEnvironmentIds,
     inboxFeatureEnvironmentIds,
     monitoringFeatureEnvironmentIds,
+    checklistTemplatesByEnvironment,
     itemEnvironmentByObject,
     transitionEnvironmentByObject,
     items: items.length > 0 ? items : NO_OPEN_ITEMS,

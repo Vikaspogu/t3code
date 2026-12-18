@@ -5,6 +5,7 @@ import {
   LEGACY_OPEN_ITEMS_SOURCES,
   OPEN_ITEM_REPORT_MAX_CHECKS,
   OpenItemReportInput,
+  OpenItemUpdateInput,
   OpenItemSourceActions,
   OpenItem,
   openItemActionUrl,
@@ -19,6 +20,28 @@ import {
 import { ScheduledTaskId } from "./baseSchemas.ts";
 const decodeOpenItem = Schema.decodeSync(OpenItem);
 const decodeUpsertSchedule = Schema.decodeUnknownSync(ScheduledTaskUpsertSchedule);
+
+it("bounds saved checklist edits and keeps erasure explicit", () => {
+  const decode = Schema.decodeUnknownSync(OpenItemUpdateInput);
+  const step = { title: "Compare routes", done: false };
+  const edit = (checklist: unknown) => decode({ id: "trip", checklist });
+  expect(edit(null).checklist).toBeNull();
+  const full = {
+    steps: Array.from({ length: 24 }, () => step),
+    notes: "Limit\nTwo nights",
+    reusable: true,
+  };
+  expect(edit(full).checklist).toEqual(full);
+  for (const invalid of [
+    { steps: [] },
+    { steps: [...full.steps, step] },
+    { steps: [{ ...step, title: "a\nb" }] },
+    { steps: [{ ...step, title: "x".repeat(161) }] },
+    { ...full, notes: "x".repeat(2001) },
+    { ...full, notes: "a\0b" },
+  ])
+    expect(() => edit(invalid)).toThrow();
+});
 
 describe("ScheduledTaskSchedule", () => {
   it("preserves interval quiet hours and rejects invalid boundaries", () => {

@@ -6,6 +6,7 @@ import {
 import type {
   EnvironmentId,
   OpenItem,
+  OpenItemChecklistTemplate,
   OpenItemTransition,
   ScheduledTask,
 } from "@t3tools/contracts";
@@ -23,6 +24,7 @@ export function mergeOpenItemsResults<E>(
           readonly transitions?: ReadonlyArray<OpenItemTransition>;
           readonly inboxFeatures?: boolean;
           readonly monitoringFeatures?: boolean;
+          readonly checklistTemplates?: readonly OpenItemChecklistTemplate[];
         } | null,
         E
       >,
@@ -35,6 +37,7 @@ export function mergeOpenItemsResults<E>(
   const environmentIdByTransition = new Map<OpenItemTransition, EnvironmentId>();
   const inboxEnvironments = new Set<EnvironmentId>();
   const monitoringEnvironments = new Set<EnvironmentId>();
+  const checklistTemplates = new Map<EnvironmentId, readonly OpenItemChecklistTemplate[]>();
   let isPending = false;
   let failure: Cause.Cause<E> | null = null;
 
@@ -45,6 +48,9 @@ export function mergeOpenItemsResults<E>(
     if (result._tag === "Success" && !result.waiting) {
       if (snapshot?.inboxFeatures) inboxEnvironments.add(environmentId);
       if (snapshot?.monitoringFeatures) monitoringEnvironments.add(environmentId);
+      if (snapshot?.checklistTemplates) {
+        checklistTemplates.set(environmentId, snapshot.checklistTemplates);
+      }
     }
     for (const item of snapshot?.items ?? []) {
       items.push(item);
@@ -63,6 +69,7 @@ export function mergeOpenItemsResults<E>(
     environmentIdByTransition,
     inboxEnvironments,
     monitoringEnvironments,
+    checklistTemplates,
     isPending,
     failure,
   };

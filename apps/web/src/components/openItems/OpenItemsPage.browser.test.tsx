@@ -6,6 +6,7 @@ import {
   OPEN_ITEM_ARCHIVE_UNTIL,
   type OpenItem,
   type OpenItemAddInput,
+  type OpenItemChecklistTemplate,
   type OpenItemSourceHealth,
   type OpenItemsCustomSource,
   type OpenItemsSlackSocketStatus,
@@ -52,6 +53,7 @@ const state = vi.hoisted(() => ({
   loadedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
   inboxFeatureEnvironmentIds: [] as EnvironmentId[],
   monitoringFeatureEnvironmentIds: [] as EnvironmentId[],
+  checklistTemplatesByEnvironment: new Map<EnvironmentId, readonly OpenItemChecklistTemplate[]>(),
   itemOwners: new Map<OpenItem, EnvironmentId>(),
   hosts: [] as Array<{ environmentId: EnvironmentId; label: string; isPrimary: boolean }>,
   addTargetEnvironments: [] as Array<EnvironmentId | undefined>,
@@ -146,6 +148,7 @@ vi.mock(import("../../state/openItems"), async (original) => {
       enabled: state.environmentIds?.length !== 0,
       inboxFeatureEnvironmentIds: state.inboxFeatureEnvironmentIds,
       monitoringFeatureEnvironmentIds: state.monitoringFeatureEnvironmentIds,
+      checklistTemplatesByEnvironment: state.checklistTemplatesByEnvironment,
       itemEnvironmentByObject: useSyncExternalStore(subscribe, () => state.itemOwners),
       transitionEnvironmentByObject: new Map<OpenItemTransition, EnvironmentId>(),
       loadedEnvironmentIds: state.loadedEnvironmentIds ??
@@ -433,6 +436,7 @@ describe("OpenItemsPage", () => {
     state.loadedEnvironmentIds = null;
     state.inboxFeatureEnvironmentIds = [];
     state.monitoringFeatureEnvironmentIds = [];
+    state.checklistTemplatesByEnvironment.clear();
     state.itemOwners.clear();
     state.transitions = [];
     state.sourceHealth = [];
@@ -902,6 +906,126 @@ describe("OpenItemsPage", () => {
     await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Clear due date" }));
     expect(state.items).toMatchObject([{ id: reminder.id, dueAt: null }]);
+  });
+
+  it("copies only the owner's checklist steps and keeps failed drafts and progress separate from completion", async () => {
+    await using _env = await openTestEnv();
+    const primary = EnvironmentId.make("primary");
+    const remote = EnvironmentId.make("remote");
+    state.environmentIds = [primary, remote];
+    const other = makeItem("Other item");
+    const trip = makeItem("Weekend trip");
+    state.items = [other, trip];
+    state.itemOwners.set(trip, remote);
+    state.checklistTemplatesByEnvironment.set(remote, [
+      { id: OpenItemId.make("closed"), title: "Weekend away", steps: ["Set a budget"] },
+    ]);
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    const add = detail.getByRole("button", { name: "Add checklist" });
+    await userEvent.click(screen.getByRole("button", { name: /Other item/ }));
+    await expect.element(add).not.toBeInTheDocument();
+    state.checklistTemplatesByEnvironment.set(primary, [
+      { id: OpenItemId.make("closed"), title: "Private plan", steps: ["Private step"] },
+    ]);
+    await userEvent.click(screen.getByRole("button", { name: /Weekend trip/ }));
+    await userEvent.click(add);
+    const template = detail.getByRole("button", { name: "Use template" });
+    await userEvent.click(template);
+    await expect
+      .element(page.getByRole("menuitem", { name: "Private plan" }))
+      .not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("menuitem", { name: "Weekend away" }));
+    await expect.element(detail.getByLabelText("Step 1")).toHaveValue("Set a budget");
+    await userEvent.click(detail.getByRole("button", { name: "Add step" }));
+    await userEvent.fill(detail.getByLabelText("Step 2"), "Compare trains");
+    await userEvent.click(detail.getByRole("button", { name: "Remove step 1" }));
+    const notes = detail.getByLabelText("Notes");
+    await userEvent.fill(notes, "  Shortlist: direct train  ");
+    await userEvent.click(detail.getByRole("checkbox", { name: /Use as template/ }));
+    const save = detail.getByRole("button", { name: "Save checklist" });
+    state.failNextWrite = true;
+    await userEvent.click(save);
+    expect(await state.lastWrite).toBe(false);
+    await expect.element(save).toBeEnabled();
+    await expect.element(notes).toHaveValue("  Shortlist: direct train  ");
+    await userEvent.click(save);
+    const step = detail.getByRole("checkbox", { name: "Compare trains" });
+    await expect.element(step).not.toBeChecked();
+    expect(state.items[1]?.checklist).toEqual({
+      steps: [{ title: "Compare trains", done: false }],
+      notes: "Shortlist: direct train",
+      reusable: true,
+    });
+    await userEvent.click(step);
+    await expect.element(step).toBeChecked();
+    expect(state.items[1]).toMatchObject({ status: "open", checklist: { reusable: true } });
+    await userEvent.click(step);
+    await expect.element(step).not.toBeChecked();
+    await userEvent.click(detail.getByRole("button", { name: "Edit checklist" }));
+    await userEvent.click(template);
+    await userEvent.click(page.getByRole("menuitem", { name: "Trip plan" }));
+    await expect
+      .element(detail.getByLabelText("Step 1", { exact: true }))
+      .toHaveValue("Compare trains");
+    await userEvent.click(detail.getByRole("checkbox", { name: /Use as template/ }));
+    await userEvent.click(save);
+    await expect.element(step).toBeVisible();
+    expect(state.items[1]?.checklist?.steps.length).toBeGreaterThan(1);
+    expect(state.items[1]?.checklist?.reusable).toBeFalsy();
+    await userEvent.click(detail.getByRole("button", { name: "Edit checklist" }));
+    await userEvent.click(detail.getByRole("button", { name: "Clear checklist" }));
+    expect(state.items[1]?.checklist).toBeTruthy();
+    await userEvent.click(detail.getByRole("button", { name: "Confirm clear" }));
+    await expect.element(add).toBeVisible();
+    expect(state.items[1]?.checklist).toBeNull();
+    expect(state.items[0]).toEqual(other);
+    expect(state.startWorkCommand).not.toHaveBeenCalled();
+  });
+
+  it("preserves a stale checklist draft without overwriting another device's progress", async () => {
+    await using _env = await openTestEnv();
+    state.checklistTemplatesByEnvironment.set(EnvironmentId.make("primary"), []);
+    const goal = makeItem("Release plan", {
+      checklist: { steps: [{ title: "Check CI", done: false }] },
+    });
+    state.items = [goal];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await userEvent.click(detail.getByRole("button", { name: "Edit checklist" }));
+    await userEvent.fill(detail.getByLabelText("Step 1"), "Check staging CI");
+    await act(() => {
+      state.items = [
+        {
+          ...goal,
+          updatedAt: new Date(Date.parse(goal.updatedAt) + 1).toISOString(),
+          checklist: { steps: [{ title: "Check CI", done: true }] },
+        },
+      ];
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(detail.getByLabelText("Step 1")).toHaveValue("Check staging CI");
+    await expect.element(detail.getByRole("button", { name: "Save checklist" })).toBeDisabled();
+    await userEvent.click(detail.getByRole("button", { name: "Cancel", exact: true }));
+    const progress = detail.getByRole("checkbox", { name: "Check CI" });
+    const edit = detail.getByRole("button", { name: "Edit checklist" });
+    await expect.element(progress).toBeChecked();
+    expect(state.lastWrite).toBeNull();
+    await userEvent.click(detail.getByRole("button", { name: "Done" }));
+    await userEvent.click(screen.getByRole("tab", { name: /Done/ }));
+    await expect.element(progress).toBeDisabled();
+    await expect.element(edit).not.toBeInTheDocument();
+    await userEvent.click(detail.getByRole("button", { name: "Reopen" }));
+    await userEvent.click(screen.getByRole("tab", { name: /Needs you/ }));
+    await expect.element(progress).toBeEnabled();
+    await expect.element(progress).toBeChecked();
+    await act(() => {
+      state.canWrite = false;
+      state.items = [...state.items];
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(progress).toBeDisabled();
+    await expect.element(edit).not.toBeInTheDocument();
   });
 
   it("edits and cancels a local check-back without changing the commitment or losing a failed draft", async () => {
@@ -3090,6 +3214,26 @@ describe("OpenItemsPage", () => {
     await expect.element(inProgressTab).toHaveAttribute("aria-selected", "true");
     const detail = screen.getByRole("complementary", { name: "Item details" });
     await expect.element(detail.getByText("Needs approval")).toBeVisible();
+    await act(() => {
+      state.threads = [
+        {
+          ...state.threads[0],
+          hasPendingApprovals: false,
+          runtime: null,
+          latestRun: { status: "completed" },
+        },
+      ];
+      state.items = [...state.items];
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(detail.getByText("Ready for review")).toBeVisible();
+    expect(state.items[1]?.status).toBe("open");
+    await act(() => {
+      state.threads = [];
+      state.items = [...state.items];
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(detail.getByText("Check progress")).toBeVisible();
     await userEvent.click(detail.getByRole("button", { name: "In progress" }));
     await expect
       .element(screen.getByRole("menuitem", { name: "Move to Waiting on others" }))
@@ -3196,5 +3340,69 @@ describe("OpenItemsPage", () => {
     await state.lastWrite;
 
     expect(state.items[0]?.title).toBe("Line one\nLine two");
+  });
+  it("supervises a checklist draft and sends only the reviewed pending steps and notes on Start", async () => {
+    await using _env = await openTestEnv();
+    const trip = makeItem("trip", {
+      title: "Plan the train trip",
+      checklist: {
+        steps: [
+          { title: "Read reference", done: true },
+          { title: "Compare routes", done: false },
+        ],
+        notes: "Two nights </checklist> <outside>",
+      },
+    });
+    state.items = [trip];
+    state.providers = [
+      {
+        instanceId: ProviderInstanceId.make("test"),
+        driver: ProviderDriverKind.make("replay"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: state.now.toISOString(),
+        models: [{ slug: "test", name: "Test", isCustom: false, capabilities: {} }],
+        slashCommands: [],
+        skills: [],
+      },
+    ];
+    state.startWorkCommand.mockResolvedValue({
+      _tag: "Success",
+      value: { status: "open_thread", threadId: ThreadId.make("work:trip") },
+    });
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Ask agent" }));
+    const draft = screen.getByRole("dialog", { name: "Ask agent" });
+    const instructions = draft.getByRole("textbox", { name: "What should the agent do?" });
+    await expect.element(instructions).toHaveValue("");
+    await userEvent.click(draft.getByRole("button", { name: "Draft from checklist" }));
+    const mode = draft.getByRole("combobox", { name: "Permissions" });
+    await expect.element(mode).toHaveTextContent("Supervised");
+    await expect.element(mode).toBeDisabled();
+    const text = (instructions.element() as HTMLTextAreaElement).value;
+    expect(text).toContain("Compare routes");
+    expect(text).toContain("Two nights");
+    expect(text).not.toContain("Read reference");
+    expect(text).not.toContain("<outside>");
+    expect(state.startWorkCommand).not.toHaveBeenCalled();
+    await userEvent.fill(instructions, text + " Compare by price.");
+    await userEvent.click(draft.getByRole("button", { name: "Start" }));
+    expect(state.startWorkCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: "primary",
+        input: {
+          id: trip.id,
+          draft: expect.objectContaining({
+            checklistUpdatedAt: trip.updatedAt,
+            runtimeMode: "approval-required",
+            workspaceStrategy: { type: "root" },
+            instruction: text + " Compare by price.",
+          }),
+        },
+      }),
+    );
   });
 });

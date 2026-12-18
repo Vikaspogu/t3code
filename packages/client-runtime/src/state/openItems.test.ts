@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   agentsWaiting,
   getOpenItemRelationships,
+  openItemChecklistFromSteps,
+  openItemChecklistProgress,
   openItemReviewRevision,
   openItemWatchSources,
   parseOpenItemCapture,
@@ -37,6 +39,26 @@ const item = (id: string, overrides: Partial<OpenItem> = {}): OpenItem => ({
   updatedAt: local(2026, 3, 1).toISOString(),
   closedAt: null,
   ...overrides,
+});
+
+it("starts a fresh checklist from titles and resurfaces changed notes or progress", () => {
+  const fresh = openItemChecklistFromSteps(["Compare routes", "Save shortlist"]);
+  expect(fresh).toEqual({
+    steps: [
+      { title: "Compare routes", done: false },
+      { title: "Save shortlist", done: false },
+    ],
+  });
+  const changed = { steps: fresh.steps.map((step, i) => ({ ...step, done: i === 0 })) };
+  expect(openItemChecklistProgress(changed)).toEqual({ completed: 1, total: 2 });
+  const revision = openItemReviewRevision(item("trip", { checklist: fresh }));
+  expect(openItemReviewRevision(item("trip", { checklist: changed }))).not.toBe(revision);
+  expect(
+    openItemReviewRevision(item("trip", { checklist: { ...fresh, notes: "Option A" } })),
+  ).not.toBe(revision);
+  expect(openItemReviewRevision(item("trip", { checklist: null }))).toBe(
+    openItemReviewRevision(item("trip")),
+  );
 });
 
 it("never broadens the Open items scope while loading or when a pinned server is unavailable", () => {
@@ -430,6 +452,10 @@ describe("open items", () => {
       ...overrides,
     });
     expect(openItemWorkStatus(undefined)).toBeNull();
+    expect(openItemWorkStatus(undefined, true)).toBe("needs_check");
+    expect(openItemWorkStatus(t({ archivedAt: now.toISOString() }), true)).toBe("needs_check");
+    expect(openItemWorkStatus(t({ latestRun: null }), true)).toBe("needs_check");
+    expect(openItemWorkNeedsAttention("needs_check")).toBe(true);
     expect(
       openItemWorkStatus(t({ archivedAt: now.toISOString(), hasPendingApprovals: true })),
     ).toBeNull();

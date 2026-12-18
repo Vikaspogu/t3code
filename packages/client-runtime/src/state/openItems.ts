@@ -3,6 +3,7 @@ import {
   customOpenItemKey,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemChecklist,
   OPEN_ITEM_SOURCE_LABELS,
   scheduledTaskOpenItemsSources,
   type ScheduledTask,
@@ -76,6 +77,7 @@ export function openItemWatchSources(
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
 export type OpenItemWorkStatus =
+  | "needs_check"
   | "needs_approval"
   | "needs_input"
   | "failed"
@@ -128,8 +130,11 @@ export function isOpenItemInProgress(item: OpenItem, now: Date): boolean {
 
 export function openItemWorkStatus(
   thread: OpenItemWorkThreadInput | null | undefined,
+  linked = false,
 ): OpenItemWorkStatus | null {
-  if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) return null;
+  if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) {
+    return linked ? "needs_check" : null;
+  }
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "needs_approval";
   }
@@ -152,11 +157,27 @@ export function openItemWorkStatus(
   if (thread.latestRun?.status === "completed") {
     return "finished";
   }
-  return null;
+  return linked ? "needs_check" : null;
 }
 
 export function openItemWorkNeedsAttention(status: OpenItemWorkStatus | null): boolean {
-  return status === "needs_approval" || status === "needs_input" || status === "failed";
+  return (
+    status === "needs_approval" ||
+    status === "needs_input" ||
+    status === "failed" ||
+    status === "needs_check"
+  );
+}
+
+export function openItemChecklistFromSteps(titles: readonly string[]): OpenItemChecklist {
+  return { steps: titles.map((title) => ({ title, done: false })) };
+}
+
+export function openItemChecklistProgress(checklist: OpenItemChecklist) {
+  return {
+    completed: checklist.steps.filter((step) => step.done).length,
+    total: checklist.steps.length,
+  };
 }
 
 function startOfLocalDay(now: Date): number {
@@ -356,6 +377,7 @@ export function openItemReviewRevision(item: OpenItem) {
       source?.actionIds,
       source?.kind === "custom" ? source.pdfReceipt?.signature : null,
       ...(item.attentionAt ? [item.attentionAt, item.attentionEvidence] : []),
+      ...(item.checklist ? [item.checklist.steps, item.checklist.notes] : []),
     ]),
   ).toString(36);
 }

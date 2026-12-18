@@ -7,6 +7,7 @@ import {
   openItemActionUrl,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemChecklistTemplate,
   type OpenItemId,
   type OpenItemSourceHealth,
 } from "@t3tools/contracts";
@@ -66,6 +67,7 @@ import {
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { useRepeatLabels } from "./OpenItemCommitment";
+import { OpenItemChecklistPanel } from "./OpenItemChecklistPanel";
 import { OpenItemFollowUp } from "./OpenItemFollowUp";
 import { OpenItemRelationships } from "./OpenItemRelationships";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
@@ -76,6 +78,7 @@ export function OpenItemDetailPane({
   itemKey,
   inboxItems,
   monitoringHealth,
+  checklistTemplates,
   environmentId,
   now,
   actions,
@@ -102,6 +105,7 @@ export function OpenItemDetailPane({
   readonly priority: OpenItemBand | null;
   readonly inboxItems?: readonly OpenItem[] | undefined;
   readonly monitoringHealth: readonly OpenItemSourceHealth[] | undefined;
+  readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly isManualPriority: boolean;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
@@ -537,7 +541,7 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {canWrite || hasSlackLink || (environmentId !== null && !isDone) ? (
+      {canWrite || hasSlackLink || (environmentId !== null && !isDone) || item.checklist ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/60 pt-3 empty:hidden">
           {linkActions.map((action) => {
             const url = openItemActionUrl(item, action);
@@ -566,6 +570,7 @@ export function OpenItemDetailPane({
               key={itemKey}
               item={item}
               environmentId={environmentId}
+              snoozed={snoozed}
               sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
             />
           ) : null}
@@ -648,6 +653,15 @@ export function OpenItemDetailPane({
                 if (token !== null) onAfterRemoveSelected(itemKey, ok, token);
                 return ok;
               }}
+            />
+          ) : null}
+          {checklistTemplates && environmentId ? (
+            <OpenItemChecklistPanel
+              key={`checklist:${itemKey}`}
+              item={item}
+              templates={checklistTemplates}
+              canEdit={canWrite && !isDone}
+              onSave={actions.update}
             />
           ) : null}
           {canWrite && !isDone ? (

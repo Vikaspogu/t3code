@@ -160,6 +160,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
       items: [item(id, "open")],
       inboxFeatures: true,
       monitoringFeatures: true,
+      checklistTemplates: [],
     });
   const cause = Cause.fail("offline");
   const transition: OpenItemTransition = {
@@ -172,7 +173,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
 
   const merged = mergeOpenItemsResults([
     [laptop, AsyncResult.success({ items: [laptopItem, item("laptop-done", "done")] })],
-    [personal, AsyncResult.success({ items: [], inboxFeatures: true })],
+    [personal, AsyncResult.success({ items: [], inboxFeatures: true, checklistTemplates: [] })],
     [
       server,
       AsyncResult.success({
@@ -180,6 +181,7 @@ it("keeps cached items but enables inbox features only for settled, supported en
         transitions: [transition],
         inboxFeatures: true,
         monitoringFeatures: true,
+        checklistTemplates: [{ id: laptopItem.id, title: "Trip", steps: ["Confirm"] }],
       }),
     ],
     [EnvironmentId.make("loading"), AsyncResult.initial()],
@@ -200,6 +202,10 @@ it("keeps cached items but enables inbox features only for settled, supported en
   expect(merged.environmentIdByItem.get(laptopItem)).toBe(laptop);
   expect([...merged.inboxEnvironments]).toEqual([personal, server]);
   expect([...merged.monitoringEnvironments]).toEqual([server]);
+  expect([...merged.checklistTemplates]).toEqual([
+    [personal, []],
+    [server, [{ id: laptopItem.id, title: "Trip", steps: ["Confirm"] }]],
+  ]);
   expect(merged.environmentIdByTransition.get(transition)).toBe(server);
   expect(merged.transitions).toEqual([transition]);
   expect(merged.isPending).toBe(true);

@@ -5,6 +5,7 @@ import {
 import type {
   EnvironmentId,
   OpenItem,
+  OpenItemChecklistTemplate,
   OpenItemSourceHealth,
   OpenItemTransition,
 } from "@t3tools/contracts";
@@ -51,6 +52,7 @@ import {
 import { Checkbox } from "../ui/checkbox";
 import type { OpenItemSelection } from "./OpenItemSelection";
 import { OpenItemDetailPane } from "./OpenItemDetailPane";
+import { OpenItemChecklistProgress } from "./OpenItemChecklistPanel";
 import {
   formatHistoryDay,
   type OpenItemActions,
@@ -104,6 +106,7 @@ export function OpenItemsWorkbench({
   snoozedItems,
   monitoringFeatureEnvironmentIds,
   sourceHealthByEnvironment,
+  checklistTemplates,
   selectedItem,
   selectedKey,
   selectedEnvironmentId,
@@ -153,6 +156,7 @@ export function OpenItemsWorkbench({
   readonly snoozedItems: ReadonlyArray<OpenItem>;
   readonly monitoringFeatureEnvironmentIds: readonly EnvironmentId[];
   readonly sourceHealthByEnvironment: ReadonlyMap<EnvironmentId, readonly OpenItemSourceHealth[]>;
+  readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly selectedItem: OpenItem | null;
   readonly selectedKey: string | null;
   readonly selectedEnvironmentId: EnvironmentId | null;
@@ -358,6 +362,7 @@ export function OpenItemsWorkbench({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate">{sourceLabel}</span>
+            {item.checklist ? <OpenItemChecklistProgress checklist={item.checklist} /> : null}
             {rowWorkStatus !== null ? <OpenItemWorkStatusBadge status={rowWorkStatus} /> : null}
             {sourceKind === "custom" && !isDone && !inProgress && !snoozed ? (
               <PendingImportBadge item={item} environmentId={itemEnvId} />
@@ -744,6 +749,7 @@ export function OpenItemsWorkbench({
             <OpenItemDetailPane
               item={selectedItem}
               inboxItems={inboxItems}
+              checklistTemplates={checklistTemplates}
               monitoringHealth={
                 selectedEnvironmentId &&
                 monitoringFeatureEnvironmentIds.includes(selectedEnvironmentId)

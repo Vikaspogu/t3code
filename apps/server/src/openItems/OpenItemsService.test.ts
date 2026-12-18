@@ -5,6 +5,7 @@ import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OPEN_ITEM_ARCHIVE_UNTIL,
+  OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT,
   OpenItemError,
   type MessageId,
   type OrchestrationV2ConversationMessage,
@@ -251,6 +252,107 @@ it.layer(layer)("OpenItemsService", (it) => {
       }),
   );
 
+  it.effect(
+    "preserves checklist edits and publishes only reusable steps beyond recent history",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const snapshot = service.subscribe().pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.map(([page]) => page!),
+        );
+        assert.deepStrictEqual((yield* snapshot).checklistTemplates, []);
+        const { item } = yield* service.add({ title: "Plan trip", direction: "needs_me" });
+        const { id, updatedAt: expectedUpdatedAt } = item;
+        const checklist = {
+          steps: [{ title: "Compare flights", done: true }],
+          notes: "Private shortlist",
+        };
+        yield* service.update({ id, checklist }).pipe(Effect.flip);
+        yield* service
+          .update({ id, expectedUpdatedAt, checklist: { ...checklist, notes: "x".repeat(2001) } })
+          .pipe(Effect.flip);
+        const saved = yield* service.update({ id, expectedUpdatedAt, checklist });
+        assert.strictEqual(saved.item.status, "open");
+        yield* service.update({ id, expectedUpdatedAt, checklist: null }).pipe(Effect.flip);
+        const privateList = yield* snapshot;
+        assert.deepStrictEqual(privateList.checklistTemplates, []);
+        assert.deepStrictEqual(
+          privateList.items.find((row) => row.id === id)?.checklist,
+          checklist,
+        );
+        const published = { ...checklist, reusable: true };
+        yield* service.update({
+          id,
+          expectedUpdatedAt: saved.item.updatedAt,
+          checklist: published,
+        });
+        const done = yield* service.update({ id, status: "done" });
+        yield* service
+          .update({ id, expectedUpdatedAt: done.item.updatedAt, status: "open", checklist: null })
+          .pipe(Effect.flip);
+        yield* TestClock.adjust(Duration.days(OpenItems.OPEN_ITEMS_CLOSED_WINDOW_DAYS + 1));
+        const later = yield* snapshot;
+        assert.isFalse(later.items.some((row) => row.id === id));
+        assert.deepStrictEqual(later.checklistTemplates, [
+          { id, title: item.title, steps: ["Compare flights"] },
+        ]);
+        const reopened = yield* service.update({ id, status: "open" });
+        assert.deepStrictEqual(reopened.item.checklist, published);
+        const unpublished = yield* service.update({
+          id,
+          expectedUpdatedAt: reopened.item.updatedAt,
+          checklist,
+        });
+        assert.deepStrictEqual((yield* snapshot).checklistTemplates, []);
+        yield* service.update({
+          id,
+          expectedUpdatedAt: unpublished.item.updatedAt,
+          checklist: null,
+        });
+        assert.isUndefined((yield* snapshot).items.find((row) => row.id === id)?.checklist);
+        yield* service.delete({ id });
+      }),
+  );
+
+  it.effect("serializes competing checklist publications at the host limit", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const checklist = { steps: [{ title: "Verify", done: false }], reusable: true };
+      const records = yield* Effect.forEach(
+        Array.from({ length: OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT + 1 }),
+        () => service.add({ title: "Rollout", direction: "needs_me" }),
+      );
+      const publish = ({ item }: (typeof records)[number]) =>
+        service.update({ id: item.id, expectedUpdatedAt: item.updatedAt, checklist });
+      const [first] = yield* Effect.forEach(records.slice(0, -2), publish);
+      const results = yield* Effect.forEach(
+        records.slice(-2),
+        (record) => Effect.result(publish(record)),
+        {
+          concurrency: "unbounded",
+        },
+      );
+      const refused = results.find((result) => result._tag === "Failure");
+      assert(refused);
+      assert.include(refused.failure.message, "templates");
+      assert.strictEqual(results.filter((result) => result._tag === "Success").length, 1);
+      assert(first);
+      yield* service.update({
+        id: first.item.id,
+        expectedUpdatedAt: first.item.updatedAt,
+        checklist,
+      });
+      const [snapshot] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+      const ids = snapshot?.checklistTemplates?.map(({ id }) => id);
+      assert(ids);
+      assert.lengthOf(ids, OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT);
+      assert.deepStrictEqual(ids, [...new Set(ids)].sort());
+      for (const { item } of records) yield* service.delete({ id: item.id });
+    }),
+  );
+
   it.effect("repeats from the original local day, undoing only untouched successors", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -270,6 +372,12 @@ it.layer(layer)("OpenItemsService", (it) => {
         })
         .pipe(Effect.flip);
       const { item } = yield* service.add({ ...input, dueAt: "2027-02-01T04:59:59.999Z" });
+      const checklist = {
+        steps: [{ title: "Review bill", done: true }],
+        reusable: true,
+        notes: "January receipt",
+      };
+      yield* service.update({ id: item.id, expectedUpdatedAt: item.updatedAt, checklist });
       const active = service.subscribe().pipe(
         Stream.take(1),
         Stream.runCollect,
@@ -286,7 +394,11 @@ it.layer(layer)("OpenItemsService", (it) => {
       assert.strictEqual(pending[0]?.dueAt, "2027-03-01T04:59:59.999Z");
       assert.strictEqual(pending[0]?.counterparty, "Alex");
       assert.deepStrictEqual(pending[0]?.repeat, repeat);
-      yield* service.update({ id: item.id, status: "open" });
+      assert.deepStrictEqual(pending[0]?.checklist, {
+        steps: [{ title: "Review bill", done: false }],
+      });
+      const reopened = yield* service.update({ id: item.id, status: "open" });
+      assert.deepStrictEqual(reopened.item.checklist, checklist);
       assert.deepStrictEqual(
         (yield* active).map((row) => row.id),
         [item.id],
@@ -816,10 +928,20 @@ it.layer(layer)("OpenItemsService", (it) => {
         assert.strictEqual((yield* current).direction, "waiting_on_other");
         yield* check("resolved", "1712345684000100");
         assert.strictEqual((yield* current).status, "open");
-        yield* check("resolved", "1712345685000100");
-        assert.strictEqual((yield* current).status, "done");
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE scheduled_tasks SET open_items_enabled = 1 WHERE task_id = ${scheduledTaskId}`;
+        const planned = yield* service.update({
+          id,
+          expectedUpdatedAt: (yield* current).updatedAt,
+          checklist: { steps: [{ title: "Confirm rollout", done: false }] },
+          checkBackAt: "2027-02-01T00:00:00Z",
+        });
+        const guarded = yield* check("resolved", "1712345685000000");
+        assert.deepStrictEqual(guarded.checks, [{ itemId: id, result: "still_open" }]);
+        assert.strictEqual((yield* current).status, "open");
+        yield* service.update({ id, expectedUpdatedAt: planned.item.updatedAt, checklist: null });
+        yield* check("resolved", "1712345685000100");
+        assert.strictEqual((yield* current).status, "done");
         yield* service.update({ id, archived: true }).pipe(Effect.flip);
         yield* service.update({ id, status: "open", direction: "waiting_on_other" });
         yield* service.update({ id, archived: true });
@@ -1314,6 +1436,17 @@ it.layer(layer)("OpenItemsService", (it) => {
       const kept = yield* service.add({ title: "Still open", direction: "waiting_on_other" });
       yield* TestClock.adjust(Duration.minutes(1));
       const closed = yield* service.add({ title: "Finished", direction: "needs_me" });
+      yield* service.update({
+        id: closed.item.id,
+        expectedUpdatedAt: closed.item.updatedAt,
+        checklist: {
+          steps: [
+            { title: "Compare flights", done: true },
+            { title: "Compare hotels", done: false },
+          ],
+          notes: 'Shortlist "A%_B"',
+        },
+      });
       yield* service.update({ id: closed.item.id, status: "done" });
       assert.deepStrictEqual(yield* listTitles, ["Still open:open", "Finished:done"]);
 
@@ -1332,6 +1465,12 @@ it.layer(layer)("OpenItemsService", (it) => {
         [closed.item.id],
       );
       assert.isFalse(historic.hasMore);
+      for (const term of ['SHORTLIST "A%_B"', "compare"]) {
+        assert.deepStrictEqual((yield* search(term)).items, historic.items);
+      }
+      for (const key of ["steps", "title", "done", "true", "notes"]) {
+        assert.isEmpty((yield* search(key)).items);
+      }
       for (const invalid of ["", "  ", "x".repeat(257)]) yield* search(invalid).pipe(Effect.flip);
       yield* search("Finished", -1).pipe(Effect.flip);
       const query = "%_".padEnd(256, "x");
@@ -1909,7 +2048,7 @@ it.layer(layer)("OpenItemsService", (it) => {
   );
 
   it.effect(
-    "checks named actions at selection, reservation, claim and retry, including concurrent clicks",
+    "checks named actions and supervised checklist work at selection, reservation, claim and retry",
     () =>
       Effect.gen(function* () {
         const service = yield* OpenItems.OpenItemsService;
@@ -2086,7 +2225,8 @@ it.layer(layer)("OpenItemsService", (it) => {
         let providers = [provider];
         const accepted: ThreadLaunch.ThreadLaunchInput[] = [];
         let attempts = 0;
-        let fault: "receipt" | "revision" | "rollback" | "lost_ack" | undefined;
+        let fault: "receipt" | "revision" | "rollback" | "lost_ack" | "checklist" | undefined;
+        const { item: trip } = yield* service.add({ title: "Plan trip", direction: "needs_me" });
         let rolledBackRevision: string | undefined;
         const tamper = sql`UPDATE open_items SET source_json = json_set(source_json, '$.pdfReceipt.part', '2.2') WHERE id = ${item.id}`;
         const restore = sql`UPDATE open_items SET source_json = ${JSON.stringify(item.source)} WHERE id = ${item.id}`;
@@ -2119,6 +2259,9 @@ it.layer(layer)("OpenItemsService", (it) => {
                 if (fault === "receipt") yield* tamper;
                 if (fault === "revision") {
                   yield* sql`UPDATE scheduled_tasks SET open_items_custom_revision = 3 WHERE task_id = ${scheduledTaskId}`;
+                }
+                if (fault === "checklist") {
+                  yield* service.update({ id: trip.id, title: "Review new dates" });
                 }
                 const at = yield* DateTime.now;
                 const runId = RunId.make(`run:${commandId}`);
@@ -2349,6 +2492,52 @@ it.layer(layer)("OpenItemsService", (it) => {
           projection.messages.map(({ id, text }) => ({ id, text })),
           [{ id: reservation.messageId, text: reservation.message }],
         );
+        const saved = yield* service.update({
+          id: trip.id,
+          expectedUpdatedAt: trip.updatedAt,
+          checklist: { steps: [{ title: "Compare routes", done: false }], notes: "Private notes" },
+        });
+        const draft = {
+          checklistUpdatedAt: saved.item.updatedAt,
+          projectId,
+          instruction: "Compare routes. Do not book.",
+          modelSelection: action.modelSelection,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+        } as const;
+        for (const invalid of [
+          { runtimeMode: "full-access" },
+          { workspaceStrategy: { type: "worktree", baseRef: "HEAD" } },
+          { checklistUpdatedAt: trip.updatedAt },
+          { modelSelection: { ...action.modelSelection, model: "missing" } },
+        ] as const) {
+          yield* Effect.flip(start({ id: trip.id, draft: { ...draft, ...invalid } }));
+        }
+        assert.isNull(yield* service.readWork(trip.id));
+        fault = "checklist";
+        yield* Effect.flip(start({ id: trip.id, draft }));
+        const stale = yield* service.readWork(trip.id);
+        assert(stale);
+        assert.strictEqual(stale.checklistUpdatedAt, saved.item.updatedAt);
+        yield* Effect.flip(
+          start({ id: trip.id, retry: { commandId: stale.commandId, worktree: false } }),
+        );
+        assert.isNull(yield* service.readWork(trip.id));
+        assert.strictEqual(attempts, 6);
+        assert.lengthOf(accepted, 2);
+        fault = undefined;
+        const [page] = yield* service.subscribe().pipe(Stream.take(1), Stream.runCollect);
+        const revised = page?.items.find((entry) => entry.id === trip.id);
+        assert(revised);
+        const fresh = { ...draft, checklistUpdatedAt: revised.updatedAt };
+        const launched = yield* start({ id: trip.id, draft: fresh });
+        assert.strictEqual(launched.status, "open_thread");
+        assert.deepStrictEqual(yield* start({ id: trip.id, draft: fresh }), launched);
+        assert.lengthOf(accepted, 3);
+        assert.strictEqual(accepted[2]?.runtimeMode, "approval-required");
+        assert.notInclude(accepted[2]?.initialMessage?.text ?? "", "Private notes");
+        yield* service.delete({ id: trip.id });
         for (const candidate of records) yield* service.delete({ id: candidate.id });
         yield* service.delete({ id: ticket.id });
       }).pipe(
