@@ -6,6 +6,8 @@ import {
 import type {
   EnvironmentId,
   OpenItem,
+  OpenItemChecklistTemplate,
+  OpenItemSourceHealth,
   OpenItemTransition,
   ScheduledTask,
 } from "@t3tools/contracts";
@@ -21,6 +23,10 @@ export function mergeOpenItemsResults<E>(
         {
           readonly items: ReadonlyArray<OpenItem>;
           readonly transitions?: ReadonlyArray<OpenItemTransition>;
+          readonly inboxFeatures?: boolean;
+          readonly monitoringFeatures?: boolean;
+          readonly checklistTemplates?: readonly OpenItemChecklistTemplate[];
+          readonly sourceHealth?: readonly OpenItemSourceHealth[];
         } | null,
         E
       >,
@@ -30,6 +36,11 @@ export function mergeOpenItemsResults<E>(
   const items: OpenItem[] = [];
   const transitions: OpenItemTransition[] = [];
   const environmentIdByItem = new Map<OpenItem, EnvironmentId>();
+  const environmentIdByTransition = new Map<OpenItemTransition, EnvironmentId>();
+  const inboxEnvironments = new Set<EnvironmentId>();
+  const monitoringEnvironments = new Set<EnvironmentId>();
+  const checklistTemplates = new Map<EnvironmentId, readonly OpenItemChecklistTemplate[]>();
+  const sourceHealthByEnvironment = new Map<EnvironmentId, readonly OpenItemSourceHealth[]>();
   let isPending = false;
   let failure: Cause.Cause<E> | null = null;
 
@@ -37,19 +48,43 @@ export function mergeOpenItemsResults<E>(
     if (result._tag === "Failure") failure ??= result.cause;
     if (result._tag === "Initial") isPending = true;
     const snapshot = AsyncResult.getOrElse(result, () => null);
+    if (result._tag === "Success" && !result.waiting) {
+      if (snapshot?.inboxFeatures) inboxEnvironments.add(environmentId);
+      if (snapshot?.monitoringFeatures) monitoringEnvironments.add(environmentId);
+      if (snapshot?.checklistTemplates) {
+        checklistTemplates.set(environmentId, snapshot.checklistTemplates);
+      }
+      if (snapshot?.sourceHealth)
+        sourceHealthByEnvironment.set(environmentId, snapshot.sourceHealth);
+    }
     for (const item of snapshot?.items ?? []) {
       items.push(item);
       environmentIdByItem.set(item, environmentId);
     }
-    transitions.push(...(snapshot?.transitions ?? []));
+    for (const transition of snapshot?.transitions ?? []) {
+      transitions.push(transition);
+      environmentIdByTransition.set(transition, environmentId);
+    }
   }
 
-  return { items, transitions, environmentIdByItem, isPending, failure };
+  return {
+    items,
+    transitions,
+    environmentIdByItem,
+    environmentIdByTransition,
+    inboxEnvironments,
+    monitoringEnvironments,
+    checklistTemplates,
+    sourceHealthByEnvironment,
+    isPending,
+    failure,
+  };
 }
 
 export interface OpenItemsSourceTask {
   readonly environmentId: EnvironmentId;
   readonly task: ScheduledTask;
+  readonly stale: boolean;
 }
 
 /** Scheduled tasks that report Open items; each owns its cadence and health. */
@@ -63,7 +98,9 @@ export function openItemsSourceTasks(
 ): ReadonlyArray<OpenItemsSourceTask> {
   return results.flatMap(([environmentId, result]) =>
     (AsyncResult.getOrElse(result, () => null)?.tasks ?? []).flatMap((task) =>
-      task.openItemsEnabled === true ? [{ environmentId, task }] : [],
+      task.openItemsEnabled === true
+        ? [{ environmentId, task, stale: result._tag !== "Success" || result.waiting }]
+        : [],
     ),
   );
 }

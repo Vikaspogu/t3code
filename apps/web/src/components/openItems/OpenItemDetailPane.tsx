@@ -3,7 +3,14 @@ import {
   openItemLinkHost,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemId } from "@t3tools/contracts";
+import {
+  openItemActionUrl,
+  type EnvironmentId,
+  type OpenItem,
+  type OpenItemChecklistTemplate,
+  type OpenItemId,
+  type OpenItemSourceHealth,
+} from "@t3tools/contracts";
 import {
   ArrowLeftIcon,
   BellRingIcon,
@@ -11,7 +18,6 @@ import {
   CalendarX2Icon,
   CheckIcon,
   ChevronDownIcon,
-  ClockIcon,
   ExternalLinkIcon,
   EyeIcon,
   HourglassIcon,
@@ -32,7 +38,7 @@ import { cn } from "~/lib/utils";
 
 import { useProjects } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -44,13 +50,15 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   type DoneItemEntry,
   OPEN_ITEM_SOURCE_NAMES,
+  type OpenItemBand,
   type OpenItemPriority,
 } from "./openItemsBoard.logic";
 import {
   formatHistoryDay,
-  formatWhen,
   type OpenItemActions,
+  OpenItemDeferralBadge,
   OpenItemDueBadge,
+  OpenItemRestoreButton,
   OpenItemSnoozeMenu,
   OpenItemSourceIcon,
   OpenItemThreadLink,
@@ -58,11 +66,19 @@ import {
   OpenItemTitleEditor,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
+import { useRepeatLabels } from "./OpenItemCommitment";
+import { OpenItemChecklistPanel } from "./OpenItemChecklistPanel";
+import { OpenItemFollowUp } from "./OpenItemFollowUp";
+import { OpenItemRelationships } from "./OpenItemRelationships";
 import { OpenItemWorkAction } from "./OpenItemWorkAction";
+import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
 
 export function OpenItemDetailPane({
   item,
   itemKey,
+  inboxItems,
+  monitoringHealth,
+  checklistTemplates,
   environmentId,
   now,
   actions,
@@ -86,7 +102,10 @@ export function OpenItemDetailPane({
   readonly actions: OpenItemActions;
   readonly edit: OpenItemTitleEdit | null;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly priority: OpenItemPriority | null;
+  readonly priority: OpenItemBand | null;
+  readonly inboxItems?: readonly OpenItem[] | undefined;
+  readonly monitoringHealth: readonly OpenItemSourceHealth[] | undefined;
+  readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly isManualPriority: boolean;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
@@ -98,12 +117,14 @@ export function OpenItemDetailPane({
   readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
 }) {
   const gt = useGT();
+  const repeatLabels = useRepeatLabels();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
   const allProjects = useProjects();
   const [pendingProjectItemIds, setPendingProjectItemIds] = useState<ReadonlySet<OpenItemId>>(
     () => new Set(),
   );
+  const sourceActions = useOpenItemSourceActions(item, environmentId);
 
   if (item === null || itemKey === null) {
     return (
@@ -122,7 +143,11 @@ export function OpenItemDetailPane({
   const externalUrl = item.source?.url ?? null;
   const hasSlackLink = item.source?.kind === "slack" && externalUrl !== null;
   const linkHost = openItemLinkHost(item);
-  const externalExcerpt = item.source?.excerpt ?? null;
+  const pdf = sourceActions.pdfReceipt;
+  const externalExcerpt = pdf
+    ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
+    : (item.source?.excerpt ?? null);
+  const linkActions = sourceActions.actions.filter((action) => action.kind === "link");
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
   const inProgress = isOpenItemInProgress(item, now);
@@ -132,7 +157,7 @@ export function OpenItemDetailPane({
     !inProgress &&
     (item.direction === "needs_me" || item.direction === "maybe");
   const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
-  const itemEdit = edit?.id === item.id ? edit : null;
+  const itemEdit = canWrite && edit?.itemKey === itemKey ? edit : null;
   const host =
     environmentId === null
       ? undefined
@@ -159,9 +184,9 @@ export function OpenItemDetailPane({
         ) ?? null)
       : null;
 
-  const openExternal = () => {
-    if (externalUrl === null) return;
-    void openInSystemBrowser(externalUrl).catch(() => {
+  const openLink = (url: string | null) => {
+    if (url === null) return;
+    void openInSystemBrowser(url).catch(() => {
       toastManager.add(stackedThreadToast({ type: "error", title: gt`Could not open link` }));
     });
   };
@@ -169,7 +194,7 @@ export function OpenItemDetailPane({
   const runRemovalMutation = (mutation: () => Promise<boolean>, clearEditDraft = false) => {
     const token = onBeforeRemoveSelected(itemKey);
     if (clearEditDraft) {
-      setEdit((current) => (current?.id === item.id ? null : current));
+      setEdit((current) => (current?.itemKey === itemKey ? null : current));
     }
     void mutation().then((ok) => {
       onAfterRemoveSelected(itemKey, ok, token);
@@ -178,9 +203,7 @@ export function OpenItemDetailPane({
 
   const startEdit = () =>
     setEdit((current) =>
-      current?.id === item.id
-        ? current
-        : { id: item.id, title: item.title, saving: false, session: Symbol("edit") },
+      current?.itemKey === itemKey ? current : { itemKey, saving: false, session: Symbol("edit") },
     );
 
   const moveTo = (direction: "needs_me" | "waiting_on_other") => {
@@ -226,7 +249,7 @@ export function OpenItemDetailPane({
             tone="muted"
             className="min-w-0 max-w-full"
             aria-label={gt`Open in ${{ source: sourceName ?? "" }}`}
-            onClick={openExternal}
+            onClick={() => openLink(externalUrl)}
           >
             {source}
             <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
@@ -261,12 +284,8 @@ export function OpenItemDetailPane({
           </Tooltip>
         ) : null}
         {inProgress && workStatus != null ? <OpenItemWorkStatusBadge status={workStatus} /> : null}
-        {snoozed && item.snoozedUntil !== null ? (
-          <Badge size="sm" variant="outline" className="shrink-0">
-            <ClockIcon aria-hidden />
-            {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-          </Badge>
-        ) : null}
+        {pdf && !snoozed ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null}
+        {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
         {doneMeta?.closedBy === "agent" ? (
           <Badge size="sm" variant="info" className="shrink-0">
             <BotIcon aria-hidden />
@@ -340,7 +359,7 @@ export function OpenItemDetailPane({
                   <PencilIcon aria-hidden />
                   {gt`Edit`}
                 </MenuItem>
-                {item.dueAt !== null && !isDone ? (
+                {item.dueAt !== null && !isDone && !item.repeat ? (
                   <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
                     <CalendarX2Icon aria-hidden />
                     {gt`Clear due date`}
@@ -364,7 +383,8 @@ export function OpenItemDetailPane({
           edit={itemEdit}
           setEdit={setEdit}
           saveOnBlur={false}
-          onSave={(title) => actions.update({ id: item.id, title })}
+          allowCommitment={inboxItems !== undefined}
+          onSave={actions.update}
         />
       ) : (
         <h2
@@ -383,6 +403,33 @@ export function OpenItemDetailPane({
         </p>
       ) : null}
 
+      {!isDone && item.attentionAt ? (
+        <div className="grid gap-1 text-xs">
+          <span className="font-medium text-info-foreground">
+            {item.attentionEvidence ? gt`New activity` : gt`Check-back due`}
+          </span>
+          {item.attentionEvidence ? (
+            <p className="wrap-anywhere whitespace-pre-wrap">{item.attentionEvidence}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!itemEdit && (item.repeat || item.counterparty) ? (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {item.counterparty ? (
+            <span className="wrap-anywhere">
+              {item.direction === "waiting_on_other"
+                ? gt`Waiting on ${{ person: item.counterparty }}`
+                : gt`For ${{ person: item.counterparty }}`}
+            </span>
+          ) : null}
+          {item.repeat ? (
+            <Badge variant="outline" size="sm">
+              {repeatLabels[item.repeat.frequency]}
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
       {doneMeta?.evidence ? (
         <div className="rounded-lg border-l-2 border-info/60 bg-muted/35 px-3 py-2 text-muted-foreground text-xs leading-relaxed">
           <p className="whitespace-pre-wrap break-words">
@@ -494,13 +541,46 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {canWrite || hasSlackLink || (environmentId !== null && !isDone) ? (
+      {canWrite || hasSlackLink || (environmentId !== null && !isDone) || item.checklist ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/60 pt-3 empty:hidden">
+          {linkActions.map((action) => {
+            const url = openItemActionUrl(item, action);
+            if (!url) return null;
+            return (
+              <Tooltip key={action.id}>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="compact"
+                      className="max-w-full"
+                      variant={sourceActions.actions[0] === action ? "default" : "outline"}
+                      onClick={() => openLink(url)}
+                    >
+                      <span className="truncate">{action.label}</span>
+                      <ExternalLinkIcon aria-hidden />
+                    </Button>
+                  }
+                />
+                <TooltipPopup>{new URL(url).host}</TooltipPopup>
+              </Tooltip>
+            );
+          })}
           {environmentId !== null && !isDone ? (
-            <OpenItemWorkAction key={itemKey} item={item} environmentId={environmentId} />
+            <OpenItemWorkAction
+              key={itemKey}
+              item={item}
+              environmentId={environmentId}
+              snoozed={snoozed}
+              sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
+            />
           ) : null}
-          {hasSlackLink ? (
-            <Button type="button" size="compact" variant="outline" onClick={openExternal}>
+          {hasSlackLink && linkActions.length === 0 ? (
+            <Button
+              type="button"
+              size="compact"
+              variant="outline"
+              onClick={() => openLink(externalUrl)}
+            >
               {gt`Open Slack thread`}
               <ExternalLinkIcon aria-hidden />
             </Button>
@@ -529,7 +609,15 @@ export function OpenItemDetailPane({
                   <CheckIcon aria-hidden />
                   {gt`Done`}
                 </Button>
-                {snoozed ? (
+                {item.archivedAt ? (
+                  monitoringHealth ? (
+                    <OpenItemRestoreButton
+                      key={`restore:${itemKey}`}
+                      item={item}
+                      actions={actions}
+                    />
+                  ) : null
+                ) : snoozed ? (
                   <Button
                     size="compact"
                     variant="outline"
@@ -548,16 +636,52 @@ export function OpenItemDetailPane({
                     }
                   />
                 )}
-                <div className="ms-auto hidden @min-[24rem]/detail:block">
-                  <Button size="xs" variant="ghost-destructive" onClick={dismiss}>
-                    <Trash2Icon aria-hidden />
-                    {gt`Dismiss`}
-                  </Button>
-                </div>
               </>
             )
           ) : null}
+          {!isDone && !inProgress && monitoringHealth && environmentId ? (
+            <OpenItemFollowUp
+              key={`follow-up:${itemKey}`}
+              item={item}
+              environmentId={environmentId}
+              health={monitoringHealth}
+              now={now}
+              canWrite={canWrite}
+              onSave={async (input) => {
+                const token = input.archived && !snoozed ? onBeforeRemoveSelected(itemKey) : null;
+                const ok = await actions.update(input);
+                if (token !== null) onAfterRemoveSelected(itemKey, ok, token);
+                return ok;
+              }}
+            />
+          ) : null}
+          {checklistTemplates && environmentId ? (
+            <OpenItemChecklistPanel
+              key={`checklist:${itemKey}`}
+              item={item}
+              templates={checklistTemplates}
+              canEdit={canWrite && !isDone}
+              onSave={actions.update}
+            />
+          ) : null}
+          {canWrite && !isDone ? (
+            <div className="ms-auto hidden @min-[24rem]/detail:block">
+              <Button size="xs" variant="ghost-destructive" onClick={dismiss}>
+                <Trash2Icon aria-hidden />
+                {gt`Dismiss`}
+              </Button>
+            </div>
+          ) : null}
         </div>
+      ) : null}
+      {inboxItems ? (
+        <OpenItemRelationships
+          key={itemKey}
+          item={item}
+          items={inboxItems}
+          actions={actions}
+          canWrite={canWrite}
+        />
       ) : null}
     </aside>
   );

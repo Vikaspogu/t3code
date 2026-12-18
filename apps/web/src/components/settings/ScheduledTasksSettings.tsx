@@ -35,6 +35,7 @@ import type {
   ScheduledTaskWebhookDeliverySummary,
   ThreadId,
 } from "@t3tools/contracts";
+import { OpenItemPromptPreview } from "../openItems/OpenItemPromptPreview";
 import { OpenItemsScheduleSources, type SourceDetail } from "../openItems/OpenItemsScheduleEditor";
 import { resolveRuntimeModeOption } from "../chat/runtimeModeConfig";
 import {
@@ -210,6 +211,7 @@ const EMPTY_DRAFT: DraftState = {
   openItemsEnabled: false,
   openItemsSources: LEGACY_OPEN_ITEMS_SOURCES,
   openItemsCustomSources: [],
+  openItemsSourceActions: [],
   openItemsCustomRevision: 0,
   openItemsSlackSocketEnabled: true,
   scheduleMode: "fixed",
@@ -1705,8 +1707,11 @@ function ScheduledTaskEditorForm({
       : null,
     messages,
   );
+  const supportsActions = tasksQuery.data?.openItemActions === true;
   const hasCustomConfig =
-    draft.openItemsCustomSources.length > 0 || draft.openItemsCustomRevision > 0;
+    draft.openItemsCustomSources.length > 0 ||
+    draft.openItemsCustomRevision > 0 ||
+    draft.openItemsSourceActions.length > 0;
   // Pinned first. The chosen project stays listed after it is archived.
   const projects = scopedProjects
     .filter(
@@ -1794,6 +1799,9 @@ function ScheduledTaskEditorForm({
       !draft.prompt.trim() ||
       !hasSources ||
       (hasCustomConfig && !supportsCustom) ||
+      (!supportsActions &&
+        (draft.openItemsSourceActions.length > 0 ||
+          draft.openItemsCustomSources.some((source) => source.actions !== undefined))) ||
       timingError !== null ||
       !activeEntry?.enabled ||
       !activeSelection ||
@@ -1908,6 +1916,9 @@ function ScheduledTaskEditorForm({
             ...(hasCustomConfig
               ? {
                   openItemsCustomSources: draft.openItemsCustomSources,
+                  ...(supportsActions
+                    ? { openItemsSourceActions: draft.openItemsSourceActions }
+                    : {}),
                   openItemsCustomRevision: draft.openItemsCustomRevision,
                 }
               : {}),
@@ -1955,6 +1966,7 @@ function ScheduledTaskEditorForm({
       detail={detail}
       onDetailChange={setDetail}
       supportsCustom={supportsCustom}
+      actionProviders={supportsActions ? providers : null}
       preview={
         connected && canOperate && activeEntry?.enabled && activeSelection && accessAllowed
           ? {
@@ -2445,6 +2457,33 @@ function ScheduledTaskEditorForm({
               >{gt`Describe what the agent should look for.`}</p>
             ) : null}
           </Field>
+
+          {openItems &&
+          task?.openItemsEnabled &&
+          environmentId === initialEnvironmentId &&
+          environmentIds.includes(environmentId) &&
+          connected &&
+          canOperate &&
+          activeEntry?.enabled &&
+          activeEntry.driverKind === "codex" &&
+          activeSelection &&
+          accessModes.includes("approval-required") ? (
+            <OpenItemPromptPreview
+              key={JSON.stringify([
+                environmentId,
+                task.id,
+                draft.prompt,
+                draft.openItemsSources,
+                draft.openItemsCustomSources.map((s) => s.id),
+                activeSelection,
+              ])}
+              environmentId={environmentId}
+              taskId={task.id}
+              host={environment.label}
+              modelSelection={activeSelection}
+              draft={draft}
+            />
+          ) : null}
 
           {openItems ? null : modelField}
 

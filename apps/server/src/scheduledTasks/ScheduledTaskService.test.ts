@@ -2439,6 +2439,7 @@ it.effect.each([
   "stopped",
   "failed",
   "saved without two of its sources",
+  "saved with a renamed Jira action",
   "moved into a project",
   "stopped after its send failed to read back",
   "stopped after its send was interrupted",
@@ -2575,6 +2576,11 @@ it.effect.each([
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const sql = yield* SqlClient.SqlClient;
+      const sourceActions = (jiraLabel: string) =>
+        [
+          { source: "jira", actions: [{ kind: "link", id: "open", label: jiraLabel }] },
+          { source: "slack", actions: [{ kind: "link", id: "open", label: "Open thread" }] },
+        ] as const;
       const input = {
         id: ScheduledTaskId.make("task:ended-source"),
         title: "Slack follow-ups",
@@ -2590,7 +2596,16 @@ it.effect.each([
         interactionMode: "default",
         openItemsEnabled: true,
       } as const;
-      const { task } = yield* service.upsert(input);
+      const { task } = yield* service.upsert(
+        ending === "saved with a renamed Jira action"
+          ? {
+              ...input,
+              openItemsCustomSources: [],
+              openItemsCustomRevision: 0,
+              openItemsSourceActions: sourceActions("Open ticket"),
+            }
+          : input,
+      );
       if (
         ending === "stopped after its send was interrupted" ||
         ending === "stopped after its bookkeeping was interrupted"
@@ -2613,6 +2628,35 @@ it.effect.each([
         `.pipe(Effect.map((rows) => rows[0]?.held ?? 0));
       assert.isAbove(yield* held, 0);
 
+      if (ending === "saved with a renamed Jira action") {
+        yield* sql`
+          UPDATE open_item_source_health
+          SET last_success_at = since_cursor, consecutive_failures = 2,
+              next_allowed_at = dispatch_started_at, last_error = 'rate limited'
+          WHERE task_id = ${task.id}
+        `;
+        const health = sql<{ source: string; dispatch_run_id: string }>`
+          SELECT * FROM open_item_source_health WHERE task_id = ${task.id} ORDER BY source
+        `;
+        const before = yield* health;
+        assert.deepEqual(
+          before.map((row) => row.source),
+          ["jira", "outlook", "slack"],
+        );
+        yield* service.upsert({
+          ...input,
+          openItemsCustomSources: [],
+          openItemsCustomRevision: task.openItemsCustomRevision!,
+          openItemsSourceActions: sourceActions("View ticket"),
+        });
+        assert.deepEqual(
+          yield* health,
+          before.map((row) =>
+            row.source === "jira" ? { ...row, finalized_run_id: row.dispatch_run_id } : row,
+          ),
+        );
+        return;
+      }
       if (ending === "paused") {
         yield* service.setEnabled({ id: task.id, enabled: false });
       } else if (ending === "saved paused") {
@@ -2883,8 +2927,18 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       `;
       assert.deepEqual(yield* claims, [{ source: `custom:${saved.id}` }]);
       const renamed = { ...saved, label: "Renamed" };
-      const { task: mixed } = yield* service.upsert({ ...edit, openItemsCustomSources: [renamed] });
-      assert.deepEqual(mixed.openItemsCustomSources, [renamed]);
+      const actions = [
+        { kind: "work", id: "draft", label: "Draft reply", instruction: "Prepare a reply." },
+      ] as const;
+      const builtins = [{ source: "jira", actions }] as const;
+      const { task: mixed } = yield* service.upsert({
+        ...edit,
+        openItemsCustomSources: [{ ...renamed, actions }],
+        openItemsSourceActions: builtins,
+      });
+      assert.deepEqual(mixed.openItemsSourceActions, builtins);
+      assert.deepEqual((yield* service.list()).tasks, [mixed]);
+      assert.deepEqual(mixed.openItemsCustomSources, [{ ...renamed, actions }]);
       assert.deepEqual(mixed.openItemsSources, ["jira"]);
       assert.strictEqual(mixed.openItemsCustomRevision, 2);
       assert.deepEqual(yield* claims, []);
@@ -2909,9 +2963,32 @@ it.effect("guards custom-only and mixed Open items saves under the task write lo
       assert.isDefined(cleared);
       assert.deepEqual(cleared.openItemsCustomSources, []);
       assert.strictEqual(cleared.openItemsCustomRevision, 3);
+      assert.deepEqual(cleared.openItemsSourceActions, builtins);
       yield* service.upsert(input).pipe(Effect.flip);
       yield* service.upsert({ ...edit, openItemsCustomRevision: 3 }).pipe(Effect.flip);
       assert.deepEqual((yield* service.list()).tasks, [cleared]);
+      const { task: removed } = yield* service.upsert({
+        ...input,
+        openItemsCustomSources: [],
+        openItemsSourceActions: [],
+        openItemsCustomRevision: 3,
+      });
+      assert.isUndefined(removed.openItemsSourceActions);
+      assert.deepEqual((yield* service.list()).tasks, [removed]);
+
+      const builtin = { ...input, id: ScheduledTaskId.make("task:builtin") };
+      yield* service.upsert({
+        ...builtin,
+        openItemsCustomRevision: 0,
+        openItemsCustomSources: [],
+        openItemsSourceActions: builtins,
+      });
+      const { task: retitled } = yield* service.upsert({ ...builtin, title: "New title" });
+      assert.deepEqual(retitled.openItemsSourceActions, builtins);
+      const { task: changed } = yield* service.upsert({ ...builtin, openItemsSources: ["slack"] });
+      assert.isUndefined(changed.openItemsSourceActions);
+      assert.isAbove(changed.openItemsCustomRevision!, retitled.openItemsCustomRevision!);
+      assert.isUndefined((yield* service.upsert(builtin)).task.openItemsSourceActions);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

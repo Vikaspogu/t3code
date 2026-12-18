@@ -176,6 +176,11 @@ import Migration0157 from "./Migrations/157_WorkflowStepThreadIndex.ts";
 import Migration0158 from "./Migrations/158_HomeWidgets.ts";
 import Migration0159 from "./Migrations/159_HomeWidgetInlineWorkOutput.ts";
 import Migration0160 from "./Migrations/160_OpenItemProject.ts";
+import Migration0161 from "./Migrations/161_OpenItemSourceActions.ts";
+import Migration0162 from "./Migrations/162_OpenItemCommitments.ts";
+import Migration0163 from "./Migrations/163_OpenItemMonitoring.ts";
+import Migration0164 from "./Migrations/164_OpenItemChecklists.ts";
+import Migration0165 from "./Migrations/165_OpenItemScanSummaries.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -339,6 +344,11 @@ const migrationEntries = [
   [158, "HomeWidgets", Migration0158],
   [159, "HomeWidgetInlineWorkOutput", Migration0159],
   [160, "OpenItemProject", Migration0160],
+  [161, "OpenItemSourceActions", Migration0161],
+  [162, "OpenItemCommitments", Migration0162],
+  [163, "OpenItemMonitoring", Migration0163],
+  [164, "OpenItemChecklists", Migration0164],
+  [165, "OpenItemScanSummaries", Migration0165],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

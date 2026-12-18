@@ -506,8 +506,10 @@ import {
   OpenItemDeleteInput,
   OpenItemDeleteResult,
   OpenItemRetrySourceInput,
-  OpenItemsPreviewInput,
-  OpenItemsPreviewResult,
+  OpenItemsLookupInput,
+  OpenItemsLookupResult,
+  OpenItemsPreviewRequest,
+  OpenItemsPreviewResponse,
   OpenItemSourceHealth,
   OpenItemsSlackConfigureInput,
   OpenItemsSlackDisconnectInput,
@@ -764,6 +766,7 @@ export const WS_METHODS = {
   openItemsGetWork: "openItems.getWork",
   openItemsStartWork: "openItems.startWork",
   openItemsRetrySource: "openItems.retrySource",
+  openItemsLookup: "openItems.lookup",
   openItemsPreview: "openItems.preview",
   openItemsSlackConfigure: "openItems.slackConfigure",
   openItemsSlackDisconnect: "openItems.slackDisconnect",
@@ -2833,9 +2836,14 @@ const WsOpenItemsStartWorkRpc = Rpc.make(WS_METHODS.openItemsStartWork, {
   success: OpenItemWorkState,
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
+const WsOpenItemsLookupRpc = Rpc.make(WS_METHODS.openItemsLookup, {
+  payload: OpenItemsLookupInput,
+  success: OpenItemsLookupResult,
+  error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
+});
 const WsOpenItemsPreviewRpc = Rpc.make(WS_METHODS.openItemsPreview, {
-  payload: OpenItemsPreviewInput,
-  success: OpenItemsPreviewResult,
+  payload: OpenItemsPreviewRequest,
+  success: OpenItemsPreviewResponse,
   error: Schema.Union([OpenItemError, EnvironmentAuthorizationError]),
 });
 const WsOpenItemsRetrySourceRpc = Rpc.make(WS_METHODS.openItemsRetrySource, {
@@ -2998,6 +3006,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOpenItemsGetWorkRpc,
   WsOpenItemsStartWorkRpc,
   WsOpenItemsRetrySourceRpc,
+  WsOpenItemsLookupRpc,
   WsOpenItemsPreviewRpc,
   WsOpenItemsSlackConfigureRpc,
   WsOpenItemsSlackDisconnectRpc,

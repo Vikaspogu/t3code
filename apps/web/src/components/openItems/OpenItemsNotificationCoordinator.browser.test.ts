@@ -5,8 +5,19 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../../test/render";
-import { markOpenItemsSeen } from "../../state/openItemsSeen";
+import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
+import { markOpenItemsSeen, readOpenItemsLastSeenAt } from "../../state/openItemsSeen";
 import type { playNotificationSound } from "../../threadNotifications";
+import {
+  BriefingTime,
+  briefingTimeKey,
+  delayedKey,
+  notificationHoursKey,
+} from "./openItemNotificationHours";
+import {
+  OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+  openItemSelectionKey,
+} from "./openItemsBoard.logic";
 
 const state = vi.hoisted(() => ({
   mode: "notifications",
@@ -158,7 +169,7 @@ function makeRouter(): AnyRouter {
   return {
     state: {
       get location() {
-        return { pathname: state.pathname };
+        return { pathname: state.pathname, search: { tab: "waiting" } };
       },
     },
     navigate: state.navigate,
@@ -212,6 +223,7 @@ function createHarness(environments = [ENV_PRIMARY]) {
   return {
     registry,
     start(batchDelayMs: number) {
+      stop?.();
       stop = startOpenItemsNotifications(registry, makeRouter(), { batchDelayMs });
     },
     [Symbol.dispose]() {
@@ -229,6 +241,212 @@ function createHarness(environments = [ENV_PRIMARY]) {
 }
 
 describe("startOpenItemsNotifications", () => {
+  it("opens one opted-in briefing on its own host after quiet hours without disclosing item titles", async () => {
+    using _timers = fakeTimers();
+    using _notifications = stubGlobal("Notification", TestNotification);
+    using harness = createHarness();
+    const now = new Date(2026, 11, 3, 7, 58);
+    vi.setSystemTime(now);
+    const item = makeItem("only on this device", now.toISOString());
+    harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [item] }));
+    window.localStorage.setItem(
+      notificationHoursKey(ENV_PRIMARY),
+      JSON.stringify({ start: "08:00", end: "19:00" }),
+    );
+    const key = briefingTimeKey(ENV_PRIMARY);
+    const drain = () => navigator.locks?.request(key, () => undefined);
+    writeLocalStorageValue(key, "07:59", null, BriefingTime);
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.toastAdd).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await drain();
+    expect(state.toastAdd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "Daily briefing" }),
+    );
+    expect(JSON.stringify(state.toastAdd.mock.calls)).not.toContain(item.title);
+    const action = state.toastAdd.mock.calls[0]![0] as { actionProps: { onClick: () => void } };
+    state.pathname = "/open-items";
+    action.actionProps.onClick();
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/open-items",
+      search: { briefing: ENV_PRIMARY, tab: "waiting" },
+    });
+    harness.start(100);
+    writeLocalStorageValue(key, "08:01", null, BriefingTime);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await drain();
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+    state.hasFocus = false;
+    vi.setSystemTime(new Date(2026, 11, 4, 8, 0, 59));
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+    expect(TestNotification.sent[0]?.options?.body).not.toContain(item.title);
+    writeLocalStorageValue(key, null, null, BriefingTime);
+    expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
+    TestNotification.sent[0]?.dispatchEvent(new Event("click"));
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date(2026, 11, 5, 8, 0, 59));
+    writeLocalStorageValue(key, "08:01", null, BriefingTime);
+    // Resume on the next day before its scheduled time. Yesterday's timer must not deliver.
+    vi.setSystemTime(new Date(2026, 11, 6, 8, 0, 58));
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+    harness.registry.set(connectedIdsAtom, []);
+    await vi.advanceTimersByTimeAsync(1000);
+    await drain();
+    expect(TestNotification.sent).toHaveLength(1);
+  });
+
+  it("batches routine arrivals across restart, lets deadlines through and drops completed items", async () => {
+    using _timers = fakeTimers();
+    using harness = createHarness();
+    const start = new Date(2026, 11, 3, 7, 58);
+    vi.setSystemTime(start);
+    const publish = (...items: OpenItem[]) =>
+      harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items }));
+    window.localStorage.setItem(
+      notificationHoursKey(ENV_PRIMARY),
+      JSON.stringify({ start: "08:00", end: "18:00" }),
+    );
+    const waiting = makeItem("old", new Date(2026, 11, 2).toISOString(), {
+      direction: "waiting_on_other",
+    });
+    publish(waiting);
+    harness.start(100);
+    const routine = makeItem("a", start.toISOString(), { title: "Private mail" });
+    const completed = makeItem("b", start.toISOString());
+    const upcoming = makeItem("c", start.toISOString(), {
+      dueAt: new Date(2026, 11, 3, 7, 59).toISOString(),
+    });
+    const attention = {
+      ...waiting,
+      direction: "needs_me" as const,
+      attentionAt: start.toISOString(),
+      title: "Refund arrived",
+    };
+    publish(routine, completed, upcoming, attention);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).not.toHaveBeenCalled();
+    expect(JSON.stringify(window.localStorage)).not.toContain("Private mail");
+    harness.start(100);
+    publish(routine, { ...completed, status: "done" }, upcoming, attention);
+    await vi.advanceTimersByTimeAsync(59_900);
+    expect(state.toastAdd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ description: "c" }),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(state.toastAdd).toHaveBeenCalledTimes(2);
+    expect(state.toastAdd).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "2 new open items" }),
+    );
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(state.toastAdd).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards deferred arrivals on a page visit even if the seen watermark stays unchanged across restart", async () => {
+    using _timers = fakeTimers();
+    using harness = createHarness();
+    const start = new Date(2026, 11, 3, 7, 59);
+    vi.setSystemTime(start);
+    window.localStorage.setItem(
+      notificationHoursKey(ENV_PRIMARY),
+      JSON.stringify({ start: "08:00", end: "18:00" }),
+    );
+    const publish = (...items: OpenItem[]) =>
+      harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items }));
+    const item = makeItem("routine", start.toISOString());
+    const key = delayedKey(ENV_PRIMARY);
+    publish();
+    harness.start(100);
+    publish(item);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(window.localStorage.getItem(key)).toBe(JSON.stringify([[item.id, start.getTime()]]));
+
+    // Focus the page without a route event so the batch flush itself must discard the arrivals.
+    state.pathname = "/open-items";
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(window.localStorage.getItem(key)).toBeNull();
+    state.pathname = "/threads/1";
+    harness.start(100);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readOpenItemsLastSeenAt(ENV_PRIMARY)).toBe(0);
+    expect(state.toastAdd).not.toHaveBeenCalled();
+
+    publish({ ...item, attentionAt: new Date(2026, 11, 3, 8).toISOString() });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps hours and Now overrides on the right machine and drops alerts after review", async () => {
+    using _timers = fakeTimers();
+    const remote = EnvironmentId.make("remote");
+    using harness = createHarness([ENV_PRIMARY, remote]);
+    const noon = new Date(2026, 11, 3, 12);
+    vi.setSystemTime(noon);
+    window.localStorage.setItem(
+      notificationHoursKey(ENV_PRIMARY),
+      JSON.stringify({ start: "13:00", end: "18:00" }),
+    );
+    window.localStorage.setItem(
+      OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY,
+      JSON.stringify({
+        [openItemSelectionKey(ENV_PRIMARY, OpenItemId.make("important"))]: {
+          priority: "now",
+          updatedAt: noon.getTime(),
+        },
+      }),
+    );
+    const publish = (id: EnvironmentId, ...items: OpenItem[]) =>
+      harness.registry.set(openItemsAtom(id), AsyncResult.success({ items }));
+    publish(ENV_PRIMARY);
+    publish(remote);
+    harness.start(100);
+    publish(
+      ENV_PRIMARY,
+      makeItem("important", noon.toISOString()),
+      makeItem("routine", noon.toISOString()),
+    );
+    publish(remote, makeItem("routine", noon.toISOString(), { title: "Remote item" }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ title: "2 new open items", description: "important and 1 more" }),
+    );
+    markOpenItemsSeen(ENV_PRIMARY, noon.getTime());
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it("alerts once on a new follow-up and rechecks overnight hours when preferences change", async () => {
+    using _timers = fakeTimers();
+    using harness = createHarness();
+    const noon = new Date(2026, 11, 3, 12);
+    vi.setSystemTime(noon);
+    const publish = (item: OpenItem) =>
+      harness.registry.set(openItemsAtom(ENV_PRIMARY), AsyncResult.success({ items: [item] }));
+    const key = notificationHoursKey(ENV_PRIMARY);
+    window.localStorage.setItem(key, JSON.stringify({ start: "20:00", end: "06:00" }));
+    const old = makeItem("old", new Date(2026, 11, 1).toISOString());
+    publish(old);
+    harness.start(100);
+    const followUp = { ...old, attentionAt: noon.toISOString() };
+    publish(followUp);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).not.toHaveBeenCalled();
+    window.localStorage.setItem(key, JSON.stringify({ start: "11:00", end: "06:00" }));
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+    publish({ ...followUp, updatedAt: new Date(noon.getTime() + 200).toISOString() });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state.toastAdd).toHaveBeenCalledTimes(1);
+  });
+
   it("does not auto-pin or subscribe when the device history is unreadable", () => {
     using harness = createHarness();
     state.setup = "unavailable";

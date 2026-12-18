@@ -2,7 +2,13 @@ import {
   isOpenItemInProgress,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type { EnvironmentId, OpenItem, OpenItemTransition } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OpenItem,
+  OpenItemChecklistTemplate,
+  OpenItemSourceHealth,
+  OpenItemTransition,
+} from "@t3tools/contracts";
 import {
   BellRingIcon,
   BotIcon,
@@ -34,26 +40,43 @@ import { Button, InlineButton } from "../ui/button";
 import {
   type DoneItemEntry,
   type DoneItemsProjection,
-  isOpenItemUnseen,
   OPEN_ITEM_PRIORITY_ORDER,
   OPEN_ITEM_SOURCE_NAMES,
   type OpenItemPriority,
+  type OpenItemBand,
   type OpenItemsPageSlice,
   openItemSelectionKey,
   type OpenItemsSourceFilter,
   type PriorityGroupedNeedsYou,
 } from "./openItemsBoard.logic";
+import { Checkbox } from "../ui/checkbox";
+import type { OpenItemSelection } from "./OpenItemSelection";
 import { OpenItemDetailPane } from "./OpenItemDetailPane";
+import { OpenItemChecklistProgress } from "./OpenItemChecklistPanel";
 import {
   formatHistoryDay,
-  formatWhen,
   type OpenItemActions,
+  OpenItemDeferralBadge,
   OpenItemDueBadge,
+  OpenItemRestoreButton,
   OpenItemSnoozeMenu,
   OpenItemSourceIcon,
   type OpenItemTitleEdit,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
+import { useOpenItemSourceActions } from "./useOpenItemSourceActions";
+
+function PendingImportBadge({
+  item,
+  environmentId,
+}: {
+  item: OpenItem;
+  environmentId: EnvironmentId | null;
+}) {
+  const gt = useGT();
+  const { pdfReceipt } = useOpenItemSourceActions(item, environmentId);
+  return pdfReceipt ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null;
+}
 
 export type OpenItemsTab = "needs-you" | "in-progress" | "waiting" | "done";
 export type OpenItemSnoozeMenuTarget =
@@ -70,6 +93,7 @@ export function OpenItemsWorkbench({
   tab,
   sourceFilter,
   sourceFilterLabel,
+  viewFiltered,
   needsYouByPriority,
   needsYouBandTotals,
   pagination,
@@ -80,6 +104,9 @@ export function OpenItemsWorkbench({
   waitingItems,
   doneProjection,
   snoozedItems,
+  monitoringFeatureEnvironmentIds,
+  sourceHealthByEnvironment,
+  checklistTemplates,
   selectedItem,
   selectedKey,
   selectedEnvironmentId,
@@ -103,37 +130,44 @@ export function OpenItemsWorkbench({
   onSnoozeMenuTargetChange,
   detailContainerRef,
   resolveEnvironmentId,
+  resolveTransitionEnvironmentId,
   onBeforeRemoveSelected,
   onAfterRemoveSelected,
   registerRowButton,
   onListKeyDown,
-  unseenBaselineByEnvironment,
+  inboxItems,
+  selection,
+  changeOf,
   waitingSection,
 }: {
   readonly tab: OpenItemsTab;
   readonly sourceFilter: OpenItemsSourceFilter;
   readonly sourceFilterLabel: string;
+  readonly viewFiltered: boolean;
   readonly needsYouByPriority: PriorityGroupedNeedsYou;
-  readonly needsYouBandTotals: Readonly<Record<OpenItemPriority, number>>;
+  readonly needsYouBandTotals: Readonly<Record<OpenItemBand, number>>;
   readonly pagination: OpenItemsPageSlice<unknown>;
   readonly onPageChange: (page: number) => void;
-  readonly onJumpToBand: (band: OpenItemPriority) => void;
+  readonly onJumpToBand: (band: OpenItemBand) => void;
   readonly inProgressItems: ReadonlyArray<OpenItem>;
   readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
   readonly waitingItems: ReadonlyArray<OpenItem>;
   readonly doneProjection: DoneItemsProjection;
   readonly snoozedItems: ReadonlyArray<OpenItem>;
+  readonly monitoringFeatureEnvironmentIds: readonly EnvironmentId[];
+  readonly sourceHealthByEnvironment: ReadonlyMap<EnvironmentId, readonly OpenItemSourceHealth[]>;
+  readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly selectedItem: OpenItem | null;
   readonly selectedKey: string | null;
   readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly selectedPriority: OpenItemPriority | null;
+  readonly selectedPriority: OpenItemBand | null;
   readonly selectedIsManualPriority: boolean;
   readonly selectedDoneMeta: DoneItemEntry | null;
   readonly selectedWorkStatus: OpenItemWorkStatus | null;
   readonly detailOpen: boolean;
   readonly detailHidden: boolean;
-  readonly collapsedBands: ReadonlySet<OpenItemPriority>;
-  readonly onToggleBand: (band: OpenItemPriority) => void;
+  readonly collapsedBands: ReadonlySet<OpenItemBand>;
+  readonly onToggleBand: (band: OpenItemBand) => void;
   readonly onSelect: (key: string, openDetail: boolean) => void;
   readonly onBackToList: () => void;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
@@ -146,15 +180,22 @@ export function OpenItemsWorkbench({
   readonly onSnoozeMenuTargetChange: (target: OpenItemSnoozeMenuTarget | null) => void;
   readonly detailContainerRef: RefObject<HTMLDivElement | null>;
   readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
+  readonly resolveTransitionEnvironmentId: (entry: OpenItemTransition) => EnvironmentId | null;
   readonly onBeforeRemoveSelected: (key: string) => number;
   readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
   readonly registerRowButton: (key: string, element: HTMLButtonElement | null) => void;
   readonly onListKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
-  readonly unseenBaselineByEnvironment?: Readonly<Record<string, number>>;
+  readonly inboxItems: readonly OpenItem[] | undefined;
+  readonly selection: OpenItemSelection | null;
+  readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
   readonly waitingSection?: ReactNode;
 }) {
   const gt = useGT();
   const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const hasArchived = snoozedItems.some((item) => item.archivedAt != null);
+  const laterTitle = hasArchived
+    ? gt({ context: "section for snoozed and archived items" })`Later`
+    : gt`Snoozed`;
   const [activityOpen, setActivityOpen] = useState(false);
   const [expandedActivityIds, setExpandedActivityIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -182,11 +223,13 @@ export function OpenItemsWorkbench({
       }
     }
   }, [tab, sourceFilter, pagination.page]);
-  const bandRefs = useRef<Partial<Record<OpenItemPriority, HTMLElement | null>>>({});
+  const bandRefs = useRef<Partial<Record<OpenItemBand, HTMLElement | null>>>({});
 
-  const bandLabels: Record<OpenItemPriority, string> = {
+  const bandLabels: Record<OpenItemBand, string> = {
     now: gt({ context: "priority band, urgent" })`Now`,
     today: gt({ context: "priority band, normal" })`Today`,
+    upcoming: gt`Upcoming`,
+    undated: gt`Undated`,
     low: gt({ context: "priority band, low" })`Can wait`,
   };
 
@@ -197,7 +240,7 @@ export function OpenItemsWorkbench({
   );
   const jumpableBands = OPEN_ITEM_PRIORITY_ORDER.filter((band) => needsYouBandTotals[band] > 0);
 
-  const jumpToBand = (band: OpenItemPriority) => {
+  const jumpToBand = (band: OpenItemBand) => {
     onJumpToBand(band);
     requestAnimationFrame(() => {
       bandRefs.current[band]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -227,8 +270,9 @@ export function OpenItemsWorkbench({
             doneProjection.activity.length > 0 ||
             doneProjection.filteredOutUnattributedActivityCount > 0;
 
-  const emptyMessage =
-    sourceFilter !== "all"
+  const emptyMessage = viewFiltered
+    ? gt`No items match these filters.`
+    : sourceFilter !== "all"
       ? gt`No items from ${{ source: sourceFilterLabel }} here.`
       : tab === "needs-you"
         ? gt`Nothing needs you right now. Add what you need to follow up on.`
@@ -243,11 +287,7 @@ export function OpenItemsWorkbench({
     const key = openItemSelectionKey(itemEnvId, item.id);
     const isSelected = key === selectedKey;
     const isDone = item.status === "done";
-    const baselineMs =
-      unseenBaselineByEnvironment !== undefined
-        ? (unseenBaselineByEnvironment[itemEnvId ?? "__default__"] ?? null)
-        : null;
-    const isNew = isOpenItemUnseen(item, baselineMs, now);
+    const change = changeOf(item);
     const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
     const inProgress = isOpenItemInProgress(item, now);
     const rowWorkStatus = inProgress ? workStatusOf(item) : null;
@@ -275,6 +315,14 @@ export function OpenItemsWorkbench({
           isSelected ? "rounded-md bg-accent" : "hover:rounded-md hover:bg-accent/60",
         )}
       >
+        {selection?.canSelect(item) ? (
+          <Checkbox
+            aria-label={gt`Select ${{ title: item.title }}`}
+            disabled={selection.busy}
+            checked={selection.checked(item)}
+            onCheckedChange={() => selection.toggle(item)}
+          />
+        ) : null}
         <button
           ref={(element) => registerRowButton(key, element)}
           type="button"
@@ -306,15 +354,19 @@ export function OpenItemsWorkbench({
             >
               {item.title}
             </span>
-            {isNew ? (
+            {change !== null ? (
               <Badge size="sm" variant="info" className="shrink-0">
-                {gt`New`}
+                {change === "new" ? gt`New` : gt`Changed`}
               </Badge>
             ) : null}
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
             <span className="min-w-0 truncate">{sourceLabel}</span>
+            {item.checklist ? <OpenItemChecklistProgress checklist={item.checklist} /> : null}
             {rowWorkStatus !== null ? <OpenItemWorkStatusBadge status={rowWorkStatus} /> : null}
+            {sourceKind === "custom" && !isDone && !inProgress && !snoozed ? (
+              <PendingImportBadge item={item} environmentId={itemEnvId} />
+            ) : null}
             {item.direction === "maybe" && !isDone ? (
               <Badge size="sm" variant="warning" className="shrink-0">
                 <EyeIcon aria-hidden />
@@ -322,12 +374,7 @@ export function OpenItemsWorkbench({
               </Badge>
             ) : null}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
-            {snoozed && item.snoozedUntil !== null ? (
-              <Badge size="sm" variant="outline" className="shrink-0">
-                <ClockIcon aria-hidden />
-                {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
-              </Badge>
-            ) : null}
+            {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
             <span className="ms-auto whitespace-nowrap tabular-nums">
               {isDone && doneEntry
                 ? doneEntry.closedBy === "agent"
@@ -340,7 +387,7 @@ export function OpenItemsWorkbench({
           </span>
         </button>
 
-        {canWrite ? (
+        {canWrite && selection === null ? (
           <div
             className={cn(
               "flex shrink-0 items-center gap-1 pointer-fine:absolute pointer-fine:end-2 pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:rounded-md pointer-fine:border pointer-fine:border-border/60 pointer-fine:bg-popover pointer-fine:px-1 pointer-fine:py-0.5 pointer-fine:shadow-xs",
@@ -360,6 +407,10 @@ export function OpenItemsWorkbench({
               >
                 <RotateCcwIcon aria-hidden />
               </Button>
+            ) : item.archivedAt ? (
+              itemEnvId && monitoringFeatureEnvironmentIds.includes(itemEnvId) ? (
+                <OpenItemRestoreButton item={item} actions={actions} iconOnly />
+              ) : null
             ) : snoozed ? (
               <Button
                 size="icon-xs"
@@ -453,9 +504,9 @@ export function OpenItemsWorkbench({
         {!tabHasItems ? (
           <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-muted-foreground text-sm">
             <p>{emptyMessage}</p>
-            {sourceFilter !== "all" ? (
+            {viewFiltered || sourceFilter !== "all" ? (
               <Button type="button" size="xs" variant="outline" onClick={onResetSourceFilter}>
-                {gt`Show all sources`}
+                {viewFiltered ? gt`Reset filters` : gt`Show all sources`}
               </Button>
             ) : null}
           </div>
@@ -540,10 +591,14 @@ export function OpenItemsWorkbench({
                             transition.kind === "closed" && transition.closedBy === "agent";
                           const evidence = transition.evidence?.trim() ?? "";
                           const hasEvidence = evidence.length > 0;
-                          const expanded = expandedActivityIds.has(transition.id);
+                          const activityKey = JSON.stringify([
+                            resolveTransitionEnvironmentId(transition),
+                            transition.id,
+                          ]);
+                          const expanded = expandedActivityIds.has(activityKey);
                           const statusSummary = `${closedByAgent ? gt`Closed by agent` : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
                           return (
-                            <li key={transition.id} className="grid gap-1.5 px-3 py-2 text-xs">
+                            <li key={activityKey} className="grid gap-1.5 px-3 py-2 text-xs">
                               <div className="flex min-w-0 items-center gap-2">
                                 {transition.kind === "closed" ? (
                                   <CheckIcon
@@ -589,7 +644,7 @@ export function OpenItemsWorkbench({
                                   <InlineButton
                                     tone="muted"
                                     aria-expanded={expanded}
-                                    onClick={() => toggleActivityEvidence(transition.id)}
+                                    onClick={() => toggleActivityEvidence(activityKey)}
                                   >
                                     {expanded ? gt`Collapse` : gt`Expand`}
                                   </InlineButton>
@@ -653,7 +708,7 @@ export function OpenItemsWorkbench({
           </nav>
         ) : null}
         {snoozedItems.length > 0 ? (
-          <section aria-label={gt`Snoozed`} className="mt-3 border-t border-border/60">
+          <section aria-label={laterTitle} className="mt-3 border-t border-border/60">
             <button
               type="button"
               aria-expanded={snoozedOpen}
@@ -666,10 +721,12 @@ export function OpenItemsWorkbench({
                 <ChevronRightIcon aria-hidden className="size-3.5" />
               )}
               <ClockIcon aria-hidden className="size-3.5" />
-              <span>{gt`Snoozed`}</span>
+              <span>{laterTitle}</span>
               <span className="tabular-nums">{snoozedItems.length}</span>
               <span className="ms-auto hidden @min-[52rem]/open-items:block">
-                {gt`Hidden from Needs you until wake time`}
+                {hasArchived
+                  ? gt`Snoozed and archived items`
+                  : gt`Hidden from Needs you until wake time`}
               </span>
             </button>
             {snoozedOpen ? (
@@ -691,6 +748,14 @@ export function OpenItemsWorkbench({
           <div ref={detailContainerRef} data-open-item-detail-key={selectedKey ?? ""}>
             <OpenItemDetailPane
               item={selectedItem}
+              inboxItems={inboxItems}
+              checklistTemplates={checklistTemplates}
+              monitoringHealth={
+                selectedEnvironmentId &&
+                monitoringFeatureEnvironmentIds.includes(selectedEnvironmentId)
+                  ? (sourceHealthByEnvironment.get(selectedEnvironmentId) ?? [])
+                  : undefined
+              }
               itemKey={selectedKey}
               environmentId={selectedEnvironmentId}
               now={now}

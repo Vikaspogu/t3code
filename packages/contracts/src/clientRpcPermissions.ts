@@ -106,6 +106,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.openItemsDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsStartWork]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsRetrySource]: AuthOrchestrationOperateScope,
+  [WS_METHODS.openItemsLookup]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsPreview]: AuthOrchestrationOperateScope,
   [WS_METHODS.openItemsSlackConfigure]: AuthSettingsWriteScope,
   [WS_METHODS.openItemsSlackDisconnect]: AuthSettingsWriteScope,
@@ -164,7 +165,9 @@ export function clientRpcRequiredScopes(
       payload !== undefined &&
       ("retry" in payload
         ? payload.retry.worktree
-        : payload.draft.projectId !== null && payload.draft.workspaceStrategy.type === "worktree");
+        : "draft" in payload &&
+          payload.draft.projectId !== null &&
+          payload.draft.workspaceStrategy.type === "worktree");
     return worktree
       ? [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthSourceControlWriteScope]
       : [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];

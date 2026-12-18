@@ -173,6 +173,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as OpenItems from "./openItems/OpenItemsService.ts";
+import { lookupOpenItems } from "./openItems/OpenItemsLookup.ts";
 import { runOpenItemsPreview } from "./openItems/OpenItemsPreview.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
@@ -3629,6 +3630,7 @@ export const layerWsRpc = (
                   .startWork(input)
                   .pipe(
                     Effect.provide(intakeContext),
+                    Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
                     Effect.provideService(
                       ManagedProjectFolders.ManagedProjectFolders,
                       managedFolders,
@@ -3657,6 +3659,7 @@ export const layerWsRpc = (
               Effect.andThen(openItems.delete(input)),
             ),
           [WS_METHODS.openItemsRetrySource]: (input) => openItems.retrySource(input),
+          [WS_METHODS.openItemsLookup]: (input) => lookupOpenItems(input),
           [WS_METHODS.openItemsPreview]: (input) => runOpenItemsPreview(input),
           [WS_METHODS.openItemsSlackConfigure]: (input) => openItems.configureSlackSocket(input),
           [WS_METHODS.openItemsSlackDisconnect]: (_input) => openItems.disconnectSlackSocket(),

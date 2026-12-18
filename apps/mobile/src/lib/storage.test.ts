@@ -166,7 +166,12 @@ describe("mobile connection storage", () => {
     expect(fallback.updatedAt).toEqual(expect.any(Number));
   });
 
-  it("discards malformed saved PR and issue views without discarding other preferences", async () => {
+  it("discards malformed saved views without discarding other preferences", async () => {
+    const personal = {
+      environmentId: "personal",
+      views: [{ name: "Check later", source: "all", filter: "upcoming" }],
+      reviewed: [{ id: "one", revision: "v1" }],
+    };
     const validView = {
       id: "reviewing",
       name: "Review queue",
@@ -194,6 +199,11 @@ describe("mobile connection storage", () => {
     mocks.setPreferencesJson(
       JSON.stringify({
         baseFontSize: 17,
+        openItemsInbox: [
+          personal,
+          { ...personal, environmentId: "" },
+          { ...personal, views: [null] },
+        ],
         pullRequestSavedViews: [
           validView,
           {
@@ -215,6 +225,7 @@ describe("mobile connection storage", () => {
     expect(await loadPreferences()).toEqual({
       openItemsEnvironmentId: null,
       baseFontSize: 17,
+      openItemsInbox: [personal],
       pullRequestSavedViews: [validView],
       issueSavedViews: [validIssueView, projectIssueView],
     });

@@ -1,6 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   type EnvironmentId,
+  type ServerProvider,
+  type OpenItemSourceAction,
+  OpenItemReceiptPublicKey,
+  OpenItemSourceActions,
+  OPEN_ITEM_SOURCE_ACTION_LIMIT,
   type OpenItemsPreviewInput,
   type OpenItemsPreviewResult,
   OpenItemsCustomSourceDraft,
@@ -22,6 +27,7 @@ import {
   useState,
 } from "react";
 
+import { randomUUID } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Input } from "../ui/input";
@@ -37,6 +43,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { OPEN_ITEM_SOURCE_NAMES } from "./openItemsBoard.logic";
 import { OpenItemSourceIcon } from "./OpenItemsShared";
@@ -78,6 +85,7 @@ export function OpenItemsScheduleSources({
   detail,
   onDetailChange,
   supportsCustom,
+  actionProviders,
   preview,
 }: {
   draft: DraftState;
@@ -86,6 +94,7 @@ export function OpenItemsScheduleSources({
   detail: SourceDetail;
   onDetailChange: (detail: SourceDetail) => void;
   supportsCustom: boolean;
+  actionProviders: readonly ServerProvider[] | null;
   preview: PreviewTarget | null;
 }) {
   const gt = useGT();
@@ -109,6 +118,7 @@ export function OpenItemsScheduleSources({
     return (
       <CustomSourceEditor
         initial={custom[detail]}
+        actionProviders={actionProviders}
         preview={preview}
         onBack={(event) => returnToList(event, custom[detail] ? detail : "add")}
         onSave={(event, source) => {
@@ -124,6 +134,7 @@ export function OpenItemsScheduleSources({
     );
   }
   const adding = detail === "add";
+  const actions = draft.openItemsSourceActions.find((row) => row.source === detail)?.actions ?? [];
   const rows = (
     <ul className="divide-y divide-border/60 rounded-lg border border-border/70">
       {(adding ? remaining : draft.openItemsSources).map((kind) => {
@@ -277,6 +288,22 @@ export function OpenItemsScheduleSources({
             </T>
           </p>
         )}
+        {!adding && actionProviders && (
+          <SourceActionsEditor
+            providers={actionProviders}
+            actions={actions}
+            custom={false}
+            onChange={(next) =>
+              setDraft((current) => ({
+                ...current,
+                openItemsSourceActions: [
+                  ...current.openItemsSourceActions.filter((entry) => entry.source !== detail),
+                  ...(next.length ? [{ source: detail, actions: next }] : []),
+                ],
+              }))
+            }
+          />
+        )}
       </DialogPanel>
       <DialogFooter>
         {!adding ? (
@@ -287,6 +314,9 @@ export function OpenItemsScheduleSources({
               setDraft((current) => ({
                 ...current,
                 openItemsSources: current.openItemsSources.filter((kind) => kind !== detail),
+                openItemsSourceActions: current.openItemsSourceActions.filter(
+                  (entry) => entry.source !== detail,
+                ),
               }));
               returnToList(event, "add");
             }}
@@ -295,7 +325,11 @@ export function OpenItemsScheduleSources({
             <T>Remove source</T>
           </Button>
         ) : null}
-        <Button variant="outline" onClick={(event) => returnToList(event, detail)}>
+        <Button
+          variant="outline"
+          disabled={!validActions(actions)}
+          onClick={(event) => returnToList(event, detail)}
+        >
           <ArrowLeftIcon aria-hidden />
           <T>Back</T>
         </Button>
@@ -305,14 +339,248 @@ export function OpenItemsScheduleSources({
 }
 
 const validCustomSource = Schema.is(OpenItemsCustomSourceDraft);
+const validActions = Schema.is(OpenItemSourceActions);
+const validReceiptPublicKey = Schema.is(OpenItemReceiptPublicKey);
+
+function SourceActionsEditor({
+  actions,
+  providers,
+  custom,
+  onChange,
+}: {
+  actions: readonly OpenItemSourceAction[];
+  providers: readonly ServerProvider[];
+  custom: boolean;
+  onChange: (next: readonly OpenItemSourceAction[]) => void;
+}) {
+  const gt = useGT();
+  const prefix = useId();
+  const available = providers.filter((provider) => provider.enabled);
+  return (
+    <div className="mt-4 space-y-3 border-t border-border/60 pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-medium text-sm">
+          <T>Item actions</T>
+        </h3>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={actions.length >= OPEN_ITEM_SOURCE_ACTION_LIMIT}
+          onClick={() =>
+            onChange([
+              ...actions,
+              {
+                id: "action-" + randomUUID().slice(0, 12),
+                label: "",
+                kind: "work",
+                instruction: "",
+              },
+            ])
+          }
+        >
+          <PlusIcon aria-hidden />
+          <T>Add action</T>
+        </Button>
+      </div>
+      {actions.length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          <T>
+            Choose buttons the scan can suggest. Agent work starts only when you click and requires
+            approval.
+          </T>
+        </p>
+      )}
+      {actions.map((action) => {
+        const field = prefix + action.id;
+        const selected = action.kind === "work" ? action.providerInstanceId : undefined;
+        const provider = available.find((entry) => entry.instanceId === selected);
+        const change = (next: OpenItemSourceAction) =>
+          onChange(actions.map((entry) => (entry.id === action.id ? next : entry)));
+        return (
+          <div key={action.id} className="space-y-2.5 rounded-lg border border-border/70 p-3">
+            <div className="flex items-end gap-2">
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <Label htmlFor={field}>
+                  <T>Button label</T>
+                </Label>
+                <Input
+                  id={field}
+                  maxLength={60}
+                  value={action.label}
+                  onChange={(event) => change({ ...action, label: event.target.value })}
+                />
+              </div>
+              <Button
+                variant="ghost-destructive"
+                size="icon-sm"
+                aria-label={gt`Remove action`}
+                onClick={() => onChange(actions.filter((entry) => entry.id !== action.id))}
+              >
+                <Trash2Icon aria-hidden />
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Select
+                value={action.kind}
+                onValueChange={(kind) => {
+                  if (!kind || kind === action.kind) return;
+                  const base = { id: action.id, label: action.label };
+                  change(
+                    kind === "link"
+                      ? { ...base, kind }
+                      : { ...base, kind: "work", instruction: "" },
+                  );
+                }}
+              >
+                <SelectTrigger aria-label={gt`Action type`}>
+                  <SelectValue>
+                    {action.kind === "link" ? gt`Open link` : gt`Ask agent`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="work">{gt`Ask agent`}</SelectItem>
+                  <SelectItem value="link">{gt`Open link`}</SelectItem>
+                </SelectPopup>
+              </Select>
+              {action.kind === "work" && (
+                <Select
+                  value={selected ?? ""}
+                  disabled={action.recordGuard !== undefined}
+                  onValueChange={(value) => {
+                    if (action.recordGuard) return;
+                    const entry = available.find((p) => p.instanceId === value);
+                    if (!entry && value !== "") return;
+                    change({
+                      id: action.id,
+                      kind: "work",
+                      label: action.label,
+                      instruction: action.instruction,
+                      ...(entry ? { providerInstanceId: entry.instanceId } : {}),
+                    });
+                  }}
+                >
+                  <SelectTrigger aria-label={gt`Agent provider`}>
+                    <SelectValue>
+                      {provider?.displayName ?? selected ?? gt`Default provider`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="">{gt`Default provider`}</SelectItem>
+                    {available.map((entry) => (
+                      <SelectItem key={entry.instanceId} value={entry.instanceId}>
+                        {entry.displayName ?? entry.instanceId}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              )}
+            </div>
+            {action.kind === "work" ? (
+              <div className="space-y-1.5">
+                <Label htmlFor={field + "-task"}>
+                  <T>Agent instructions</T>
+                </Label>
+                <Textarea
+                  id={field + "-task"}
+                  rows={3}
+                  maxLength={2000}
+                  value={action.instruction}
+                  onChange={(event) => change({ ...action, instruction: event.target.value })}
+                />
+                {custom && (provider?.driver === "hermes" || action.recordGuard) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor={field + "-guard"}>
+                      <T>Require a verified Gmail PDF</T>
+                    </Label>
+                    <Switch
+                      id={field + "-guard"}
+                      checked={action.recordGuard === "gmail-pdf"}
+                      onCheckedChange={(checked) => {
+                        const { recordGuard: _guard, receiptPublicKey: _key, ...rest } = action;
+                        change(
+                          checked
+                            ? { ...rest, recordGuard: "gmail-pdf", receiptPublicKey: "" }
+                            : rest,
+                        );
+                      }}
+                    />
+                  </div>
+                )}
+                {action.recordGuard === "gmail-pdf" && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor={field + "-key"}>
+                      <T>Receipt public key</T>
+                    </Label>
+                    <Input
+                      id={field + "-key"}
+                      aria-describedby={field + "-key-help"}
+                      aria-invalid={!validReceiptPublicKey(action.receiptPublicKey)}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={action.receiptPublicKey ?? ""}
+                      onChange={(event) =>
+                        change({ ...action, receiptPublicKey: event.target.value.trim() })
+                      }
+                    />
+                    <p id={field + "-key-help"} className="text-xs text-muted-foreground">
+                      <T>
+                        Paste the 43-character Ed25519 public key from your receipt signer. Never
+                        paste a private key.
+                      </T>
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : custom ? (
+              <div className="space-y-1.5">
+                <Label htmlFor={field + "-url"}>
+                  <T>Record URL prefix (optional)</T>
+                </Label>
+                <Input
+                  id={field + "-url"}
+                  maxLength={1700}
+                  value={action.recordUrlPrefix ?? ""}
+                  placeholder="https://example.org/items/"
+                  onChange={(event) => {
+                    const recordUrlPrefix = event.target.value;
+                    change({
+                      id: action.id,
+                      kind: "link",
+                      label: action.label,
+                      ...(recordUrlPrefix ? { recordUrlPrefix } : {}),
+                    });
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    Leave blank to open the source link. Otherwise the record ID is appended to your
+                    HTTPS address.
+                  </T>
+                </p>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+      {!validActions(actions) && (
+        <p role="alert" className="text-sm text-destructive">
+          <T>Check action labels, agent instructions, HTTPS addresses and receipt keys.</T>
+        </p>
+      )}
+    </div>
+  );
+}
 
 function CustomSourceEditor({
   initial,
+  actionProviders,
   preview,
   onBack,
   onSave,
 }: {
   initial: OpenItemsCustomSourceDraft | undefined;
+  actionProviders: readonly ServerProvider[] | null;
   preview: PreviewTarget | null;
   onBack: (event: MouseEvent<HTMLButtonElement>) => void;
   onSave: (event: MouseEvent<HTMLButtonElement>, source?: OpenItemsCustomSourceDraft) => void;
@@ -327,6 +595,7 @@ function CustomSourceEditor({
     instructions: initial?.instructions ?? "",
   });
   const [confirmChange, setConfirmChange] = useState(false);
+  const [actions, setActions] = useState(initial?.actions);
   const tool = fields.tool.trim();
   const account = fields.account.trim();
   const origin = fields.origin.trim();
@@ -342,6 +611,7 @@ function CustomSourceEditor({
     ...(account ? { account } : {}),
     ...(origin ? { origin } : {}),
     instructions: fields.instructions.trim().replace(/[\r\n]+/g, " "),
+    ...(!replace && actions !== undefined ? { actions } : {}),
   };
   const valid = validCustomSource(source);
   function update(key: keyof typeof fields, value: string) {
@@ -395,7 +665,11 @@ function CustomSourceEditor({
               onChange={(event) => update("instructions", event.target.value)}
             />
           </div>
-          {!valid && tool && fields.label.trim() && fields.instructions.trim() ? (
+          {!valid &&
+          validActions(actions ?? []) &&
+          tool &&
+          fields.label.trim() &&
+          fields.instructions.trim() ? (
             <p role="alert" className="text-sm text-destructive">
               <T>Use a plain tool name and an HTTPS origin without a path for links.</T>
             </p>
@@ -408,6 +682,19 @@ function CustomSourceEditor({
               </T>
             </p>
           ) : null}
+          {replace && actions?.length ? (
+            <p className="text-sm text-muted-foreground">
+              <T>Actions stay with the original source.</T>
+            </p>
+          ) : null}
+          {!replace && actionProviders && (
+            <SourceActionsEditor
+              providers={actionProviders}
+              actions={actions ?? []}
+              custom
+              onChange={setActions}
+            />
+          )}
           {tool && !openItemsPreviewTool(tool) ? (
             <p className="text-sm text-muted-foreground">
               <T>
@@ -503,7 +790,11 @@ function SourcePreview({
     );
     if (controller.signal.aborted) return;
     current.current = null;
-    setState(result._tag === "Success" ? result.value : { status: "failed" });
+    setState(
+      result._tag === "Success" && result.value.status !== "compared"
+        ? result.value
+        : { status: "failed" },
+    );
   };
   const failure = {
     unsupported: gt`This tool can’t be isolated for a preview. You can still save the schedule.`,

@@ -159,6 +159,33 @@ vi.mock(import("./SettingsScopeContext"), async (original) => {
   };
 });
 const slackRead = { slackSocket: { state: "auth_failed" } };
+const historyRead = {
+  promptPreview: true,
+  items: [
+    {
+      id: "invoice",
+      title: "Review yesterday’s invoice",
+      direction: "needs_me",
+      updatedAt: "2026-12-16T00:00:00Z",
+      source: {
+        kind: "slack",
+        scheduledTaskId: task.id,
+        excerpt: "Due this week",
+        url: "https://example.test",
+      },
+      checklist: { notes: "private" },
+    },
+    {
+      title: "Another schedule",
+      direction: "needs_me",
+      source: { kind: "slack", scheduledTaskId: "work" },
+    },
+  ],
+};
+vi.mock(import("../../state/openItems"), async (original) => ({
+  ...(await original()),
+  useOpenItemsEnvironmentScope: (() => ({ environmentIds: [environmentId] })) as never,
+}));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
 
@@ -177,7 +204,8 @@ vi.mock(import("../../state/server"), async (original) => {
       }: {
         environmentId: string;
         input: { slackStatusOnly?: boolean };
-      }) => (id === environmentId && input.slackStatusOnly ? slackRead : null)) as never,
+      }) =>
+        id === environmentId ? (input.slackStatusOnly ? slackRead : historyRead) : null) as never,
       scheduledTasksLive: (({ environmentId }: { environmentId: string }) =>
         taskList(environmentId)) as never,
       previewOpenItems: {
@@ -205,9 +233,12 @@ vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: ((request: unknown) => ({
     data:
-      request === null || request === threadFamilyRead || request === slackRead
+      request === null ||
+      request === threadFamilyRead ||
+      request === slackRead ||
+      request === historyRead
         ? request
-        : { tasks: state.tasksLoaded ? state.tasks : [] },
+        : { tasks: state.tasksLoaded ? state.tasks : [], openItemActions: true },
     error: null,
     isPending: false,
     refresh: vi.fn(),
@@ -455,6 +486,9 @@ describe("ScheduledTasksSettings", () => {
     await fill("CLI or MCP tool", "my-tasks");
     await fill("Source name", "To-dos");
     expect(page.getByText("Renew library card").query()).toBeNull();
+    await click("Add action");
+    await fill("Button label", "Prepare reply");
+    await fill("Agent instructions", "Draft a response for my review.");
     await click("Add source");
     await click("Save schedule");
     await vi.waitFor(() =>
@@ -464,12 +498,140 @@ describe("ScheduledTasksSettings", () => {
           openItemsSources: [],
           openItemsCustomRevision: 0,
           openItemsCustomSources: [
-            { label: "To-dos", tool: "my-tasks", instructions: "Tasks due today" },
+            {
+              label: "To-dos",
+              tool: "my-tasks",
+              instructions: "Tasks due today",
+              actions: [
+                {
+                  id: expect.any(String),
+                  kind: "work",
+                  label: "Prepare reply",
+                  instruction: "Draft a response for my review.",
+                },
+              ],
+            },
           ],
         }),
       }),
     );
   });
+  it("requires a receipt public key for guarded actions and drops it when the guard is removed", async () => {
+    setupEffortTask();
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const providers = registry.get(state.providers);
+    const providerInstanceId = ProviderInstanceId.make("documents");
+    registry.set(state.providers, [
+      ...providers,
+      {
+        ...providers[0]!,
+        instanceId: providerInstanceId,
+        driver: ProviderDriverKind.make("hermes"),
+      },
+    ]);
+    const action = {
+      id: "file",
+      kind: "work",
+      label: "File attachment",
+      instruction: "File the verified attachment.",
+      providerInstanceId,
+    } as const;
+    const source = {
+      id: "00000000-0000-4000-8000-000000000001",
+      label: "Documents",
+      tool: "documents",
+      instructions: "Find attachments.",
+      actions: [action],
+    };
+    state.tasks = [
+      {
+        ...task,
+        threadId: null,
+        openItemsEnabled: true,
+        openItemsSources: [],
+        openItemsCustomSources: [source],
+        openItemsCustomRevision: 1,
+      },
+    ];
+    await using _screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ScheduledTasksSettings taskId={task.id} />
+      </RegistryContext.Provider>,
+    );
+    await page.getByRole("button", { name: "Edit Documents" }).click();
+    const guard = page.getByRole("switch", { name: "Require a verified Gmail PDF" });
+    const provider = page.getByRole("combobox", { name: "Agent provider" });
+    const apply = page.getByRole("button", { name: "Apply changes" });
+    const key = page.getByRole("textbox", { name: "Receipt public key" });
+    await guard.click();
+    await expect.element(provider).toBeDisabled();
+    await expect.element(apply).toBeDisabled();
+    await userEvent.fill(key, "A".repeat(44));
+    await expect.element(apply).toBeDisabled();
+    await userEvent.fill(key, "A".repeat(43));
+    await expect.element(apply).toBeEnabled();
+    await apply.click();
+    await page.getByRole("button", { name: "Edit Documents" }).click();
+    await expect.element(key).toHaveValue("A".repeat(43));
+    await guard.click();
+    await expect.element(key).not.toBeInTheDocument();
+    await expect.element(provider).toBeEnabled();
+    await apply.click();
+    await page.getByRole("button", { name: "Save schedule" }).click();
+    await vi.waitFor(() => expect(state.upsert).toHaveBeenCalledOnce());
+    expect(state.upsert.mock.calls[0]![1].input.openItemsCustomSources).toEqual([source]);
+  });
+
+  it("compares a draft prompt only against consenting, same-schedule examples without saving", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [{ ...task, threadId: null, openItemsEnabled: true, modelSelection: selection }];
+    state.preview.mockReturnValue(Effect.succeed({ status: "compared", decisions: ["exclude"] }));
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    const prompt = page.getByRole("textbox", { name: "What needs your attention?" });
+    await userEvent.fill(prompt, "Only surface overdue invoices.");
+    await page.getByRole("button", { name: "Test on recent items" }).click();
+    await expect.element(page.getByText("Review yesterday’s invoice")).toBeVisible();
+    await expect.element(page.getByText("Another schedule")).not.toBeInTheDocument();
+    expect(state.preview).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Compare with draft" }).click();
+    await expect.element(page.getByText("Would exclude")).toBeVisible();
+    expect(state.preview).toHaveBeenCalledOnce();
+    const sent = state.preview.mock.calls[0]![1];
+    expect(sent.environmentId).toBe(environmentId);
+    expect(sent.input.history).toEqual({
+      prompt: "Only surface overdue invoices.",
+      examples: [
+        { title: "Review yesterday’s invoice", direction: "needs_me", excerpt: "Due this week" },
+      ],
+    });
+    expect(sent.input.runtimeMode).toBe("approval-required");
+    await userEvent.fill(prompt, "Surface all invoices.");
+    await expect.element(page.getByText("Would exclude")).not.toBeInTheDocument();
+    expect(state.upsert).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight historical comparison when the draft changes", async () => {
+    const selection = setupEffortTask();
+    state.tasks = [{ ...task, threadId: null, openItemsEnabled: true, modelSelection: selection }];
+    const interrupted = Promise.withResolvers<void>();
+    state.preview.mockReturnValue(
+      Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => interrupted.resolve()))),
+    );
+    await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+    await page.getByRole("button", { name: "Test on recent items" }).click();
+    await page.getByRole("button", { name: "Compare with draft" }).click();
+    await expect.element(page.getByRole("button", { name: "Comparing…" })).toBeDisabled();
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "What needs your attention?" }),
+      "Only reminders.",
+    );
+    await interrupted.promise;
+    await expect.element(page.getByText("Review yesterday’s invoice")).not.toBeInTheDocument();
+    expect(state.preview).toHaveBeenCalledOnce();
+    expect(state.upsert).not.toHaveBeenCalled();
+  });
+
   it("preserves a legacy schedule and its prompt while opting out of Slack live events", async () => {
     const selection = setupEffortTask();
     const prompt = "  Keep these custom instructions.\n";
@@ -480,6 +642,12 @@ describe("ScheduledTasksSettings", () => {
     const slackToggle = page.getByRole("switch", { name: "Use Slack live events" });
     await expect.element(slackToggle).toHaveAttribute("aria-checked", "true");
     await slackToggle.click();
+    await page.getByRole("button", { name: "Add action" }).click();
+    await userEvent.fill(page.getByRole("textbox", { name: "Button label" }), "Summarize thread");
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Agent instructions" }),
+      "List the decisions in this thread.",
+    );
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await page.getByRole("button", { name: "Save schedule" }).click();
     await vi.waitFor(() =>
@@ -491,6 +659,19 @@ describe("ScheduledTasksSettings", () => {
           openItemsEnabled: true,
           openItemsSources: ["slack", "jira", "outlook"],
           openItemsSlackSocketEnabled: false,
+          openItemsSourceActions: [
+            {
+              source: "slack",
+              actions: [
+                {
+                  id: expect.any(String),
+                  label: "Summarize thread",
+                  kind: "work",
+                  instruction: "List the decisions in this thread.",
+                },
+              ],
+            },
+          ],
           threadId: task.threadId,
           modelSelection: selection,
           runtimeMode: task.runtimeMode,

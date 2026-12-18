@@ -39,6 +39,26 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect("protects existing deadlines without treating a snooze as a date edit", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 160 });
+      yield* sql`
+        INSERT INTO open_items
+          (id, title, direction, status, source_json, due_at, snoozed_until, created_at, updated_at)
+        VALUES
+          ('dated', 'Dated', 'needs_me', 'open', '{}', '2026-02-01', NULL, '2026-01-01', '2026-01-01'),
+          ('later', 'Later', 'needs_me', 'open', '{}', NULL, '2026-02-01', '2026-01-01', '2026-01-02')
+      `;
+      yield* runMigrations({ toMigrationInclusive: 161 });
+      const rows = yield* sql`SELECT id, due_at_overridden FROM open_items ORDER BY id`;
+      assert.deepStrictEqual(rows, [
+        { id: "dated", due_at_overridden: 1 },
+        { id: "later", due_at_overridden: 0 },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

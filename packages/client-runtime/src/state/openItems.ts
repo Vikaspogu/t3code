@@ -3,8 +3,13 @@ import {
   customOpenItemKey,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemChecklist,
+  OPEN_ITEM_SOURCE_LABELS,
+  scheduledTaskOpenItemsSources,
+  type ScheduledTask,
   type ServerSettings,
 } from "@t3tools/contracts";
+import * as Hash from "effect/Hash";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
@@ -33,9 +38,46 @@ export function openItemSourceKey(item: OpenItem) {
   const source = item.source;
   return source?.kind === "custom" ? customOpenItemKey(source.sourceId) : (source?.kind ?? "t3");
 }
+
+export function openItemWatchSources(
+  item: OpenItem,
+  tasks: ReadonlyArray<
+    Pick<
+      ScheduledTask,
+      | "id"
+      | "title"
+      | "createdAt"
+      | "enabled"
+      | "openItemsEnabled"
+      | "openItemsSources"
+      | "openItemsCustomSources"
+    >
+  >,
+) {
+  const routes: Array<{ scheduledTaskId: ScheduledTask["id"]; sourceKey: string; label: string }> =
+    [];
+  for (const task of tasks) {
+    if (!task.enabled || !task.openItemsEnabled) continue;
+    if (
+      item.source &&
+      (item.source.scheduledTaskId !== task.id ||
+        Date.parse(task.createdAt) > Date.parse(item.createdAt))
+    )
+      continue;
+    const add = (sourceKey: string, label: string) => {
+      if (item.source ? openItemSourceKey(item) !== sourceKey : sourceKey === "slack") return;
+      routes.push({ scheduledTaskId: task.id, sourceKey, label: `${task.title} / ${label}` });
+    };
+    for (const key of scheduledTaskOpenItemsSources(task)) add(key, OPEN_ITEM_SOURCE_LABELS[key]);
+    for (const reader of task.openItemsCustomSources ?? [])
+      add(customOpenItemKey(reader.id), reader.label);
+  }
+  return routes;
+}
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
 export type OpenItemWorkStatus =
+  | "needs_check"
   | "needs_approval"
   | "needs_input"
   | "failed"
@@ -78,7 +120,7 @@ export function openItemDueState(item: OpenItem, now: Date): OpenItemDueState {
   return left <= OPEN_ITEM_DUE_SOON_MS ? "due_soon" : "later";
 }
 
-function isOpenItemSnoozed(item: OpenItem, now: Date): boolean {
+export function isOpenItemSnoozed(item: OpenItem, now: Date): boolean {
   return item.snoozedUntil !== null && at(item.snoozedUntil) > now.getTime();
 }
 
@@ -88,8 +130,11 @@ export function isOpenItemInProgress(item: OpenItem, now: Date): boolean {
 
 export function openItemWorkStatus(
   thread: OpenItemWorkThreadInput | null | undefined,
+  linked = false,
 ): OpenItemWorkStatus | null {
-  if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) return null;
+  if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) {
+    return linked ? "needs_check" : null;
+  }
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
     return "needs_approval";
   }
@@ -112,15 +157,81 @@ export function openItemWorkStatus(
   if (thread.latestRun?.status === "completed") {
     return "finished";
   }
-  return null;
+  return linked ? "needs_check" : null;
 }
 
 export function openItemWorkNeedsAttention(status: OpenItemWorkStatus | null): boolean {
-  return status === "needs_approval" || status === "needs_input" || status === "failed";
+  return (
+    status === "needs_approval" ||
+    status === "needs_input" ||
+    status === "failed" ||
+    status === "needs_check"
+  );
+}
+
+export function openItemChecklistFromSteps(titles: readonly string[]): OpenItemChecklist {
+  return { steps: titles.map((title) => ({ title, done: false })) };
+}
+
+export function openItemChecklistProgress(checklist: OpenItemChecklist) {
+  return {
+    completed: checklist.steps.filter((step) => step.done).length,
+    total: checklist.steps.length,
+  };
 }
 
 function startOfLocalDay(now: Date): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+
+export function openItemDailyBriefing(
+  items: readonly OpenItem[],
+  now: Date,
+  options: {
+    readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null;
+    readonly priorityOf?: (item: OpenItem) => string | null;
+    readonly changeOf?: (item: OpenItem) => "new" | "changed" | null;
+  } = {},
+) {
+  const today = startOfLocalDay(now);
+  const day = (offset: number) =>
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime();
+  const yesterday = day(-1);
+  const tomorrow = day(1);
+  const horizon = day(7);
+  const awake = items.filter((item) => item.status === "open" && !isOpenItemSnoozed(item, now));
+  const rank = (item: OpenItem) => {
+    const priority = options.priorityOf?.(item);
+    const due = item.dueAt ? at(item.dueAt) : Infinity;
+    if (priority === "now" || due <= now.getTime()) return 0;
+    if (priority === "today" || due < tomorrow) return 1;
+    return 2;
+  };
+  return {
+    priorities: awake
+      .filter((item) => item.direction === "needs_me" && !item.inProgressAt && rank(item) < 2)
+      .sort((a, b) => rank(a) - rank(b) || compareOpen(a, b)),
+    changed: awake
+      .filter((item) => at(item.updatedAt) >= yesterday || options.changeOf?.(item))
+      .sort((a, b) => at(b.updatedAt) - at(a.updatedAt)),
+    commitments: awake
+      .filter((item) => item.dueAt !== null && at(item.dueAt) < horizon)
+      .sort(compareOpen),
+    waiting: awake
+      .filter((item) => item.direction === "waiting_on_other" && !item.inProgressAt)
+      .sort(compareOpen),
+    agents: awake.filter((item) => {
+      const status = options.workStatusOf?.(item) ?? null;
+      return status === "finished" || openItemWorkNeedsAttention(status);
+    }),
+    completed: items.filter(
+      (item) =>
+        item.status === "done" &&
+        item.closedAt !== null &&
+        at(item.closedAt) >= yesterday &&
+        at(item.closedAt) < today,
+    ),
+  };
 }
 
 /** A date-only due date means the end of that day in the creator's time zone. */
@@ -299,4 +410,118 @@ export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenIt
     ),
     openLongest: [...open].sort((a, b) => at(a.createdAt) - at(b.createdAt)).slice(0, 3),
   };
+}
+
+export function openItemReviewRevision(item: OpenItem) {
+  const source = item.source;
+  return Hash.string(
+    JSON.stringify([
+      item.title,
+      item.dueAt,
+      item.counterparty,
+      item.repeat?.frequency,
+      item.repeat?.timeZone,
+      source?.excerpt,
+      source?.url,
+      source?.kind === "custom" ? source.recordId : source?.messageId,
+      source?.actionIds,
+      source?.kind === "custom" ? source.pdfReceipt?.signature : null,
+      ...(item.attentionAt ? [item.attentionAt, item.attentionEvidence] : []),
+      ...(item.checklist ? [item.checklist.steps, item.checklist.notes] : []),
+    ]),
+  ).toString(36);
+}
+
+function itemReferences(item: OpenItem) {
+  const source = item.source;
+  const keys = new Set<string>();
+  let text = item.title;
+  if (source) {
+    text += " " + source.excerpt;
+    if (source.kind !== "custom") {
+      keys.add(JSON.stringify([source.scheduledTaskId, source.kind, source.conversationKey]));
+      if (source.kind !== "slack" && source.kind !== "outlook")
+        text += " " + source.conversationKey;
+    }
+  }
+  for (const [key] of text.matchAll(/(?<![\w-])[A-Z][A-Z0-9_]{1,20}-\d{1,12}(?![\w-])/gu))
+    keys.add("issue:" + key);
+  for (const [key] of text.matchAll(/(?<![\w./-])[\w.-]{1,80}\/[\w.-]{1,100}#\d{1,12}(?![\w-])/gu))
+    keys.add("repo:" + key.toLowerCase());
+  for (const [, code] of text.matchAll(
+    /\b(?:booking|reservation|confirmation|pnr|order)\s*(?:number|code|ref)?[\s:#-]+([a-z0-9]{6,24})(?![\w-])/giu,
+  )) {
+    if (code && /\d/u.test(code)) keys.add("reference:" + code.toUpperCase());
+  }
+  return keys;
+}
+
+// The caller supplies the owning server's items. Suggestions never change either item.
+export function getOpenItemRelationships(item: OpenItem, items: readonly OpenItem[]) {
+  const references = itemReferences(item);
+  const related: { item: OpenItem; suggested: boolean }[] = [];
+  for (const other of items) {
+    if (
+      other.id === item.id ||
+      item.excludedItemIds?.includes(other.id) ||
+      other.excludedItemIds?.includes(item.id)
+    )
+      continue;
+    if (item.relatedItemIds?.includes(other.id) || other.relatedItemIds?.includes(item.id))
+      related.push({ item: other, suggested: false });
+    else if (references.size > 0 && [...itemReferences(other)].some((key) => references.has(key)))
+      related.push({ item: other, suggested: true });
+  }
+  return related;
+}
+
+const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const frequencies = { day: "daily", week: "weekly", month: "monthly", year: "yearly" } as const;
+
+export function parseOpenItemCapture(text: string, now: Date) {
+  let title = text.trim();
+  const parsed: {
+    title: string;
+    dueDate?: string;
+    frequency?: (typeof frequencies)[keyof typeof frequencies];
+    direction?: "needs_me" | "waiting_on_other";
+    counterparty?: string;
+  } = { title };
+  const commitment = /^(waiting (?:on|for)|i owe)\s+([^:\n]{1,120}):\s*(.+)$/iu.exec(title);
+  if (commitment?.[2]?.trim() && commitment[3]) {
+    parsed.direction = commitment[1]?.toLowerCase() === "i owe" ? "needs_me" : "waiting_on_other";
+    parsed.counterparty = commitment[2].trim();
+    title = commitment[3].trim();
+  }
+  const repeat = /\s+every (day|week|month|year)$/iu.exec(title);
+  if (repeat?.[1]) {
+    parsed.frequency = frequencies[repeat[1].toLowerCase() as keyof typeof frequencies];
+    title = title.slice(0, repeat.index).trim();
+  }
+  const date =
+    /\s+(?:(?:due|on|by)\s+)?(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d{2}-\d{2})$/iu.exec(
+      title,
+    );
+  if (date?.[1]) {
+    const token = date[1].toLowerCase();
+    let dueDate = token;
+    if (!token.includes("-")) {
+      const days =
+        token === "today"
+          ? 0
+          : token === "tomorrow"
+            ? 1
+            : (weekdays.indexOf(token) - now.getDay() + 7) % 7;
+      const due = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, 12);
+      dueDate = [
+        due.getFullYear(),
+        String(due.getMonth() + 1).padStart(2, "0"),
+        String(due.getDate()).padStart(2, "0"),
+      ].join("-");
+    }
+    if (!openItemDueAtFromLocalDate(dueDate)) return null;
+    parsed.dueDate = dueDate;
+    title = title.slice(0, date.index).trim();
+  }
+  return title && title !== parsed.title ? { ...parsed, title } : null;
 }

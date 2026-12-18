@@ -1,9 +1,16 @@
 // oxlint-disable effecttsgo/global-date -- Assert against the runtime’s local calendar and time zone.
-import { EnvironmentId, OpenItemId, type OpenItem } from "@t3tools/contracts";
+import { EnvironmentId, OpenItemId, ScheduledTaskId, type OpenItem } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   agentsWaiting,
+  getOpenItemRelationships,
+  openItemDailyBriefing,
+  openItemChecklistFromSteps,
+  openItemChecklistProgress,
+  openItemReviewRevision,
+  openItemWatchSources,
+  parseOpenItemCapture,
   groupOpenItems,
   isOpenItemInProgress,
   openItemWorkNeedsAttention,
@@ -35,6 +42,63 @@ const item = (id: string, overrides: Partial<OpenItem> = {}): OpenItem => ({
   ...overrides,
 });
 
+it("starts a fresh checklist from titles and resurfaces changed notes or progress", () => {
+  const fresh = openItemChecklistFromSteps(["Compare routes", "Save shortlist"]);
+  expect(fresh).toEqual({
+    steps: [
+      { title: "Compare routes", done: false },
+      { title: "Save shortlist", done: false },
+    ],
+  });
+  const changed = { steps: fresh.steps.map((step, i) => ({ ...step, done: i === 0 })) };
+  expect(openItemChecklistProgress(changed)).toEqual({ completed: 1, total: 2 });
+  const revision = openItemReviewRevision(item("trip", { checklist: fresh }));
+  expect(openItemReviewRevision(item("trip", { checklist: changed }))).not.toBe(revision);
+  expect(
+    openItemReviewRevision(item("trip", { checklist: { ...fresh, notes: "Option A" } })),
+  ).not.toBe(revision);
+  expect(openItemReviewRevision(item("trip", { checklist: null }))).toBe(
+    openItemReviewRevision(item("trip")),
+  );
+});
+
+it("briefs by local day and keeps dormant items and unrelated closures out of today's decisions", () => {
+  const now = local(2026, 3, 9, 10);
+  const yesterday = local(2026, 3, 8).toISOString();
+  const due = item("due", { dueAt: local(2026, 3, 9, 18).toISOString() });
+  const later = item("later", { dueAt: local(2026, 3, 10).toISOString(), counterparty: "Alex" });
+  const waiting = item("reply", { direction: "waiting_on_other", updatedAt: yesterday });
+  const agent = item("help", { inProgressAt: yesterday });
+  const closed = item("closed", { status: "done", closedAt: yesterday });
+  const pinned = item("pinned");
+  const all = [
+    later,
+    pinned,
+    waiting,
+    agent,
+    closed,
+    due,
+    item("asleep", {
+      snoozedUntil: local(2026, 3, 10).toISOString(),
+      dueAt: yesterday,
+      updatedAt: yesterday,
+    }),
+    item("old", { status: "done", closedAt: local(2026, 3, 7, 23, 59).toISOString() }),
+    item("today", { status: "done", closedAt: local(2026, 3, 9).toISOString() }),
+  ];
+  const brief = openItemDailyBriefing(all, now, {
+    workStatusOf: (entry) => (entry === agent ? "needs_input" : null),
+    priorityOf: (entry) => (entry === pinned ? "now" : null),
+  });
+  expect(brief.priorities).toEqual([pinned, due]);
+  expect(brief.waiting).toEqual([waiting]);
+  expect(brief.agents).toEqual([agent]);
+  expect(brief.completed).toEqual([closed]);
+  expect(brief.changed).toEqual([waiting]);
+  expect(brief.commitments).toContain(later);
+  expect(brief.commitments).not.toContain(waiting);
+});
+
 it("never broadens the Open items scope while loading or when a pinned server is unavailable", () => {
   const work = EnvironmentId.make("work");
   const personal = EnvironmentId.make("personal");
@@ -51,6 +115,111 @@ it("never broadens the Open items scope while loading or when a pinned server is
 
 describe("open items", () => {
   const now = local(2026, 3, 10, 12);
+
+  it("distinguishes meaningful edits from a check or a snooze without storing text", () => {
+    const original = item("Call the clinic");
+    const revision = openItemReviewRevision(original);
+    expect(revision).not.toContain(original.title);
+    expect(
+      openItemReviewRevision({
+        ...original,
+        updatedAt: now.toISOString(),
+        snoozedUntil: now.toISOString(),
+      }),
+    ).toBe(revision);
+    expect(openItemReviewRevision({ ...original, dueAt: now.toISOString() })).not.toBe(revision);
+    expect(openItemReviewRevision({ ...original, attentionAt: now.toISOString() })).not.toBe(
+      revision,
+    );
+    expect(openItemReviewRevision({ ...original, attentionAt: null })).toBe(revision);
+  });
+
+  it("offers only active watch routes and keeps sourced records on their own schedule", () => {
+    const id = ScheduledTaskId.make("inbox");
+    const sourceId = "53221549-8178-41cc-bb88-525d3118ae77";
+    const task = {
+      id,
+      title: "Inbox",
+      createdAt: local(2026, 2, 1).toISOString(),
+      enabled: true,
+      openItemsEnabled: true,
+      openItemsCustomSources: [
+        { id: sourceId, label: "Mail", tool: "reader", instructions: "Read only" },
+      ],
+    };
+    const tasks = [
+      task,
+      { ...task, id: ScheduledTaskId.make("off"), enabled: false },
+      { ...task, id: ScheduledTaskId.make("normal"), openItemsEnabled: false },
+    ];
+    expect(
+      openItemWatchSources(item("Find flights"), tasks).map((route) => route.sourceKey),
+    ).toEqual(["jira", "outlook", `custom:${sourceId}`]);
+    const mail = item("Flight", {
+      source: {
+        kind: "custom",
+        scheduledTaskId: id,
+        sourceId,
+        label: "Mail",
+        recordId: "a",
+        excerpt: "abc",
+      },
+    });
+    expect(
+      openItemWatchSources(mail, [...tasks, { ...task, id: ScheduledTaskId.make("another") }]),
+    ).toEqual([{ scheduledTaskId: id, sourceKey: `custom:${sourceId}`, label: "Inbox / Mail" }]);
+    expect(openItemWatchSources(mail, [{ ...task, openItemsCustomSources: [] }])).toEqual([]);
+    expect(openItemWatchSources(mail, [{ ...task, createdAt: now.toISOString() }])).toEqual([]);
+  });
+
+  it("relates strong references, honours a rejection and never groups by words alone", () => {
+    const original = item("Review OPS-728 or booking #XJ8F9Z", {
+      relatedItemIds: [OpenItemId.make("Manually linked")],
+      excludedItemIds: [OpenItemId.make("Cancel booking #XJ8F9Z")],
+    });
+    const others = [
+      "Manually linked",
+      "See OPS-728",
+      "Confirmation XJ8F9Z",
+      "Review OPS-7289",
+      "Cancel booking #XJ8F9Z",
+      "Review booking",
+      "Read OPS-728-FORK",
+    ].map((title) => item(title));
+    expect(
+      getOpenItemRelationships(original, [original, ...others]).map((entry) => [
+        entry.item.title,
+        entry.suggested,
+      ]),
+    ).toEqual([
+      ["Manually linked", false],
+      ["See OPS-728", true],
+      ["Confirmation XJ8F9Z", true],
+    ]);
+    expect(
+      getOpenItemRelationships(item("Check org/api#25"), [
+        item("See org/ui#25"),
+        item("Review org/api#25"),
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it("offers an editable capture preview without guessing dates or people", () => {
+    expect(parseOpenItemCapture("Pay rent tomorrow every month", now)).toEqual({
+      title: "Pay rent",
+      dueDate: "2026-03-11",
+      frequency: "monthly",
+    });
+    expect(parseOpenItemCapture("Waiting on Lee: travel dates by Friday", now)).toEqual({
+      title: "travel dates",
+      direction: "waiting_on_other",
+      counterparty: "Lee",
+      dueDate: "2026-03-13",
+    });
+    expect(parseOpenItemCapture("Check ticket 2026-02-30", now)).toBeNull();
+    expect(parseOpenItemCapture("Find tomorrow's tickets", now)).toBeNull();
+    expect(parseOpenItemCapture("Call dentist on 2027-03-05", now)?.dueDate).toBe("2027-03-05");
+  });
 
   it("treats a date-only due date as the end of that local day", () => {
     const dueAt = openItemDueAtFromLocalDate("2026-03-10");
@@ -321,6 +490,10 @@ describe("open items", () => {
       ...overrides,
     });
     expect(openItemWorkStatus(undefined)).toBeNull();
+    expect(openItemWorkStatus(undefined, true)).toBe("needs_check");
+    expect(openItemWorkStatus(t({ archivedAt: now.toISOString() }), true)).toBe("needs_check");
+    expect(openItemWorkStatus(t({ latestRun: null }), true)).toBe("needs_check");
+    expect(openItemWorkNeedsAttention("needs_check")).toBe(true);
     expect(
       openItemWorkStatus(t({ archivedAt: now.toISOString(), hasPendingApprovals: true })),
     ).toBeNull();

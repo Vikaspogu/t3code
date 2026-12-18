@@ -34,6 +34,7 @@ import {
   type OpenItemsCustomSource,
   customOpenItemKey,
   OpenItemsCustomDrafts,
+  OpenItemsSourceActions,
   managedRuntimeModeDenial,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -251,6 +252,7 @@ const decodeOpenItemsSourcesJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(OpenItemsSourceKind)),
 );
 const decodeCustomDrafts = Schema.decodeUnknownEffect(OpenItemsCustomDrafts);
+const decodeActionDrafts = Schema.decodeUnknownEffect(OpenItemsSourceActions);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -283,6 +285,7 @@ interface ScheduledTaskRow {
   readonly open_items_enabled: number;
   readonly open_items_sources_json: string | null;
   readonly open_items_custom_sources_json: string | null;
+  readonly open_items_source_actions_json: string | null;
   readonly open_items_custom_revision: number;
   readonly open_items_slack_socket_enabled: number;
   readonly send_mode: string;
@@ -387,17 +390,41 @@ const resolveCustomSources = Effect.fnUntraced(function* (
   input: ScheduledTaskUpsertInput,
   current: ScheduledTask | null,
   random: SecureRandom.SecureRandom["Service"],
-) {
+): Effect.fn.Return<
+  Pick<
+    ScheduledTask,
+    "openItemsCustomSources" | "openItemsCustomRevision" | "openItemsSourceActions"
+  >,
+  ScheduledTaskError
+> {
   const revision = current?.openItemsCustomRevision ?? 0;
   const draftsInput = input.openItemsCustomSources;
-  if (draftsInput === undefined && revision === 0 && !input.openItemsCustomRevision) return {};
+  const retained = (current?.openItemsSourceActions ?? []).filter(
+    ({ source }) => !input.openItemsSources || input.openItemsSources.includes(source),
+  );
+  if (
+    draftsInput === undefined &&
+    input.openItemsSourceActions === undefined &&
+    current?.openItemsCustomSources === undefined &&
+    (input.openItemsCustomRevision === undefined || input.openItemsCustomRevision === revision)
+  ) {
+    if (!revision) return {};
+    const removed = retained.length !== (current?.openItemsSourceActions?.length ?? 0);
+    return {
+      openItemsCustomRevision: removed ? revision + 1 : revision,
+      ...(retained.length ? { openItemsSourceActions: retained } : {}),
+    };
+  }
   if (draftsInput === undefined || input.openItemsCustomRevision !== revision) {
     return yield* taskError("Reload the task and save all its custom sources.", { taskId });
   }
   const drafts = yield* decodeCustomDrafts(draftsInput).pipe(
     Effect.mapError(() => taskError("Invalid Open items custom sources.", { taskId })),
   );
-  if (revision === 0 && drafts.length === 0) return {};
+  const actions = yield* decodeActionDrafts(input.openItemsSourceActions ?? retained).pipe(
+    Effect.mapError(() => taskError("Invalid Open items actions.", { taskId })),
+  );
+  if (revision === 0 && drafts.length === 0 && actions.length === 0) return {};
 
   const existing = new Map(current?.openItemsCustomSources?.map((source) => [source.id, source]));
   const sources: Array<OpenItemsCustomSource> = [];
@@ -416,9 +443,21 @@ const resolveCustomSources = Effect.fnUntraced(function* (
       return yield* taskError("Unknown, repeated or changed custom source ID.", { taskId });
     }
     existing.delete(draft.id);
-    sources.push({ ...draft, id: draft.id });
+    // Older clients omit actions. Only an explicit empty list clears them.
+    sources.push({
+      ...draft,
+      id: draft.id,
+      ...(draft.actions === undefined && saved.actions ? { actions: saved.actions } : {}),
+    });
   }
-  return { openItemsCustomSources: sources, openItemsCustomRevision: revision + 1 };
+  return {
+    // An empty array also records that a client deliberately cleared earlier custom readers.
+    ...(sources.length || current?.openItemsCustomSources !== undefined
+      ? { openItemsCustomSources: sources }
+      : {}),
+    openItemsCustomRevision: revision + 1,
+    ...(actions.length > 0 ? { openItemsSourceActions: actions } : {}),
+  };
 });
 
 function iso(value: DateTime.DateTime): string {
@@ -556,6 +595,13 @@ const decodeRow = Effect.fnUntraced(
         : {
             openItemsCustomSources: yield* OpenItems.decodeCustomSources(
               row.open_items_custom_sources_json,
+            ),
+          }),
+      ...(row.open_items_source_actions_json === null
+        ? {}
+        : {
+            openItemsSourceActions: yield* OpenItems.decodeSourceActions(
+              row.open_items_source_actions_json,
             ),
           }),
       ...(row.open_items_custom_revision === 0
@@ -734,6 +780,7 @@ export const layer = Layer.effect(
         open_items_enabled,
         open_items_sources_json,
         open_items_custom_sources_json,
+        open_items_source_actions_json,
         open_items_custom_revision,
         open_items_slack_socket_enabled,
         send_mode,
@@ -786,6 +833,7 @@ export const layer = Layer.effect(
         open_items_enabled,
         open_items_sources_json,
         open_items_custom_sources_json,
+        open_items_source_actions_json,
         open_items_custom_revision,
         open_items_slack_socket_enabled,
         send_mode,
@@ -938,8 +986,14 @@ export const layer = Layer.effect(
       },
     ) => {
       const custom = task.openItemsCustomSources ?? [];
+      const actionsFor = (value: ScheduledTask | null, source: OpenItemsSourceKind) =>
+        value?.openItemsSourceActions?.filter(
+          (group) => group.source === source && group.actions.length > 0,
+        ) ?? [];
       const retainedSources = [
-        ...scheduledTaskOpenItemsSources(task),
+        ...scheduledTaskOpenItemsSources(task).filter((source) =>
+          OpenItems.sameSourceActions(actionsFor(current, source), actionsFor(task, source)),
+        ),
         ...(OpenItems.sameCustomSources(current?.openItemsCustomSources ?? [], custom)
           ? custom.map((source) => customOpenItemKey(source.id))
           : []),
@@ -957,6 +1011,7 @@ export const layer = Layer.effect(
           open_items_enabled,
           open_items_sources_json,
           open_items_custom_sources_json,
+          open_items_source_actions_json,
           open_items_custom_revision,
           open_items_slack_socket_enabled,
           send_mode,
@@ -989,6 +1044,7 @@ export const layer = Layer.effect(
           ${task.openItemsEnabled === true ? 1 : 0},
           ${task.openItemsSources === undefined ? null : JSON.stringify(task.openItemsSources)},
           ${task.openItemsCustomSources === undefined ? null : JSON.stringify(task.openItemsCustomSources)},
+          ${task.openItemsSourceActions === undefined ? null : JSON.stringify(task.openItemsSourceActions)},
           ${task.openItemsCustomRevision ?? 0},
           ${task.openItemsSlackSocketEnabled === false ? 0 : 1},
           ${task.sendMode},
@@ -1030,6 +1086,7 @@ export const layer = Layer.effect(
           open_items_enabled = excluded.open_items_enabled,
           open_items_sources_json = excluded.open_items_sources_json,
           open_items_custom_sources_json = excluded.open_items_custom_sources_json,
+          open_items_source_actions_json = excluded.open_items_source_actions_json,
           open_items_custom_revision = excluded.open_items_custom_revision,
           open_items_slack_socket_enabled = excluded.open_items_slack_socket_enabled,
           send_mode = COALESCE(${sendMode ?? null}, scheduled_tasks.send_mode),
@@ -1928,6 +1985,9 @@ export const layer = Layer.effect(
                         active.openItemsCustomSources !== undefined
                           ? { customSources: active.openItemsCustomSources }
                           : {}),
+                        ...(active.openItemsSourceActions
+                          ? { sourceActions: active.openItemsSourceActions }
+                          : {}),
                         runId: messageId,
                         startedAt: startedAtIso,
                         useSlackSocket: scheduledTaskUsesSlackSocket(active),
@@ -2720,6 +2780,7 @@ export const layer = Layer.effect(
       listRows().pipe(
         Effect.map((tasks) => ({
           tasks,
+          openItemActions: true as const,
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -2946,6 +3007,24 @@ export const layer = Layer.effect(
           (hasCustom && current?.openItemsEnabled !== true ? [] : undefined);
         if (openItemsEnabled && sources?.length === 0 && !hasCustom) {
           return yield* taskError("Pick at least one Open items source.", { taskId: id });
+        }
+        const activeSources = scheduledTaskOpenItemsSources(
+          sources === undefined ? {} : { openItemsSources: sources },
+        );
+        if (
+          custom.openItemsSourceActions?.some(
+            ({ source, actions }) =>
+              !activeSources.includes(source) ||
+              actions.some((action) =>
+                action.kind === "work"
+                  ? action.recordGuard !== undefined
+                  : action.recordUrlPrefix !== undefined,
+              ),
+          )
+        ) {
+          return yield* taskError("Choose actions supported by an active Open items source.", {
+            taskId: id,
+          });
         }
         const quietHours =
           current?.schedule.type === "interval" ? current.schedule.quietHours : undefined;

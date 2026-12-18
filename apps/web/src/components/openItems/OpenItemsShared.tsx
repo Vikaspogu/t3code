@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  openItemDueAtFromLocalDate,
   openItemDueState,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
@@ -8,10 +9,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { localSnoozeDate as localDate } from "@t3tools/client-runtime/state/thread-settled";
 import {
   type EnvironmentId,
   OPEN_ITEM_TITLE_MAX_LENGTH,
   type OpenItem,
+  type OpenItemRepeat,
   type OpenItemSourceHealth,
   type OpenItemsSlackSocketStatus,
   customOpenItemKey,
@@ -28,13 +31,15 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   ActivityIcon,
   AlertCircleIcon,
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   BotIcon,
   CalendarClockIcon,
-  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
   CircleDotIcon,
   ClockIcon,
+  EyeIcon,
   GitBranchIcon,
   HashIcon,
   HelpCircleIcon,
@@ -71,7 +76,9 @@ import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
+import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
+import { OpenItemCommitment } from "./OpenItemCommitment";
 import { OpenItemsSlackSocketSection } from "./OpenItemsSlackSocketCard";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -90,8 +97,11 @@ export type OpenItemActions = ReturnType<typeof useOpenItemActions>;
 type OpenItemsSectionTone = "urgent" | "active" | "neutral" | "muted";
 
 export type OpenItemTitleEdit = {
-  readonly id: OpenItem["id"];
-  readonly title: string;
+  readonly itemKey: string;
+  readonly title?: string;
+  readonly dueDate?: string;
+  readonly repeat?: OpenItemRepeat | null;
+  readonly counterparty?: string;
   readonly saving: boolean;
   // Each opened editor gets its own session, so a late save can only close the editor that sent it.
   readonly session: symbol;
@@ -235,10 +245,18 @@ export function OpenItemWorkStatusBadge({
       </Badge>
     );
   }
+  if (status === "needs_check") {
+    return (
+      <Badge size="sm" variant="warning" className="shrink-0">
+        <AlertCircleIcon aria-hidden />
+        {gt`Check progress`}
+      </Badge>
+    );
+  }
   return (
-    <Badge size="sm" variant="success" className="shrink-0">
-      <CheckCircle2Icon aria-hidden />
-      {gt`Agent finished`}
+    <Badge size="sm" variant="info" className="shrink-0">
+      <EyeIcon aria-hidden />
+      {gt`Ready for review`}
     </Badge>
   );
 }
@@ -264,24 +282,47 @@ export function OpenItemTitleEditor({
   setEdit,
   onSave,
   saveOnBlur = true,
+  allowCommitment = false,
 }: {
   readonly item: OpenItem;
   readonly edit: OpenItemTitleEdit;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
-  readonly onSave: (title: string) => Promise<boolean>;
+  readonly onSave: OpenItemActions["update"];
   readonly saveOnBlur?: boolean;
+  readonly allowCommitment?: boolean;
 }) {
   const gt = useGT();
   const patch = (next: Partial<OpenItemTitleEdit> | null) =>
     setEdit((current) =>
       current?.session !== edit.session ? current : next === null ? null : { ...current, ...next },
     );
+  const title = edit.title ?? item.title;
+  const currentDate = item.dueAt === null ? "" : localDate(new Date(item.dueAt));
+  const dueDate = edit.dueDate ?? currentDate;
+  const dateChanged = item.status === "open" && dueDate !== currentDate;
+  const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
+  const repeat = edit.repeat === undefined ? (item.repeat ?? null) : edit.repeat;
+  const person = edit.counterparty ?? item.counterparty ?? "";
+  const personChanged = person.trim() !== (item.counterparty ?? "");
+  const invalidDate =
+    (dateChanged && dueDate !== "" && dueAt === null) || (repeat !== null && !dueAt);
   const save = async () => {
-    const trimmed = edit.title.trim();
-    if (edit.saving) return;
-    if (trimmed.length === 0 || trimmed === item.title) return patch(null);
+    const trimmed = title.trim();
+    if (edit.saving || invalidDate) return;
+    if (
+      trimmed.length === 0 ||
+      (trimmed === item.title && !dateChanged && !personChanged && edit.repeat === undefined)
+    )
+      return patch(null);
     patch({ saving: true });
-    patch((await onSave(trimmed)) ? null : { saving: false });
+    const saved = await onSave({
+      id: item.id,
+      ...(trimmed !== item.title ? { title: trimmed } : {}),
+      ...(dateChanged ? { dueAt } : {}),
+      ...(personChanged ? { counterparty: person.trim() || null } : {}),
+      ...(edit.repeat !== undefined ? { repeat } : {}),
+    });
+    patch(saved ? null : { saving: false });
   };
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -290,7 +331,7 @@ export function OpenItemTitleEditor({
         size="sm"
         rows={2}
         aria-label={gt`Open item title`}
-        value={edit.title}
+        value={title}
         maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
         readOnly={edit.saving}
         onChange={(event) => patch({ title: event.currentTarget.value })}
@@ -308,12 +349,38 @@ export function OpenItemTitleEditor({
         }}
       />
       {!saveOnBlur ? (
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {item.status === "open" ? (
+            <div className="w-36">
+              <Input
+                size="sm"
+                type="date"
+                aria-label={gt`Due date`}
+                aria-invalid={invalidDate}
+                value={dueDate}
+                readOnly={edit.saving}
+                onChange={(event) => patch({ dueDate: event.currentTarget.value })}
+              />
+            </div>
+          ) : null}
+          {allowCommitment && item.status === "open" ? (
+            <OpenItemCommitment
+              counterparty={person}
+              repeat={repeat}
+              disabled={edit.saving}
+              canRepeat={!item.source}
+              onCounterparty={(counterparty) => patch({ counterparty })}
+              onRepeat={(next) => patch({ repeat: next })}
+            />
+          ) : null}
+          {repeat && !dueAt ? (
+            <span className="text-destructive">{gt`Choose a due date to repeat this item.`}</span>
+          ) : null}
           <Button
             type="button"
             size="compact"
             variant="outline"
-            disabled={edit.saving}
+            disabled={edit.saving || invalidDate}
             onClick={() => void save()}
           >
             {gt`Save`}
@@ -370,6 +437,59 @@ export function OpenItemThreadLink({
     >
       {label ?? thread.title}
     </button>
+  );
+}
+
+export function OpenItemDeferralBadge({ item }: { readonly item: OpenItem }) {
+  const gt = useGT();
+  if (!item.snoozedUntil) return null;
+  return (
+    <Badge size="sm" variant="outline" className="shrink-0">
+      {item.archivedAt ? (
+        <>
+          <ArchiveIcon aria-hidden />
+          {gt`Archived`}
+        </>
+      ) : (
+        <>
+          <ClockIcon aria-hidden />
+          {gt`Until ${{ time: formatWhen(item.snoozedUntil) }}`}
+        </>
+      )}
+    </Badge>
+  );
+}
+
+export function OpenItemRestoreButton({
+  item,
+  actions,
+  iconOnly = false,
+}: {
+  readonly item: OpenItem;
+  readonly actions: OpenItemActions;
+  readonly iconOnly?: boolean;
+}) {
+  const gt = useGT();
+  const [pending, setPending] = useState(false);
+  const restore = async () => {
+    if (pending) return;
+    setPending(true);
+    await actions.update({ id: item.id, expectedUpdatedAt: item.updatedAt, archived: false });
+    setPending(false);
+  };
+  return (
+    <Button
+      type="button"
+      size={iconOnly ? "icon-xs" : "compact"}
+      variant={iconOnly ? "ghost-muted" : "outline"}
+      aria-label={gt`Restore`}
+      title={gt`Restore`}
+      disabled={pending}
+      onClick={() => void restore()}
+    >
+      <ArchiveRestoreIcon aria-hidden />
+      {iconOnly ? null : gt`Restore`}
+    </Button>
   );
 }
 
@@ -1123,7 +1243,7 @@ function formatDueDate(iso: string): string {
   );
 }
 
-export function formatWhen(iso: string): string {
+function formatWhen(iso: string): string {
   return new Intl.DateTimeFormat(getFormattingLocale(), {
     weekday: "short",
     hour: "numeric",

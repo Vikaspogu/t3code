@@ -59,6 +59,7 @@ import {
   type ProviderOptionSelection,
   ProviderRequestKind,
   type RuntimeMode,
+  type OpenItemsCustomSourceDraft,
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
   scheduledTaskEffectiveSendMode,
@@ -328,6 +329,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Strip action definitions on both paths, including direct calls that skip the MCP wire decoder.
+function readerOnly<T extends OpenItemsCustomSourceDraft>({ actions: _actions, ...reader }: T) {
+  return reader;
+}
+
 function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
   return {
     scheduledTaskId: task.id,
@@ -345,7 +351,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     ...(task.openItemsSources === undefined ? {} : { openItemsSources: task.openItemsSources }),
     ...(task.openItemsCustomSources === undefined
       ? {}
-      : { openItemsCustomSources: task.openItemsCustomSources }),
+      : { openItemsCustomSources: task.openItemsCustomSources.map(readerOnly) }),
     ...(task.openItemsCustomRevision === undefined
       ? {}
       : { openItemsCustomRevision: task.openItemsCustomRevision }),
@@ -2752,7 +2758,7 @@ const make = Effect.gen(function* () {
         schedule: input.schedule,
         openItemsEnabled: input.openItemsEnabled ?? false,
         openItemsSources: input.openItemsSources,
-        openItemsCustomSources: input.openItemsCustomSources,
+        openItemsCustomSources: input.openItemsCustomSources?.map(readerOnly),
         openItemsCustomRevision: input.openItemsCustomRevision,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
@@ -2882,7 +2888,7 @@ const make = Effect.gen(function* () {
             ? {}
             : { openItemsEnabled: input.openItemsEnabled }),
           openItemsSources: input.openItemsSources,
-          openItemsCustomSources: input.openItemsCustomSources,
+          openItemsCustomSources: input.openItemsCustomSources?.map(readerOnly),
           openItemsCustomRevision: input.openItemsCustomRevision,
           projectId: existing.projectId,
           threadId,
