@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentsWaiting,
   isOpenItemInProgress,
@@ -40,7 +39,6 @@ import {
   useOpenItemsSourceHealthClock,
 } from "../../state/openItems";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -52,14 +50,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   buildDoneItemsProjection,
   filterOpenItemsBySource,
-  groupNeedsYouByPriority,
   groupOpenItemsBoard,
   OPEN_ITEMS_PAGE_SIZE,
-  inboxSections,
-  needsWorkReview,
+  inboxAttention,
   openItemWorkStatusLookup,
   newestRequestFirst,
-  isOpenItemUnseen,
   sourceLabels,
   type InboxBand,
   type OpenItemPriority,
@@ -77,6 +72,7 @@ import {
 import {
   formatRetryDuration,
   type OpenItemActions,
+  OpenItemsOverview,
   OpenItemsSectionHeader,
   OpenItemSourceIcon,
   OpenItemsSourceHealth,
@@ -358,20 +354,23 @@ function OpenItemsBoard({
   const agentRequests = agentsWaiting(threads, now);
   const rawWaitingThreads =
     !hasItemFilters && (effectiveFilter === "all" || effectiveFilter === "t3") ? agentRequests : [];
-  const reviews = board.inProgress.filter((item) => needsWorkReview(workStatusOf(item)));
-  const getSections = (overrides = priorityOverrides) =>
-    inboxSections(
-      groupNeedsYouByPriority(board.needsYou, now, overrides, resolveEnvironmentId, rules),
-      reviews,
-      (item) =>
-        isOpenItemUnseen(
-          item,
-          lookupOpenItemsLastSeenAt(baseline, resolveEnvironmentId(item)),
-          now,
-        ),
-      (item) => changeOf(item) !== null,
-    );
-  const sections = getSections().filter(({ items }) => items.length > 0);
+  const getInbox = (
+    overrides = priorityOverrides,
+    scopedBoard = board,
+    waiting = rawWaitingThreads,
+  ) =>
+    inboxAttention(scopedBoard, now, {
+      legacyPriorities: openItems.preferenceEnvironmentIds.length === 0,
+      overrides,
+      rules,
+      resolveEnvironmentId,
+      workStatusOf,
+      waiting,
+      lastSeen: (item) => lookupOpenItemsLastSeenAt(baseline, resolveEnvironmentId(item)),
+      changeOf,
+    });
+  const inbox = getInbox();
+  const sections = inbox.sections;
   const doneProjection = buildDoneItemsProjection({
     items: viewItems,
     transitions:
@@ -782,7 +781,7 @@ function OpenItemsBoard({
     setSelectedKey(key);
     preferences.setPriority(targetItem, priority, updatedAt);
     if (activeTab === "needs-you") {
-      const nextGrouped = getSections(nextOverrides);
+      const nextGrouped = getInbox(nextOverrides).sections;
       const destination = nextGrouped.find(({ items }) => items.includes(targetItem));
       if (destination) handleExpandBand(destination.band);
       const nextKeys = nextGrouped.flatMap(({ band, items }) =>
@@ -1089,12 +1088,7 @@ function OpenItemsBoard({
   const tabLabels: Record<OpenItemsTab, { readonly label: string; readonly count: number }> = {
     "needs-you": {
       label: gt`Inbox`,
-      count: sections.reduce(
-        (sum, section) =>
-          sum +
-          (section.band === "earlier" && collapsedBands.has("earlier") ? 0 : section.items.length),
-        0,
-      ),
+      count: inbox.count,
     },
     "all-open": {
       label: gt`All open`,
@@ -1229,15 +1223,29 @@ function OpenItemsBoard({
                   workStatusOf={workStatusOf}
                   changeOf={changeOf}
                   priorityOf={(item) => priorityFor(item).priority}
-                  waitingAgents={agentRequests.map(({ thread }) => thread)}
-                  onOpenAgent={(thread) =>
-                    void navigate({
-                      to: "/$environmentId/$threadId",
-                      params: buildThreadRouteParams(
-                        scopeThreadRef(thread.environmentId, thread.id),
-                      ),
-                    })
-                  }
+                  renderOverview={(owner, hostItems, close) => (
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                      <OpenItemsOverview
+                        inbox={getInbox(
+                          priorityOverrides,
+                          groupOpenItemsBoard(hostItems, now, { workStatusOf }),
+                          agentRequests.filter(({ thread }) => thread.environmentId === owner),
+                        )}
+                      />
+                      <Button
+                        size="compact"
+                        onClick={() => {
+                          close();
+                          setFilters({ ...DEFAULT_INBOX_FILTERS, environmentId: owner });
+                          setSourceFilter("all");
+                          selectTab("needs-you");
+                        }}
+                      >
+                        {gt`Open full inbox`}
+                        <ArrowRightIcon aria-hidden />
+                      </Button>
+                    </div>
+                  )}
                   onOpenItem={(item) => {
                     const owner = resolveEnvironmentId(item);
                     if (owner)
@@ -1504,6 +1512,15 @@ function OpenItemsBoard({
                   aria-labelledby={`open-items-tab-${activeTab}`}
                 >
                   <OpenItemsWorkbench
+                    overview={
+                      activeTab === "needs-you" &&
+                      !isPending &&
+                      !isEmpty &&
+                      !hasItemFilters &&
+                      effectiveFilter === "all" ? (
+                        <OpenItemsOverview inbox={inbox} inList />
+                      ) : null
+                    }
                     capture={capture}
                     emptyState={emptyState}
                     tab={activeTab}

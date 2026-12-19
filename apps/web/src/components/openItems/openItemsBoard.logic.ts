@@ -10,6 +10,7 @@ import {
   isOpenItemSnoozed,
   openItemCountsTowardBadge,
   openItemReminder,
+  openItemDueState,
   openItemWorkStatus,
   openItemWorkNeedsAttention,
   openItemCompletionHistory,
@@ -184,12 +185,6 @@ export interface OpenItemsBoardGroups {
 
 export const OPEN_ITEMS_LAST_SEEN_STORAGE_KEY = "t3code:open-items:last-seen:v1";
 
-export interface OpenItemsBoardBadge {
-  readonly count: number;
-  readonly unseenCount: number;
-  readonly urgent: boolean;
-}
-
 const at = (iso: string) => Date.parse(iso);
 export const openItemArrivalMs = (item: Pick<OpenItem, "createdAt" | "attentionAt">) =>
   at(item.attentionAt ?? item.createdAt);
@@ -226,7 +221,7 @@ export function openItemWorkStatusLookup(
   };
 }
 
-export function needsWorkReview(status: OpenItemWorkStatus | null) {
+function needsWorkReview(status: OpenItemWorkStatus | null) {
   return status === "finished" || openItemWorkNeedsAttention(status);
 }
 
@@ -249,29 +244,6 @@ export function groupOpenItemsBoard(
       (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
     ),
     later: open.filter((item) => isOpenItemSnoozed(item, now)),
-  };
-}
-
-/** Awake items that need you plus waiting agents. Red while an agent waits; highlighted on new arrivals. */
-export function openItemsBoardBadge(
-  items: ReadonlyArray<OpenItem>,
-  agentsWaitingCount: number,
-  now: Date,
-  lastSeenAtMs: number | null | ((item: OpenItem) => number | null) = null,
-): OpenItemsBoardBadge {
-  const needsMe = items.filter((item) => openItemCountsTowardBadge(item, now));
-  const unseenCount =
-    lastSeenAtMs === null
-      ? 0
-      : needsMe.filter((item) => {
-          const watermark = typeof lastSeenAtMs === "function" ? lastSeenAtMs(item) : lastSeenAtMs;
-          if (watermark === null) return false;
-          return openItemArrivalMs(item) > watermark;
-        }).length;
-  return {
-    count: needsMe.length + agentsWaitingCount,
-    unseenCount,
-    urgent: agentsWaitingCount > 0,
   };
 }
 
@@ -581,43 +553,128 @@ export function newestRequestFirst(a: OpenItem, b: OpenItem) {
   return openItemArrivalMs(b) - openItemArrivalMs(a);
 }
 
-export function openItemPreview(item: OpenItem) {
-  if (item.source?.kind === "custom" && item.source.pdfReceipt) return null;
-  const text = item.attentionEvidence?.trim() || openItemReminder(item.source).text?.trim();
-  return text && text !== item.title.trim() ? text : null;
+export function openItemDisplayTitle(item: OpenItem) {
+  if (item.source?.kind === "jira" && !item.source.titleEdited) {
+    const key = item.source.conversationKey;
+    const title = item.title;
+    if (title.startsWith(key)) {
+      const subject = /^ (?:assigned to you|\(Ready For Review\)):\s*(\S.*)$/i.exec(
+        title.slice(key.length),
+      )?.[1];
+      if (subject) return subject;
+    }
+  }
+  if (!item.source) {
+    const subject =
+      /^can you add an open item to work on (?:tomorrow |today )?on (?:the )?(\S.+)$/i.exec(
+        item.title,
+      )?.[1];
+    if (subject) return subject;
+  }
+  return item.title;
 }
 
-export function inboxSections(
-  groups: PriorityGroupedNeedsYou,
-  reviews: readonly OpenItem[],
-  sinceVisit: (item: OpenItem) => boolean,
-  unread: (item: OpenItem) => boolean,
-): InboxSection[] {
+export function openItemDisplayExcerpt(item: OpenItem, text: string | null) {
+  if (item.source?.kind !== "jira" || !text) return text;
+  return text.replace(
+    /^(?:Assigned to [^()\n]+ \([^()\n]+, created \d{4}-\d{2}-\d{2}T[\d:.+-]+Z?\):|Status: [^.\n]+\. Assigned to [^()\n]+ \(reported by [^()\n]+\)\.|To Do task assigned to [^:\n]+:)\s+(?=\S)/i,
+    "",
+  );
+}
+
+export function openItemPreview(item: OpenItem) {
+  if (item.source?.kind === "custom" && item.source.pdfReceipt) return null;
+  const text =
+    item.attentionEvidence?.trim() ||
+    openItemDisplayExcerpt(item, openItemReminder(item.source).text)?.trim();
+  return text && text !== item.title.trim() && text !== openItemDisplayTitle(item).trim()
+    ? text
+    : null;
+}
+
+export function inboxAttention(
+  board: OpenItemsBoardGroups,
+  now: Date,
+  options: {
+    readonly legacyPriorities?: boolean;
+    readonly overrides: OpenItemPriorityOverrides;
+    readonly rules: readonly OpenItemPriorityRule[];
+    readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
+    readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
+    readonly waiting: readonly {
+      readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "id">;
+    }[];
+    readonly lastSeen: (item: OpenItem) => number | null;
+    readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
+  },
+) {
+  const { overrides, rules, resolveEnvironmentId, workStatusOf, waiting, lastSeen, changeOf } =
+    options;
+  const groups = groupNeedsYouByPriority(
+    board.needsYou,
+    now,
+    overrides,
+    resolveEnvironmentId,
+    rules,
+  );
+  const reviews = board.inProgress.filter((item) => needsWorkReview(workStatusOf(item)));
+  const waitingKeys = new Set(
+    waiting.map(({ thread }) => JSON.stringify([thread.environmentId, thread.id])),
+  );
+  const linked = (item: OpenItem) =>
+    item.inProgressAt &&
+    item.workThreadId &&
+    waitingKeys.has(JSON.stringify([resolveEnvironmentId(item), item.workThreadId]));
   const recent: OpenItem[] = [];
   const decisions = [...reviews];
   const stillUnread: OpenItem[] = [];
   const earlier: OpenItem[] = [];
   for (const band of OPEN_ITEM_PRIORITY_ORDER) {
     for (const item of groups[band]) {
-      if (sinceVisit(item)) recent.push(item);
+      if (isOpenItemUnseen(item, lastSeen(item), now)) recent.push(item);
       else if (band === "now" || band === "today" || item.direction === "maybe")
         decisions.push(item);
-      else if (unread(item)) stillUnread.push(item);
+      else if (changeOf(item)) stillUnread.push(item);
       else earlier.push(item);
     }
   }
-  if (recent.length === 0 && stillUnread.length === 0 && reviews.length === 0) {
-    return OPEN_ITEM_PRIORITY_ORDER.map((band) => ({
-      band,
-      items: band === "undated" ? [...groups[band]].sort(newestRequestFirst) : groups[band],
-    }));
-  }
-  return [
-    { band: "recent", items: recent.sort(newestRequestFirst) },
-    { band: "decisions", items: decisions },
-    { band: "unread", items: stillUnread.sort(newestRequestFirst) },
-    { band: "earlier", items: earlier.sort(newestRequestFirst) },
-  ];
+  recent.sort(newestRequestFirst);
+  stillUnread.sort(newestRequestFirst);
+  const showPriorityBands =
+    options.legacyPriorities &&
+    recent.length === 0 &&
+    stillUnread.length === 0 &&
+    reviews.length === 0;
+  const sections: InboxSection[] = showPriorityBands
+    ? OPEN_ITEM_PRIORITY_ORDER.map((band) => ({
+        band,
+        items: band === "undated" ? [...groups[band]].sort(newestRequestFirst) : groups[band],
+      }))
+    : [
+        { band: "recent", items: recent },
+        { band: "decisions", items: decisions },
+        { band: "unread", items: stillUnread },
+        { band: "earlier", items: earlier.sort(newestRequestFirst) },
+      ];
+  const ready = reviews.filter((item) => workStatusOf(item) === "finished").length;
+  const overdue = decisions.filter(
+    (item) => !item.inProgressAt && openItemDueState(item, now) === "overdue",
+  ).length;
+  const requests = [...recent, ...decisions.filter((item) => !linked(item)), ...stillUnread];
+  const count = requests.length + waiting.length;
+  return {
+    sections: sections.filter(({ items }) => items.length),
+    requests,
+    count,
+    urgent: waiting.length > 0,
+    newest: recent[0],
+    unseenCount: recent.length,
+    ready,
+    overdue,
+    decisions: count - recent.length - stillUnread.length - ready - overdue,
+    unread: stillUnread.length,
+    earlierInPriorityBands: showPriorityBands ? earlier.length : 0,
+  };
 }
 
 export interface DoneItemEntry {

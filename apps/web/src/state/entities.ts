@@ -139,6 +139,31 @@ export function useVisibleThreadShells(enabled = true): ReadonlyArray<Environmen
   );
 }
 
+// Keep snoozed requests subscribed so the inbox clock can wake them. Streaming
+// activity in unrelated threads must not rebuild the sidebar's inbox.
+const agentRequestThreadsAtom = Atom.make((get) =>
+  get(environmentThreadShells.quietThreadShellsAtom).filter(
+    (thread) =>
+      thread.hasPendingApprovals ||
+      thread.hasPendingUserInput ||
+      thread.pendingSubagentRequest != null,
+  ),
+).pipe(Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>));
+
+const openItemWorkThreadsAtom = Atom.family((refs: readonly ScopedThreadRef[]) =>
+  Atom.make((get) =>
+    refs.flatMap((ref) => get(environmentThreadShells.quietThreadShellAtom(ref)) ?? []),
+  ).pipe(Atom.withEquality(arrayElementsEqual<EnvironmentThreadShell>)),
+);
+
+export function useOpenItemThreadShells(enabled: boolean, refs: readonly ScopedThreadRef[]) {
+  const requests = useAtomValue(enabled ? agentRequestThreadsAtom : EMPTY_THREAD_SHELLS_ATOM);
+  const linked = useAtomValue(
+    enabled && refs.length ? openItemWorkThreadsAtom(refs) : EMPTY_THREAD_SHELLS_ATOM,
+  );
+  return { requests, linked };
+}
+
 // Only the scheduled task destination picker reads this, so it reseeds from live rows on each open.
 const destinationThreadShellsAtom = quietThreadShellList(
   environmentThreadShells.visibleThreadShellsAtom,

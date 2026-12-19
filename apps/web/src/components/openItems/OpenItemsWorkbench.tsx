@@ -43,6 +43,7 @@ import {
   type InboxBand,
   type InboxSection,
   openItemPreview,
+  openItemDisplayTitle,
   OPEN_ITEM_SOURCE_NAMES,
   type OpenItemPriority,
   type OpenItemBand,
@@ -146,7 +147,9 @@ export function OpenItemsWorkbench({
   selection,
   changeOf,
   waitingSection,
+  overview,
 }: {
+  readonly overview: ReactNode;
   readonly tab: OpenItemsTab;
   readonly sourceFilter: OpenItemsSourceFilter;
   readonly sourceFilterLabel: string;
@@ -289,6 +292,7 @@ export function OpenItemsWorkbench({
 
   const renderOpenCompactRow = (item: OpenItem, doneEntry?: DoneItemEntry) => {
     const itemEnvId = resolveEnvironmentId(item);
+    const title = openItemDisplayTitle(item);
     const key = openItemSelectionKey(itemEnvId, item.id);
     const isSelected = key === selectedKey;
     const isDone = item.status === "done";
@@ -367,7 +371,7 @@ export function OpenItemsWorkbench({
                     : "text-foreground",
               )}
             >
-              {item.title}
+              {title}
             </span>
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -377,6 +381,9 @@ export function OpenItemsWorkbench({
               </span>
             ) : null}
             <span className="max-w-[50%] shrink-0 truncate">{sourceLabel}</span>
+            {item.source?.kind === "jira" && title !== item.title && (
+              <span className="max-w-1/3 shrink-0 truncate">{item.source.conversationKey}</span>
+            )}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
             {preview ? (
               <>
@@ -512,6 +519,7 @@ export function OpenItemsWorkbench({
           ref={queueScrollRef}
           className="min-w-0 flex-1 px-3 py-2.5 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-y-auto"
         >
+          {overview && <div className="px-2 pb-2">{overview}</div>}
           {waitingSection}
           {tab === "needs-you" &&
           pagination.totalPages > 1 &&

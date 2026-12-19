@@ -90,6 +90,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   describeOpenItemSourceHealth,
+  type inboxAttention,
   OPEN_ITEM_SOURCE_NAMES,
   retryDurationParts,
 } from "./openItemsBoard.logic";
@@ -122,6 +123,38 @@ export function formatRetryDuration(retryInMs: number, gt: ReturnType<typeof use
   return gt({
     context: "hours and minutes, abbreviated",
   })`${{ hours: durationParts.hours }}h ${{ minutes: durationParts.minutes }}m`;
+}
+
+export function OpenItemsOverview({
+  inbox,
+  inList = false,
+}: {
+  readonly inList?: boolean;
+  readonly inbox: ReturnType<typeof inboxAttention>;
+}) {
+  const gt = useGT();
+  const counts = [
+    [inbox.unseenCount, inList ? gt`New` : gt`Since your last visit`],
+    [inbox.ready, gt`Ready for review`],
+    [inbox.overdue, gt`Overdue`],
+    [inbox.decisions, gt`Needs a decision`],
+    [inbox.unread, gt`Still unread`],
+    [inbox.earlierInPriorityBands, gt`Earlier`],
+  ] as const;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+      {inbox.unseenCount === 0 && (
+        <span className="basis-full">{gt`No new requests since your last visit.`}</span>
+      )}
+      {counts.map(([count, label]) =>
+        count > 0 ? (
+          <span className="whitespace-nowrap" key={label}>
+            {label} <span className="font-medium tabular-nums text-foreground">{count}</span>
+          </span>
+        ) : null,
+      )}
+    </div>
+  );
 }
 
 export function OpenItemSourceIcon({

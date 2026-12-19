@@ -1,5 +1,7 @@
 import { openItemsWeekHistory } from "@t3tools/client-runtime/state/open-items";
 import {
+  EnvironmentId,
+  ThreadId,
   type OpenItem,
   OpenItemId,
   type OpenItemSourceHealth,
@@ -20,9 +22,10 @@ import {
   filterOpenItemsBySource,
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
-  inboxSections,
+  inboxAttention,
   isOpenItemUnseen,
   openItemPreview,
+  openItemDisplayTitle,
   matchOpenItemProject,
   OPEN_ITEM_SOURCE_NAMES,
   maxOpenItemArrivalMs,
@@ -32,7 +35,6 @@ import {
   openItemRuleScope,
   openItemPrioritySuggestions,
   previewOpenItemRule,
-  openItemsBoardBadge,
   openItemsFilterOrigins,
   pageForPriorityBand,
   paginateOpenItems,
@@ -175,29 +177,16 @@ describe("groupOpenItemsBoard", () => {
   });
 });
 
-describe("openItemsBoardBadge", () => {
-  const items = [
-    item("mine"),
-    item("review", { direction: "maybe" }),
-    item("waiting", { direction: "waiting_on_other" }),
-    item("snoozed", { snoozedUntil: iso(new Date(2026, 11, 4)) }),
-  ];
-
-  it("counts awake needs-you items, not Maybe, and is quiet without waiting agents", () => {
-    expect(openItemsBoardBadge(items, 0, now)).toEqual({
-      count: 1,
-      unseenCount: 0,
-      urgent: false,
-    });
-  });
-
-  it("turns urgent while an agent waits", () => {
-    expect(openItemsBoardBadge(items, 1, now)).toEqual({
-      count: 2,
-      unseenCount: 0,
-      urgent: true,
-    });
-  });
+describe("inbox attention", () => {
+  const options = {
+    overrides: {},
+    rules: [],
+    resolveEnvironmentId: () => null,
+    workStatusOf: () => null,
+    waiting: [],
+    changeOf: () => null,
+    lastSeen: () => null,
+  };
 
   it("tracks unseen needs-you items created after lastSeenAtMs", () => {
     const seenAt = new Date(2026, 11, 2, 0, 0).getTime();
@@ -210,26 +199,30 @@ describe("openItemsBoardBadge", () => {
       createdAt: iso(new Date(2026, 11, 2, 12, 10)),
       snoozedUntil: iso(new Date(2026, 11, 4)),
     });
-    const all = [...items, newer, newerWaiting, newerSnoozed];
-
-    expect(openItemsBoardBadge(all, 0, now, seenAt)).toEqual({
-      count: 2,
+    const older = item("older");
+    const all = [older, newer, newerWaiting, newerSnoozed];
+    expect(
+      inboxAttention(groupOpenItemsBoard(all, now), now, {
+        ...options,
+        lastSeen: () => seenAt,
+      }),
+    ).toMatchObject({
+      count: 1,
       unseenCount: 1,
       urgent: false,
+      requests: [newer],
     });
     expect(isOpenItemUnseen(newer, seenAt, now)).toBe(true);
-    expect(isOpenItemUnseen(items[0]!, seenAt, now)).toBe(false);
+    expect(isOpenItemUnseen(older, seenAt, now)).toBe(false);
     expect(isOpenItemUnseen(newerWaiting, seenAt, now)).toBe(false);
     expect(isOpenItemUnseen(newerSnoozed, seenAt, now)).toBe(false);
     expect(isOpenItemUnseen(newer, null, now)).toBe(false);
     expect(maxOpenItemArrivalMs(all)).toBe(new Date(2026, 11, 2, 12, 10).getTime());
     const checkBack = item("waiting", { attentionAt: iso(new Date(2026, 11, 2, 13)) });
     expect(maxOpenItemArrivalMs([...all, checkBack])).toBe(new Date(2026, 11, 2, 13).getTime());
-    expect(openItemsBoardBadge([checkBack], 0, now, seenAt).unseenCount).toBe(1);
+    expect(isOpenItemUnseen(checkBack, seenAt, now)).toBe(true);
   });
-});
 
-describe("inbox triage", () => {
   it("shows each request once, with fresh replies ahead of older decisions and unread work", () => {
     const reply = item("reply", { attentionAt: iso(now), dueAt: iso(now) });
     const incoming = item("incoming", { createdAt: iso(new Date(2026, 11, 3, 9)) });
@@ -237,25 +230,97 @@ describe("inbox triage", () => {
     const review = item("ready for review");
     const unread = item("unread");
     const older = item("older");
-    const groups = groupNeedsYouByPriority(
-      [older, unread, decision, incoming, reply],
+    const inbox = inboxAttention(
+      {
+        needsYou: [older, unread, decision, incoming, reply],
+        inProgress: [review],
+        waiting: [],
+        later: [],
+      },
       now,
-      {},
-      () => "work",
+      {
+        ...options,
+        workStatusOf: () => "finished",
+        lastSeen: () => new Date(2026, 11, 3, 8).getTime(),
+        changeOf: (entry) => (entry === older ? null : "new"),
+      },
     );
-    expect(
-      inboxSections(
-        groups,
-        [review],
-        (entry) => entry === incoming || entry === reply,
-        (entry) => entry !== older,
-      ),
-    ).toEqual([
+    expect(inbox).toMatchObject({
+      count: 5,
+      ready: 1,
+      unseenCount: 2,
+      unread: 1,
+      decisions: 1,
+      overdue: 0,
+      requests: [reply, incoming, review, decision, unread],
+    });
+    expect(inbox.sections).toEqual([
       { band: "recent", items: [reply, incoming] },
       { band: "decisions", items: [review, decision] },
       { band: "unread", items: [unread] },
       { band: "earlier", items: [older] },
     ]);
+  });
+
+  it("counts a linked approval once and respects identical thread ids on another host", () => {
+    const work = EnvironmentId.make("work");
+    const home = EnvironmentId.make("home");
+    const id = ThreadId.make("shared");
+    const linked = item("approval", { workThreadId: id, inProgressAt: iso(now) });
+    const board = groupOpenItemsBoard([linked], now);
+    const attention = (environmentId: EnvironmentId) =>
+      inboxAttention(board, now, {
+        ...options,
+        waiting: [{ thread: { id, environmentId } }],
+        resolveEnvironmentId: () => work,
+        workStatusOf: () => "needs_approval",
+      });
+    expect(attention(work)).toMatchObject({ count: 1, urgent: true, decisions: 1, requests: [] });
+    expect(attention(home)).toMatchObject({
+      count: 2,
+      urgent: true,
+      decisions: 2,
+      requests: [linked],
+    });
+  });
+
+  it("keeps a reviewed backlog under Earlier when the last request is read", () => {
+    const older = item("read");
+    const inbox = inboxAttention(groupOpenItemsBoard([older], now), now, options);
+    expect(inbox.count).toBe(0);
+    expect(inbox.sections).toEqual([{ band: "earlier", items: [older] }]);
+    expect(inbox.earlierInPriorityBands).toBe(0);
+    const legacy = inboxAttention(groupOpenItemsBoard([older], now), now, {
+      ...options,
+      legacyPriorities: true,
+    });
+    expect(legacy).toMatchObject({
+      count: 0,
+      earlierInPriorityBands: 1,
+      sections: [{ band: "undated", items: [older] }],
+    });
+  });
+
+  it("shortens generated labels without rewriting edited titles or plain instructions", () => {
+    const source = {
+      kind: "jira",
+      scheduledTaskId: slack.scheduledTaskId,
+      conversationKey: "OPS-12",
+      messageId: "issue",
+      url: "https://example.atlassian.net/browse/OPS-12",
+      excerpt: "To Do task assigned to Sam: Verify the latest heartbeat.",
+    } as const;
+    const title = "OPS-12 (Ready For Review): Check worker health";
+    expect(openItemDisplayTitle(item(title, { source }))).toBe("Check worker health");
+    expect(openItemPreview(item(title, { source }))).toBe("Verify the latest heartbeat.");
+    expect(openItemDisplayTitle(item(title, { source: { ...source, titleEdited: true } }))).toBe(
+      title,
+    );
+    const instruction = "Add a task to the CI pipeline";
+    expect(openItemDisplayTitle(item(instruction))).toBe(instruction);
+    expect(
+      openItemDisplayTitle(item("Can you add an open item to work on tomorrow on the GPU report")),
+    ).toBe("GPU report");
   });
 
   it("prefers the latest request and omits repeated titles and PDF receipt metadata", () => {
@@ -1030,7 +1095,7 @@ describe("GitHub and GitLab Open items helpers", () => {
 describe("In progress grouping, badge, and unseen rules", () => {
   const now = new Date(2026, 11, 3, 12, 0);
 
-  it("moves awake in-progress items into inProgress, sorts attention first, and excludes them from badge and unseen", () => {
+  it("counts completed and blocked work separately from new requests and omits running work", () => {
     const seenAt = new Date(2026, 11, 3, 10, 0).getTime();
     const needsMe = item("needs-1", {
       direction: "needs_me",
@@ -1072,15 +1137,16 @@ describe("In progress grouping, badge, and unseen rules", () => {
 
     expect(isOpenItemUnseen(needsMe, seenAt, now)).toBe(true);
     expect(isOpenItemUnseen(inProgressWorking, seenAt, now)).toBe(false);
-    expect(openItemsBoardBadge(all, 0, now, () => seenAt)).toEqual({
-      count: 1,
-      unseenCount: 1,
-      urgent: false,
-    });
-    expect(openItemsBoardBadge(all, 1, now, () => seenAt)).toEqual({
-      count: 2,
-      unseenCount: 1,
-      urgent: true,
-    });
+    expect(
+      inboxAttention(groups, now, {
+        overrides: {},
+        rules: [],
+        resolveEnvironmentId: () => null,
+        waiting: [],
+        workStatusOf: (entry) => statusById.get(entry.id) ?? null,
+        changeOf: () => null,
+        lastSeen: () => seenAt,
+      }),
+    ).toMatchObject({ count: 3, ready: 1, decisions: 1, unseenCount: 1 });
   });
 });
