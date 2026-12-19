@@ -144,7 +144,7 @@ function ItemSection({
   children,
 }: {
   readonly title: string;
-  readonly count: number;
+  readonly count?: number;
   readonly source?: string | undefined;
   readonly initiallyCollapsed?: boolean;
   readonly children: ReactNode;
@@ -162,9 +162,11 @@ function ItemSection({
         <Text textRole="label" className="shrink font-t3-medium text-foreground-secondary">
           {title}
         </Text>
-        <Text textRole="caption" className="text-foreground-muted">
-          {count.toLocaleString(locale)}
-        </Text>
+        {count !== undefined ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            {count.toLocaleString(locale)}
+          </Text>
+        ) : null}
         {source ? (
           <Text textRole="caption" numberOfLines={1} className="max-w-[40%] text-foreground-muted">
             {source}
@@ -186,7 +188,7 @@ function CompactRow({
   title,
   source,
   sourceLabel,
-  timestamp,
+  time,
   status,
   onPress,
   completion,
@@ -194,7 +196,7 @@ function CompactRow({
   readonly title: string;
   readonly source?: OpenItem["source"];
   readonly sourceLabel: string | null;
-  readonly timestamp: string;
+  readonly time: ReactNode;
   readonly status: ReactNode;
   readonly onPress: () => void;
   readonly completion?: ReactNode;
@@ -222,7 +224,7 @@ function CompactRow({
               </Text>
             ) : null}
             <Text textRole="caption" className="text-foreground-muted">
-              <RelativeTime timestamp={timestamp} />
+              {time}
             </Text>
             {status}
           </View>
@@ -480,6 +482,15 @@ function OpenItemRow({
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
   const canDismiss = useAtomValue(serverEnvironment.deleteOpenItem.permissionAtom(environmentId));
   const done = item.status === "done";
+  const time =
+    done && item.closedAt ? (
+      <>
+        {gt({ context: "open item history entry" })`Closed`}{" "}
+        <RelativeTime timestamp={item.closedAt} />
+      </>
+    ) : (
+      <RelativeTime timestamp={item.createdAt} />
+    );
   const canMonitor = monitoringEnabled && canUpdate && !done && item.inProgressAt == null;
   const archived = item.archivedAt != null || item.snoozedUntil === OPEN_ITEM_ARCHIVE_UNTIL;
   const source = itemSourceLabel(item);
@@ -791,7 +802,7 @@ function OpenItemRow({
         title={item.title}
         source={item.source}
         sourceLabel={hideSource ? null : source}
-        timestamp={item.createdAt}
+        time={time}
         status={
           <>
             {reviewLabel ? (
@@ -850,7 +861,7 @@ function OpenItemRow({
                   </Text>
                 ) : null}
                 <Text textRole="caption" className="text-foreground-muted">
-                  <RelativeTime timestamp={item.createdAt} />
+                  {time}
                 </Text>
               </View>
               {longTitle || showMore || !canUpdate ? (
@@ -1095,7 +1106,7 @@ function SourcesSection({
   const openTasks = () => openSettings(navigation, "SettingsScheduledTasks");
   if (sources.length === 0) {
     return (
-      <ListSection title={gt`Sources`}>
+      <ListSection>
         <ListRow
           label={gt`Scheduled tasks`}
           description={gt`No sources. Turn on Send to Open items in a scheduled task.`}
@@ -1105,7 +1116,7 @@ function SourcesSection({
     );
   }
   return (
-    <ListSection title={gt`Sources`}>
+    <ListSection>
       {sources.map((source, index) => (
         <View
           key={`${source.environmentId}:${source.task.id}`}
@@ -1129,87 +1140,47 @@ function SourcesSection({
   );
 }
 
-function ThisWeekSection({
-  transitions,
-  items,
-  environmentIdOf,
-  transitionEnvironmentIdOf,
-  onReopen,
-  now,
+function ActivitySection({
+  activity,
+  environmentIdByTransition,
 }: {
-  readonly transitions: ReadonlyArray<OpenItemTransition>;
-  readonly items: ReadonlyArray<OpenItem>;
-  readonly environmentIdOf: (item: OpenItem) => EnvironmentId;
-  readonly transitionEnvironmentIdOf: (transition: OpenItemTransition) => EnvironmentId;
-  readonly onReopen: (item: OpenItem) => void;
-  readonly now: Date;
+  readonly activity: readonly OpenItemTransition[];
+  readonly environmentIdByTransition: ReadonlyMap<OpenItemTransition, EnvironmentId>;
 }) {
   const gt = useGT();
-  const history = openItemsThisWeek(transitions, now);
-  // Done today already offers Reopen; older closes are only reachable here.
-  const reopenable = new Map<string, OpenItem>(
-    items
-      .filter((item) => item.status === "done")
-      .map((item) => [JSON.stringify([environmentIdOf(item), item.id]), item]),
-  );
-  if (history.length === 0) return null;
-  const kindLabel = {
-    closed: gt({ context: "open item history entry" })`Closed`,
-    reopened: gt({ context: "open item history entry" })`Reopened`,
-    dismissed: gt({ context: "open item history entry" })`Dismissed`,
-  };
+  const kinds = {
+    closed: { label: gt({ context: "open item history entry" })`Closed`, icon: "checkmark.circle" },
+    reopened: {
+      label: gt({ context: "open item history entry" })`Reopened`,
+      icon: "arrow.uturn.backward",
+    },
+    dismissed: { label: gt({ context: "open item history entry" })`Dismissed`, icon: "trash" },
+  } as const;
   return (
-    <ListSection title={gt`This week`}>
-      {history.map((transition, index) => (
+    <ItemSection title={gt`Activity`} count={activity.length} initiallyCollapsed>
+      {activity.map((entry) => (
         <View
-          key={JSON.stringify([transitionEnvironmentIdOf(transition), transition.id])}
-          className={
-            index > 0 ? "gap-1 border-t border-border-subtle px-4 py-3" : "gap-1 px-4 py-3"
-          }
+          key={JSON.stringify([environmentIdByTransition.get(entry), entry.id])}
+          accessible
+          accessibilityRole="text"
+          className="min-h-14 flex-row items-start gap-2.5 py-2"
         >
-          <Text className="text-foreground" numberOfLines={2}>
-            {transition.title}
-          </Text>
-          <Text textRole="footnote" className="text-foreground-muted">
-            {kindLabel[transition.kind]} <RelativeTime timestamp={transition.createdAt} />
-          </Text>
-          {transition.kind === "closed"
-            ? (() => {
-                const key = JSON.stringify([
-                  transitionEnvironmentIdOf(transition),
-                  transition.itemId,
-                ]);
-                const item = reopenable.get(key);
-                if (item === undefined) return null;
-                reopenable.delete(key);
-                return (
-                  <HistoryReopenButton
-                    environmentId={environmentIdOf(item)}
-                    onPress={() => onReopen(item)}
-                  />
-                );
-              })()
-            : null}
+          <View aria-hidden className="mt-0.5 size-6 shrink-0 items-center justify-center">
+            <SymbolView
+              name={kinds[entry.kind].icon}
+              size={16}
+              tintColorClassName="accent-icon-muted"
+            />
+          </View>
+          <View className="min-w-0 flex-1 gap-1">
+            <Text textRole="body">{entry.title}</Text>
+            <Text textRole="caption" className="text-foreground-muted">
+              {kinds[entry.kind].label} <RelativeTime timestamp={entry.createdAt} />
+            </Text>
+          </View>
         </View>
       ))}
-    </ListSection>
-  );
-}
-
-function HistoryReopenButton({
-  environmentId,
-  onPress,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly onPress: () => void;
-}) {
-  const gt = useGT();
-  const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
-  if (!canUpdate) return null;
-  return (
-    <View className="flex-row pt-1">
-      <Button size="compact" label={gt`Reopen`} onPress={onPress} />
-    </View>
+    </ItemSection>
   );
 }
 
@@ -1372,30 +1343,6 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         priorityOf: (item) => priorities.get(item)?.priority ?? null,
       })
     : null;
-  const sections = brief
-    ? [
-        { key: "priorities", title: gt`Today’s priorities`, items: brief.priorities },
-        { key: "agents", title: gt`Agent decisions`, items: brief.agents },
-        { key: "commitments", title: gt`Upcoming commitments`, items: brief.commitments },
-        { key: "waiting", title: gt`Waiting on others`, items: brief.waiting },
-        { key: "changed", title: gt`New and changed`, items: brief.changed },
-        { key: "completed", title: gt`Completed yesterday`, items: brief.completed },
-      ]
-    : [
-        { key: "needs-me", title: gt`Needs you`, items: needsMe },
-        { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
-        { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
-        { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
-        inbox.tab === "done"
-          ? {
-              key: "done",
-              title: gt`Done`,
-              items: [...visibleItems].sort(
-                (a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!),
-              ),
-            }
-          : { key: "done-today", title: gt`Done today`, items: groups.doneToday },
-      ];
   const sourceFilters = SOURCE_FILTERS.filter((value) => {
     if (value === "all" || value === filter) return true;
     if (value === "t3") {
@@ -1426,6 +1373,46 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     ]
       .filter(Boolean)
       .join(" / ");
+  const week =
+    !activeFilter && !showBriefing
+      ? openItemsThisWeek(
+          {
+            items: scoped,
+            transitions:
+              selected === null
+                ? transitions
+                : transitions.filter((entry) => environmentIdByTransition.get(entry) === selected),
+            environmentIdByItem,
+            environmentIdByTransition,
+          },
+          now,
+        )
+      : null;
+  const sections = brief
+    ? [
+        { key: "priorities", title: gt`Today’s priorities`, items: brief.priorities },
+        { key: "agents", title: gt`Agent decisions`, items: brief.agents },
+        { key: "commitments", title: gt`Upcoming commitments`, items: brief.commitments },
+        { key: "waiting", title: gt`Waiting on others`, items: brief.waiting },
+        { key: "changed", title: gt`New and changed`, items: brief.changed },
+        { key: "completed", title: gt`Completed yesterday`, items: brief.completed },
+      ]
+    : [
+        { key: "needs-me", title: gt`Needs you`, items: needsMe },
+        { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
+        { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
+        { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
+        inbox.tab === "done"
+          ? {
+              key: "done",
+              title: gt`Done`,
+              items: [...visibleItems].sort(
+                (a, b) => Date.parse(b.closedAt!) - Date.parse(a.closedAt!),
+              ),
+            }
+          : { key: "done-today", title: gt`Done today`, items: groups.doneToday },
+        { key: "this-week", title: gt`This week`, items: week?.earlier ?? [] },
+      ];
   const filterMenu: AppBarMenu = {
     title: gt`Filters`,
     icon: activeFilter ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
@@ -1537,7 +1524,13 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
               key={scopedThreadKey(thread.environmentId, thread.id)}
               title={thread.title}
               sourceLabel={SOURCE_LABEL.t3}
-              timestamp={thread.pendingUserInputAt ?? thread.pendingApprovalAt ?? thread.updatedAt}
+              time={
+                <RelativeTime
+                  timestamp={
+                    thread.pendingUserInputAt ?? thread.pendingApprovalAt ?? thread.updatedAt
+                  }
+                />
+              }
               status={
                 <Text textRole="caption" className="text-warning-foreground">
                   {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
@@ -1563,7 +1556,11 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         return (
           <ItemSection
             key={section.key}
-            initiallyCollapsed={section.key === "changed" || section.key === "completed"}
+            initiallyCollapsed={
+              section.key === "changed" ||
+              section.key === "completed" ||
+              section.key === "this-week"
+            }
             title={section.title}
             count={section.items.length}
             source={sharedSource ? itemSourceLabel(first) : undefined}
@@ -1690,32 +1687,21 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
           detail={activeFilter ? undefined : gt`Items that need follow-up appear here.`}
         />
       ) : null}
-      {!activeFilter && !showBriefing ? (
-        <ThisWeekSection
-          transitions={
-            selected === null
-              ? transitions
-              : transitions.filter((entry) => environmentIdByTransition.get(entry) === selected)
-          }
-          items={scoped}
-          environmentIdOf={(item) => environmentIdByItem.get(item)!}
-          transitionEnvironmentIdOf={(entry) => environmentIdByTransition.get(entry)!}
-          onReopen={(item) => {
-            const environmentId = environmentIdByItem.get(item)!;
-            void run(`${environmentId}:${item.id}`, () =>
-              update({ environmentId, input: { id: item.id, status: "open" } }),
-            );
-          }}
-          now={now}
+      {week && week.activity.length > 0 ? (
+        <ActivitySection
+          activity={week.activity}
+          environmentIdByTransition={environmentIdByTransition}
         />
       ) : null}
-      <SourcesSection
-        sources={sourceTasks}
-        health={enhanced ? (sourceHealthByEnvironment.get(selected) ?? []) : undefined}
-        onRecover={
-          enhanced && canAdd ? (title) => setTool({ environmentId: selected, title }) : undefined
-        }
-      />
+      <ItemSection title={gt`Sources`}>
+        <SourcesSection
+          sources={sourceTasks}
+          health={enhanced ? (sourceHealthByEnvironment.get(selected) ?? []) : undefined}
+          onRecover={
+            enhanced && canAdd ? (title) => setTool({ environmentId: selected, title }) : undefined
+          }
+        />
+      </ItemSection>
     </OpenItemsPage>
   );
 }

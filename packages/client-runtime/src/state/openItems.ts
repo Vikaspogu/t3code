@@ -3,6 +3,7 @@ import {
   customOpenItemKey,
   type EnvironmentId,
   type OpenItem,
+  type OpenItemTransition,
   type OpenItemsPreferences,
   OPEN_ITEM_PRIORITY_TTL_MS,
   type OpenItemChecklist,
@@ -476,19 +477,64 @@ export interface OpenItemsWeek {
   readonly openLongest: ReadonlyArray<OpenItem>;
 }
 
-/** The last 7 local days, today included. Reopened items no longer count as closed. */
-export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenItemsWeek {
+export function openItemsClosedThisWeek(items: readonly OpenItem[], now: Date) {
   const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
   const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  return items
+    .filter((item) => {
+      if (item.status === "open" || item.closedAt === null) return false;
+      const closedAt = at(item.closedAt);
+      return closedAt >= since && closedAt < tomorrow;
+    })
+    .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? ""));
+}
+
+/** Transitions from the last 7 local days, today included, newest first. */
+export function openItemsWeekHistory(
+  transitions: ReadonlyArray<OpenItemTransition>,
+  now: Date,
+): ReadonlyArray<OpenItemTransition> {
+  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+  return transitions
+    .filter((transition) => at(transition.createdAt) >= since)
+    .sort((a, b) => at(b.createdAt) - at(a.createdAt));
+}
+
+const COMPLETION_MATCH_WINDOW_MS = 60_000;
+
+export function openItemCompletionHistory(
+  closed: readonly OpenItem[],
+  transitions: readonly OpenItemTransition[],
+  now: Date,
+  itemKey: (item: OpenItem) => string,
+  transitionKey: (entry: OpenItemTransition) => string,
+) {
+  const pending = new Map(closed.map((item) => [itemKey(item), item]));
+  const matches = new Map<OpenItem, OpenItemTransition>();
+  const activity = openItemsWeekHistory(transitions, now).filter((entry) => {
+    const key = transitionKey(entry);
+    // Walk backwards and stop at a reopen so an earlier close stays in Activity.
+    if (entry.kind === "reopened") pending.delete(key);
+    if (entry.kind !== "closed") return true;
+    const item = pending.get(key);
+    if (
+      item?.closedAt != null &&
+      Math.abs(at(entry.createdAt) - at(item.closedAt)) <= COMPLETION_MATCH_WINDOW_MS
+    ) {
+      pending.delete(key);
+      matches.set(item, entry);
+      return false;
+    }
+    return true;
+  });
+  return { matches, activity };
+}
+
+/** The last 7 local days, today included. Reopened items no longer count as closed. */
+export function openItemsWeek(items: ReadonlyArray<OpenItem>, now: Date): OpenItemsWeek {
   const open = items.filter((item) => item.status === "open");
   return {
-    closed: items
-      .filter((item) => {
-        if (item.status === "open" || item.closedAt === null) return false;
-        const closedAt = at(item.closedAt);
-        return closedAt >= since && closedAt < tomorrow;
-      })
-      .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? "")),
+    closed: openItemsClosedThisWeek(items, now),
     needsMe: open.filter(
       (item) => item.direction === "needs_me" && !isOpenItemInProgress(item, now),
     ),

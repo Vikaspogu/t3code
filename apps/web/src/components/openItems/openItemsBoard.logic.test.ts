@@ -1,3 +1,4 @@
+import { openItemsWeekHistory } from "@t3tools/client-runtime/state/open-items";
 import {
   type OpenItem,
   OpenItemId,
@@ -31,7 +32,6 @@ import {
   previewOpenItemRule,
   openItemsBoardBadge,
   openItemsFilterOrigins,
-  openItemsWeekHistory,
   pageForPriorityBand,
   paginateOpenItems,
   pickNextSelectionKey,
@@ -615,8 +615,8 @@ describe("buildDoneItemsProjection", () => {
 
   it("does not attach stale agent evidence from an earlier close cycle after reopen and manual reclose", () => {
     const firstClose = new Date(2026, 11, 1, 9, 0);
-    const reopenTime = new Date(2026, 11, 1, 12, 0);
-    const secondClose = new Date(2026, 11, 2, 15, 0);
+    const reopenTime = new Date(2026, 11, 1, 9, 0, 10);
+    const secondClose = new Date(2026, 11, 1, 9, 0, 20);
     const doneItem = item("cycle-1", { status: "done", closedAt: iso(secondClose) });
     const transitions: ReadonlyArray<OpenItemTransition> = [
       {

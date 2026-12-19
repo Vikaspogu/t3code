@@ -274,21 +274,49 @@ it("only opens HTTPS source links", () => {
   expect(openItemSourceUrl(openItem("t3"))).toBeNull();
 });
 
-it("keeps the last seven local days of history, newest first", () => {
+it("shows each current completion once and keeps earlier activity for seven local days", () => {
   const now = new Date(2026, 2, 10, 12);
-  const at = (day: number, kind: OpenItemTransition["kind"]): OpenItemTransition => ({
+  const at = (day: number) => new Date(2026, 2, day, 8).toISOString();
+  const done = (id: string, day: number) => openItem(id, { status: "done", closedAt: at(day) });
+  const event = (
+    day: number,
+    kind: OpenItemTransition["kind"],
+    id = "item",
+  ): OpenItemTransition => ({
     id: `${kind}-${day}`,
-    itemId: OpenItemId.make("item"),
-    title: "item",
+    itemId: OpenItemId.make(id),
+    title: id,
     kind,
-    createdAt: new Date(2026, 2, day, 8).toISOString(),
+    createdAt: at(day),
   });
-
-  expect(
-    openItemsThisWeek([at(3, "closed"), at(4, "dismissed"), at(9, "reopened")], now).map(
-      (transition) => transition.id,
-    ),
-  ).toEqual(["reopened-9", "dismissed-4"]);
+  const otherHost = event(10, "closed");
+  const closeTime = Date.parse(at(8));
+  const snapshot = mergeOpenItemsResults([
+    [
+      personal,
+      AsyncResult.success({
+        items: [done("old", 3), done("without-event", 4), done("item", 10), done("earlier", 8)],
+        transitions: [
+          event(3, "closed", "old"),
+          event(4, "dismissed", "removed"),
+          event(7, "closed"),
+          { ...event(8, "closed", "earlier"), createdAt: new Date(closeTime + 1).toISOString() },
+          event(9, "reopened"),
+          event(10, "closed"),
+        ],
+      }),
+    ],
+    [work, AsyncResult.success({ items: [], transitions: [otherHost] })],
+  ]);
+  const { earlier, activity } = openItemsThisWeek(snapshot, now);
+  expect(earlier.map((item) => item.id)).toEqual(["earlier", "without-event"]);
+  expect(activity[0]).toBe(otherHost);
+  expect(activity.map((entry) => entry.id)).toEqual([
+    "closed-10",
+    "reopened-9",
+    "closed-7",
+    "dismissed-4",
+  ]);
 });
 
 it("lists only scheduled tasks that report Open items", () => {

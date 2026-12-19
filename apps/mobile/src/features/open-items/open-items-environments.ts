@@ -1,6 +1,8 @@
 import {
   compareOpen,
   groupOpenItems,
+  openItemCompletionHistory,
+  openItemsClosedThisWeek,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import type {
@@ -146,13 +148,28 @@ export function openItemSections(
   };
 }
 
-/** The last 7 local days, today included, newest first. */
 export function openItemsThisWeek(
-  transitions: ReadonlyArray<OpenItemTransition>,
+  {
+    items,
+    transitions,
+    environmentIdByItem,
+    environmentIdByTransition,
+  }: {
+    readonly items: readonly OpenItem[];
+    readonly transitions: readonly OpenItemTransition[];
+    readonly environmentIdByItem: ReadonlyMap<OpenItem, EnvironmentId>;
+    readonly environmentIdByTransition: ReadonlyMap<OpenItemTransition, EnvironmentId>;
+  },
   now: Date,
-): ReadonlyArray<OpenItemTransition> {
-  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
-  return transitions
-    .filter((transition) => Date.parse(transition.createdAt) >= since)
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+) {
+  const closed = openItemsClosedThisWeek(items, now);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const { activity } = openItemCompletionHistory(
+    closed,
+    transitions,
+    now,
+    (item) => JSON.stringify([environmentIdByItem.get(item), item.id]),
+    (entry) => JSON.stringify([environmentIdByTransition.get(entry), entry.itemId]),
+  );
+  return { earlier: closed.filter((item) => Date.parse(item.closedAt!) < today), activity };
 }
