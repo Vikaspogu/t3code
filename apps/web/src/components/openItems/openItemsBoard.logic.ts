@@ -8,6 +8,7 @@ import {
   compareOpen,
   isOpenItemSnoozed,
   openItemCountsTowardBadge,
+  openItemCompletionHistory,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -271,17 +272,6 @@ export function openItemsFilterOrigins(
     present.add(openItemSourceRefKey(entry));
   }
   return orderedOrigins(present);
-}
-
-/** Transitions from the last 7 local days, today included, newest first. */
-export function openItemsWeekHistory(
-  transitions: ReadonlyArray<OpenItemTransition>,
-  now: Date,
-): ReadonlyArray<OpenItemTransition> {
-  const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
-  return transitions
-    .filter((transition) => at(transition.createdAt) >= since)
-    .sort((a, b) => at(b.createdAt) - at(a.createdAt));
 }
 
 export type OpenItemSourceFailureKind = "auth_failed" | "rate_limited" | "failed";
@@ -569,8 +559,6 @@ export interface DoneItemsProjection {
   readonly filteredOutUnattributedActivityCount: number;
 }
 
-const COMPLETION_MATCH_WINDOW_MS = 60_000;
-
 /**
  * Deduplicates live done items in the 7-day window against close transitions.
  * Current done items are canonical; transitions enrich their matching completion
@@ -588,7 +576,6 @@ export function buildDoneItemsProjection(input: {
 }): DoneItemsProjection {
   const { items, transitions, now, sourceFilter, resolveEnvironmentId } = input;
   const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
-  const weekTransitions = openItemsWeekHistory(transitions, now);
 
   const itemKey = (item: OpenItem) => openItemSelectionKey(resolveEnvironmentId(item), item.id);
   const transitionKey = (entry: OpenItemTransition) =>
@@ -598,17 +585,6 @@ export function buildDoneItemsProjection(input: {
     itemById.set(itemKey(item), item);
   }
 
-  const transitionsByItemId = new Map<string, OpenItemTransition[]>();
-  for (const transition of weekTransitions) {
-    const key = transitionKey(transition);
-    const list = transitionsByItemId.get(key);
-    if (list === undefined) {
-      transitionsByItemId.set(key, [transition]);
-    } else {
-      list.push(transition);
-    }
-  }
-
   const filteredItems = filterOpenItemsBySource(items, sourceFilter);
   const doneItems = filteredItems
     .filter(
@@ -616,28 +592,17 @@ export function buildDoneItemsProjection(input: {
     )
     .sort((a, b) => at(b.closedAt ?? "") - at(a.closedAt ?? ""));
 
-  const consumed = new Set<OpenItemTransition>();
+  const { matches, activity: unmatched } = openItemCompletionHistory(
+    doneItems,
+    transitions,
+    now,
+    itemKey,
+    transitionKey,
+  );
   const entries: DoneItemEntry[] = [];
-
   for (const item of doneItems) {
     const closedAt = item.closedAt!;
-    const closedMs = at(closedAt);
-    const itemTransitions = transitionsByItemId.get(itemKey(item)) ?? [];
-    // Transitions are newest-first; stop at any reopen so prior close cycles never attach.
-    let matched: OpenItemTransition | undefined;
-    for (const transition of itemTransitions) {
-      if (transition.kind === "reopened") break;
-      if (
-        transition.kind === "closed" &&
-        Math.abs(at(transition.createdAt) - closedMs) <= COMPLETION_MATCH_WINDOW_MS
-      ) {
-        matched = transition;
-        break;
-      }
-    }
-    if (matched !== undefined) {
-      consumed.add(matched);
-    }
+    const matched = matches.get(item);
     const evidence = matched?.evidence?.trim();
     entries.push({
       item,
@@ -651,8 +616,7 @@ export function buildDoneItemsProjection(input: {
   const activity: OpenItemTransition[] = [];
   let filteredOutUnattributedActivityCount = 0;
 
-  for (const transition of weekTransitions) {
-    if (consumed.has(transition)) continue;
+  for (const transition of unmatched) {
     if (sourceFilter === "all") {
       activity.push(transition);
       continue;
