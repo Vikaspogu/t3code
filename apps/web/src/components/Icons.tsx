@@ -131,10 +131,47 @@ export const LinearIcon: Icon = (props) => (
   </svg>
 );
 
-export const JiraIcon: Icon = (props) => (
+export const SlackIcon: Icon = (props) => (
+  <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" {...props}>
+    <g strokeWidth="4">
+      <path stroke="#35b5d7" d="M4 9h5M9 4h.1" />
+      <path stroke="#2db783" d="M15 4v5M20 9h.1" />
+      <path stroke="#e49e2f" d="M20 15h-5M15 20v-.1" />
+      <path stroke="#dc3e69" d="M9 20v-5M4 15h.1" />
+    </g>
+  </svg>
+);
+
+export const OutlookIcon: Icon = (props) => (
+  <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" {...props}>
+    <g stroke="none">
+      <rect x="6" y="3" width="15" height="17" rx="2" fill="#288ef5" />
+      <rect x="9" y="7" width="14" height="14" rx="2" fill="#0876ca" />
+      <path fill="#80c8fa" d="M9 7h14l-7 6Z" />
+      <path fill="#1264aa" d="M9 20v-9l12 10H9Z" />
+      <rect x="1" y="6.5" width="12.5" height="13" rx="1.7" fill="#1763b2" />
+      <ellipse cx="7" cy="13" rx="3" ry="3.7" stroke="#fff" strokeWidth="1.5" />
+    </g>
+  </svg>
+);
+
+export const GitLabIcon: Icon = (props) => (
+  <svg viewBox="0 0 24 24" fill="none" strokeLinecap="round" {...props}>
+    <g stroke="none">
+      <path fill="#e64d26" d="M1 13 4 3l4 7h8l4-7 3 10q0 1-1.4 2.1L12 22l-9.6-6.9Q1 14 1 13Z" />
+      <path
+        fill="#f99e36"
+        d="m1.2 12 6.8-2 4 12-10-7q-1.3-.9-.8-3m21.6 0L16 10l-4 12 10-7q1.3-.9.8-3"
+      />
+      <path fill="#f6752c" d="m1 12 11 10-9.9-7Q1 14 1 12m22 0L12 22l9.9-7q1.1-1 1.1-3Z" />
+    </g>
+  </svg>
+);
+
+export const JiraIcon: Icon = ({ fill = "currentColor", ...props }) => (
   <svg {...props} viewBox="0 0 24 24" fill="none">
     <path
-      fill="currentColor"
+      fill={fill}
       d="M11.571 11.513H0a5.218 5.218 0 0 0 5.232 5.215h2.13v2.057A5.215 5.215 0 0 0 12.575 24V12.518a1.005 1.005 0 0 0-1.005-1.005zm5.723-5.756H5.736a5.215 5.215 0 0 0 5.215 5.214h2.129v2.058a5.218 5.218 0 0 0 5.215 5.214V6.758a1.001 1.001 0 0 0-1.001-1.001zM23.013 0H11.455a5.215 5.215 0 0 0 5.215 5.215h2.129v2.057A5.215 5.215 0 0 0 24 12.483V1.005A1.001 1.001 0 0 0 23.013 0Z"
     />
   </svg>

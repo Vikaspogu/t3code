@@ -37,13 +37,9 @@ import {
   CalendarClockIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CircleDotIcon,
   ClockIcon,
   EyeIcon,
-  GitBranchIcon,
-  HashIcon,
   HelpCircleIcon,
-  MailIcon,
   PlugIcon,
   RadioIcon,
   RefreshCwIcon,
@@ -61,7 +57,7 @@ import {
   useState,
 } from "react";
 
-import { JiraIcon } from "~/components/Icons";
+import { GitHubIcon, GitLabIcon, JiraIcon, OutlookIcon, SlackIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
@@ -136,13 +132,13 @@ export function OpenItemSourceIcon({
   readonly className?: string;
 }) {
   if (source === null) return <BotIcon aria-hidden className={className} />;
-  if (source === "custom" || source.startsWith("custom:"))
-    return <PlugIcon aria-hidden className={className} />;
-  if (source === "slack") return <HashIcon aria-hidden className={className} />;
-  if (source === "jira") return <JiraIcon aria-hidden className={className} />;
-  if (source === "outlook") return <MailIcon aria-hidden className={className} />;
-  if (source === "github") return <CircleDotIcon aria-hidden className={className} />;
-  return <GitBranchIcon aria-hidden className={className} />;
+  if (source === "slack") return <SlackIcon aria-hidden className={className} />;
+  if (source === "jira")
+    return <JiraIcon aria-hidden className={className} fill="var(--color-info)" />;
+  if (source === "outlook") return <OutlookIcon aria-hidden className={className} />;
+  if (source === "github") return <GitHubIcon aria-hidden className={className} />;
+  if (source === "gitlab") return <GitLabIcon aria-hidden className={className} />;
+  return <PlugIcon aria-hidden className={className} />;
 }
 
 export function OpenItemsSectionHeader({

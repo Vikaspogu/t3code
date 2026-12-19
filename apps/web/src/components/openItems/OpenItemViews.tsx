@@ -129,7 +129,7 @@ export function OpenItemViews({
   readonly onChange: (
     filters: InboxFilters,
     source: OpenItemsSourceFilter,
-    tab: OpenItemSavedView["tab"],
+    tab: OpenItemSavedView["tab"] | OpenItemsTab,
   ) => void;
   readonly onReview: (() => void) | undefined;
 }) {
@@ -326,48 +326,50 @@ export function OpenItemViews({
                     </div>
                   );
                 })}
-                <form
-                  className="flex items-center gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (!canSave) return;
-                    const view = {
-                      name: name.trim(),
-                      source,
-                      tab,
-                      deadline: filters.deadline,
-                      changes: filters.changes,
-                    };
-                    if (shared) {
-                      void preferences.save(owner, { kind: "saveView", view }).then((ok) => {
-                        if (ok) setName("");
-                      });
-                      return;
-                    }
-                    setViews((current) =>
-                      current.some((entry) => entry.name === view.name)
-                        ? current
-                        : [...current, view],
-                    );
-                    setName("");
-                  }}
-                >
-                  <Input
-                    size="sm"
-                    value={name}
-                    disabled={!writable}
-                    maxLength={64}
-                    placeholder={gt`View name`}
-                    aria-label={gt`View name`}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                  <Button
-                    type="submit"
-                    size="compact"
-                    variant="outline"
-                    disabled={!canSave}
-                  >{gt`Save view`}</Button>
-                </form>
+                {tab !== "snoozed" && tab !== "all-open" ? (
+                  <form
+                    className="flex items-center gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      if (!canSave) return;
+                      const view = {
+                        name: name.trim(),
+                        source,
+                        tab,
+                        deadline: filters.deadline,
+                        changes: filters.changes,
+                      };
+                      if (shared) {
+                        void preferences.save(owner, { kind: "saveView", view }).then((ok) => {
+                          if (ok) setName("");
+                        });
+                        return;
+                      }
+                      setViews((current) =>
+                        current.some((entry) => entry.name === view.name)
+                          ? current
+                          : [...current, view],
+                      );
+                      setName("");
+                    }}
+                  >
+                    <Input
+                      size="sm"
+                      value={name}
+                      disabled={!writable}
+                      maxLength={64}
+                      placeholder={gt`View name`}
+                      aria-label={gt`View name`}
+                      onChange={(event) => setName(event.target.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="compact"
+                      variant="outline"
+                      disabled={!canSave}
+                    >{gt`Save view`}</Button>
+                  </form>
+                ) : null}
               </>
             )}
           </div>

@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   openItemSourceKey as openItemOrigin,
   OPEN_ITEM_PRIORITY_ORDER,
@@ -8,12 +9,16 @@ import {
   compareOpen,
   isOpenItemSnoozed,
   openItemCountsTowardBadge,
+  openItemReminder,
+  openItemWorkStatus,
+  openItemWorkNeedsAttention,
   openItemCompletionHistory,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   openItemSourceRefKey,
   type OpenItemSourceRef,
+  type EnvironmentId,
   OPEN_ITEM_SOURCE_LABELS,
   OPEN_ITEM_REVIEW_LIMIT,
   OPEN_ITEM_PRIORITY_LIMIT,
@@ -204,6 +209,27 @@ export function maxOpenItemArrivalMs(items: ReadonlyArray<OpenItem>): number | n
   return Number.isFinite(maxMs) ? maxMs : null;
 }
 
+export function openItemWorkStatusLookup(
+  threads: readonly EnvironmentThreadShell[],
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+) {
+  const byThread = new Map(
+    threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
+  );
+  return (item: OpenItem) => {
+    if (!item.workThreadId) return null;
+    const owner = resolveEnvironmentId(item);
+    return openItemWorkStatus(
+      owner ? byThread.get(`${owner}:${item.workThreadId}`) : undefined,
+      true,
+    );
+  };
+}
+
+export function needsWorkReview(status: OpenItemWorkStatus | null) {
+  return status === "finished" || openItemWorkNeedsAttention(status);
+}
+
 export function groupOpenItemsBoard(
   items: ReadonlyArray<OpenItem>,
   now: Date,
@@ -363,7 +389,7 @@ export function retryDurationParts(retryInMs: number): RetryDurationParts {
 
 export type OpenItemPriority = "now" | "today" | "low";
 
-export { OPEN_ITEM_PRIORITY_ORDER, openItemRuleScope, resolveOpenItemPriority };
+export { openItemRuleScope, resolveOpenItemPriority };
 export { classifyOpenItemPriority } from "@t3tools/client-runtime/state/open-items";
 export type OpenItemBand = (typeof OPEN_ITEM_PRIORITY_ORDER)[number];
 
@@ -543,6 +569,55 @@ export function groupNeedsYouByPriority(
     grouped[priority].push(item);
   }
   return grouped;
+}
+
+export type InboxBand = OpenItemBand | "recent" | "decisions" | "unread" | "earlier";
+export type InboxSection = {
+  readonly band: InboxBand;
+  readonly items: readonly OpenItem[];
+};
+
+export function newestRequestFirst(a: OpenItem, b: OpenItem) {
+  return openItemArrivalMs(b) - openItemArrivalMs(a);
+}
+
+export function openItemPreview(item: OpenItem) {
+  if (item.source?.kind === "custom" && item.source.pdfReceipt) return null;
+  const text = item.attentionEvidence?.trim() || openItemReminder(item.source).text?.trim();
+  return text && text !== item.title.trim() ? text : null;
+}
+
+export function inboxSections(
+  groups: PriorityGroupedNeedsYou,
+  reviews: readonly OpenItem[],
+  sinceVisit: (item: OpenItem) => boolean,
+  unread: (item: OpenItem) => boolean,
+): InboxSection[] {
+  const recent: OpenItem[] = [];
+  const decisions = [...reviews];
+  const stillUnread: OpenItem[] = [];
+  const earlier: OpenItem[] = [];
+  for (const band of OPEN_ITEM_PRIORITY_ORDER) {
+    for (const item of groups[band]) {
+      if (sinceVisit(item)) recent.push(item);
+      else if (band === "now" || band === "today" || item.direction === "maybe")
+        decisions.push(item);
+      else if (unread(item)) stillUnread.push(item);
+      else earlier.push(item);
+    }
+  }
+  if (recent.length === 0 && stillUnread.length === 0 && reviews.length === 0) {
+    return OPEN_ITEM_PRIORITY_ORDER.map((band) => ({
+      band,
+      items: band === "undated" ? [...groups[band]].sort(newestRequestFirst) : groups[band],
+    }));
+  }
+  return [
+    { band: "recent", items: recent.sort(newestRequestFirst) },
+    { band: "decisions", items: decisions },
+    { band: "unread", items: stillUnread.sort(newestRequestFirst) },
+    { band: "earlier", items: earlier.sort(newestRequestFirst) },
+  ];
 }
 
 export interface DoneItemEntry {

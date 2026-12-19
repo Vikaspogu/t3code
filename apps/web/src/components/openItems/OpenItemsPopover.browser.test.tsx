@@ -15,6 +15,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
+import { openItemSelectionKey } from "./openItemsBoard.logic";
 import { render } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import {
@@ -42,6 +43,9 @@ const state = vi.hoisted(() => ({
     | ReadonlyMap<EnvironmentId, OpenItemsSlackSocketStatus>
     | undefined,
   error: null as string | null,
+  writable: false,
+  add: vi.fn(),
+  update: vi.fn(async (_input: { id: OpenItemId; snoozedUntil: string }) => true),
   canRun: true,
   canRetry: true,
   readOnlyEnvironmentId: null as EnvironmentId | null,
@@ -110,6 +114,13 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 vi.mock(import("../../state/openItems"), async (original) => ({
   ...(await original()),
+  useOpenItemActions: (() => ({
+    canWrite: state.writable,
+    canWriteItem: () => state.writable,
+    addEnvironmentIds: state.writable ? [state.environmentId] : [],
+    add: state.add,
+    update: state.update,
+  })) as never,
   useOpenItems: () => ({
     preferenceEnvironmentIds: [],
     environmentId: state.environmentId,
@@ -152,12 +163,14 @@ vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useVisibleThreadShells: (() => state.threads) as never,
   useThreadShells: (() => state.threads) as never,
+  useProjects: (() => []) as never,
   useQuietThreadShell: (() => null) as never,
 }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => state.navigate) as never,
+  useRouter: (() => ({ state: { location: { pathname: "/draft" } } })) as never,
 }));
 
 import { OpenItemsBoardButton } from "./OpenItemsPopover";
@@ -203,6 +216,9 @@ function setup() {
     },
   ];
   state.error = null;
+  state.writable = false;
+  state.add.mockReset();
+  state.update.mockClear();
   state.canRun = true;
   state.canRetry = true;
   state.readOnlyEnvironmentId = null;
@@ -212,7 +228,7 @@ function setup() {
 }
 
 describe("OpenItemsBoardButton", () => {
-  it("navigates directly to /open-items instead of opening a popover", async () => {
+  it("keeps chat open until the user requests the full inbox", async () => {
     setup();
     const onNavigate = vi.fn();
     await using screen = await render(
@@ -225,12 +241,14 @@ describe("OpenItemsBoardButton", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Open items" }));
 
+    expect(onNavigate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Open full inbox" }));
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(state.navigate).toHaveBeenCalledWith({ to: "/open-items" });
     expect(screen.getByRole("region", { name: "Sources" }).elements()).toHaveLength(0);
   });
 
-  it("highlights the badge for unseen items and marks loaded environments seen on click", async () => {
+  it("preserves new activity through quick look and opens the exact item on its machine", async () => {
     setup();
     const seenAt = new Date(2026, 11, 3, 9, 0).getTime();
     resetOpenItemsLastSeenForTest();
@@ -277,14 +295,142 @@ describe("OpenItemsBoardButton", () => {
 
       await userEvent.click(trigger);
 
-      expect(state.navigate).toHaveBeenCalledWith({ to: "/open-items" });
-      await expect
-        .element(screen.getByRole("button", { name: "Open items, 2 need you" }))
-        .toBeVisible();
-      expect(readOpenItemsLastSeenAt(state.environmentId!)).toBeGreaterThan(seenAt);
+      await expect.element(screen.getByText("Urgent CVE alert")).toBeVisible();
+      expect(readOpenItemsLastSeenAt(state.environmentId!)).toBe(seenAt);
+      expect(state.navigate).not.toHaveBeenCalled();
+      await userEvent.click(screen.getByRole("button", { name: "Review request" }));
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/open-items",
+        search: {
+          focusItem: openItemSelectionKey(state.environmentId, OpenItemId.make("fresh-item")),
+        },
+      });
       expect(readOpenItemsLastSeenAt(remoteId)).toBeNull();
     } finally {
       state.environmentIds = null;
+    }
+  });
+
+  it("keeps a rejected task editable for retry without leaving Quick look", async () => {
+    setup();
+    state.writable = true;
+    state.add.mockRejectedValueOnce(new Error("Connection lost")).mockResolvedValueOnce(true);
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
+    const draft = screen.getByLabelText("New open item");
+    await userEvent.fill(draft, "Prepare for review");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(draft).toHaveValue("Prepare for review");
+    expect(state.navigate).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Enter}");
+    expect(state.add).toHaveBeenCalledTimes(2);
+    await expect.element(draft).toHaveValue("");
+  });
+
+  it("expands the preview, snoozes from click time and opens a captured task on the right machine", async () => {
+    setup();
+    state.writable = true;
+    state.items = [1, 2, 3, 4].map((n) => ({
+      id: OpenItemId.make("task-" + n),
+      title: "Request " + n,
+      direction: "needs_me",
+      status: "open",
+      threadId: null,
+      dueAt: null,
+      snoozedUntil: null,
+      createdAt: new Date(state.now.getTime() - n * 60_000).toISOString(),
+      updatedAt: state.now.toISOString(),
+      closedAt: null,
+    }));
+    const added = { ...state.items[0]!, id: OpenItemId.make("created"), title: "Book a room" };
+    state.add.mockImplementationOnce(
+      async (_input, _owner, onSuccess: (item: OpenItem) => void) => {
+        onSuccess(added);
+        return true;
+      },
+    );
+    await using screen = await render(
+      <RegistryProvider>
+        <SidebarProvider>
+          <OpenItemsBoardButton onNavigate={vi.fn()} />
+        </SidebarProvider>
+      </RegistryProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
+    const more = screen.getByRole("button", { name: "Show 1 more" });
+    await expect.element(more).toBeVisible();
+    expect(screen.getByText("Request 4").elements()).toHaveLength(0);
+    await userEvent.click(more);
+    await expect.element(screen.getByText("Request 4")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show less" }));
+    const clickedAt = state.now.getTime() + 3 * 60_000;
+    using _clock = vi.spyOn(Date, "now").mockReturnValue(clickedAt);
+    await userEvent.click(screen.getByRole("button", { name: "Remind in 15 min" }));
+    expect(state.update).toHaveBeenCalledWith({
+      id: "task-1",
+      snoozedUntil: new Date(clickedAt + 15 * 60_000).toISOString(),
+    });
+    await userEvent.fill(screen.getByLabelText("New open item"), added.title);
+    await userEvent.keyboard("{Enter}");
+    expect(state.add).toHaveBeenCalledWith(
+      expect.objectContaining({ title: added.title }),
+      state.environmentId,
+      expect.any(Function),
+    );
+    expect(state.navigate).toHaveBeenCalledWith({
+      to: "/open-items",
+      search: { focusItem: openItemSelectionKey(state.environmentId, added.id) },
+    });
+  });
+
+  it("surfaces agent work ready for review even with no new requests", async () => {
+    setup();
+    const threadId = ThreadId.make("review");
+    state.threads = [
+      {
+        id: threadId,
+        environmentId: state.environmentId,
+        archivedAt: null,
+        deletedAt: null,
+        latestRun: { status: "completed" },
+      },
+    ];
+    state.items = [
+      {
+        id: OpenItemId.make("review-result"),
+        title: "Review the rollout plan",
+        direction: "needs_me",
+        status: "open",
+        threadId: null,
+        workThreadId: threadId,
+        inProgressAt: state.now.toISOString(),
+        dueAt: null,
+        snoozedUntil: null,
+        createdAt: state.now.toISOString(),
+        updatedAt: state.now.toISOString(),
+        closedAt: null,
+      },
+    ];
+    try {
+      await using screen = await render(
+        <RegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </RegistryProvider>,
+      );
+      await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
+      await expect.element(screen.getByRole("heading", { name: "Quick look" })).toBeVisible();
+      expect(screen.getByText("Ready for review").elements()).toHaveLength(1);
+      await expect.element(screen.getByText("Review the rollout plan")).toBeVisible();
+    } finally {
+      state.threads = [];
     }
   });
 
@@ -326,9 +472,12 @@ describe("OpenItemsBoardButton", () => {
         </RegistryProvider>,
       );
 
-      await expect
-        .element(screen.getByRole("button", { name: "Open items, 1 need you" }))
-        .toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
+      await userEvent.click(screen.getByRole("button", { name: /Waiting thread/ }));
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: envId, threadId: "t-wait" },
+      });
     } finally {
       state.threads = [];
     }

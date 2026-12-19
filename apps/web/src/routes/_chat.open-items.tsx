@@ -6,6 +6,8 @@ import type { OpenItemsTab } from "../components/openItems/OpenItemsWorkbench";
 
 const OPEN_ITEMS_TABS: ReadonlySet<string> = new Set<OpenItemsTab>([
   "needs-you",
+  "all-open",
+  "snoozed",
   "in-progress",
   "waiting",
   "done",
