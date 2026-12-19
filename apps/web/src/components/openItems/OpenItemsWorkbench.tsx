@@ -293,6 +293,13 @@ export function OpenItemsWorkbench({
     const rowWorkStatus = inProgress ? workStatusOf(item) : null;
     const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
     const sourceKind = item.source?.kind ?? null;
+    const showQuickActions =
+      canWrite &&
+      selection === null &&
+      (isDone ||
+        !item.archivedAt ||
+        (itemEnvId && monitoringFeatureEnvironmentIds.includes(itemEnvId)));
+    const snoozeOpen = snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key;
     const sourceLabel = !item.source
       ? gt`T3 agent`
       : item.source.kind === "custom"
@@ -311,12 +318,13 @@ export function OpenItemsWorkbench({
         key={key}
         data-open-item-key={key}
         className={cn(
-          "group relative flex min-w-0 items-center gap-1.5 px-2.5 transition-colors first:rounded-t-md last:rounded-b-md",
+          "group grid min-w-0 grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center px-2.5 transition-colors first:rounded-t-md last:rounded-b-md",
           isSelected ? "rounded-md bg-accent" : "hover:rounded-md hover:bg-accent/60",
         )}
       >
         {selection?.canSelect(item) ? (
           <Checkbox
+            className="me-1.5"
             aria-label={gt`Select ${{ title: item.title }}`}
             disabled={selection.busy}
             checked={selection.checked(item)}
@@ -329,7 +337,7 @@ export function OpenItemsWorkbench({
           data-open-item-row=""
           aria-current={isSelected ? "true" : undefined}
           onClick={() => onSelect(key, true)}
-          className="grid min-w-0 flex-1 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2.5 gap-y-0.5 rounded-md py-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          className="col-start-2 col-end-5 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid items-start gap-x-2.5 gap-y-0.5 rounded-md py-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <OpenItemSourceIcon
             source={sourceKind}
@@ -375,24 +383,32 @@ export function OpenItemsWorkbench({
             ) : null}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
             {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
-            <span className="ms-auto whitespace-nowrap tabular-nums">
-              {isDone && doneEntry
-                ? doneEntry.closedBy === "agent"
-                  ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
-                  : gt`Done · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
-                : inProgress && item.inProgressAt != null
-                  ? gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`
-                  : formatRelativeTimeLabel(item.createdAt, now.getTime())}
-            </span>
+          </span>
+          <span
+            className={cn(
+              "col-start-3 row-span-2 row-start-1 self-center justify-self-end whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
+              showQuickActions &&
+                (snoozeOpen
+                  ? "pointer-fine:opacity-0"
+                  : "pointer-fine:group-hover:opacity-0 pointer-fine:group-has-[:focus-visible]:opacity-0"),
+            )}
+          >
+            {isDone && doneEntry
+              ? doneEntry.closedBy === "agent"
+                ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
+                : gt`Done · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
+              : inProgress && item.inProgressAt != null
+                ? gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`
+                : formatRelativeTimeLabel(item.createdAt, now.getTime())}
           </span>
         </button>
 
-        {canWrite && selection === null ? (
+        {showQuickActions ? (
           <div
             className={cn(
-              "flex shrink-0 items-center gap-1 pointer-fine:absolute pointer-fine:end-2 pointer-fine:top-1/2 pointer-fine:-translate-y-1/2 pointer-fine:rounded-md pointer-fine:border pointer-fine:border-border/60 pointer-fine:bg-popover pointer-fine:px-1 pointer-fine:py-0.5 pointer-fine:shadow-xs",
-              !(snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key) &&
-                "pointer-fine:pointer-events-none pointer-fine:opacity-0 pointer-fine:group-hover:pointer-events-auto pointer-fine:group-hover:opacity-100 pointer-fine:focus-within:pointer-events-auto pointer-fine:focus-within:opacity-100 pointer-fine:group-has-[:focus-visible]:pointer-events-auto pointer-fine:group-has-[:focus-visible]:opacity-100",
+              "col-start-5 row-start-1 flex items-center justify-self-end gap-1 ps-1.5 pointer-fine:col-start-4",
+              !snoozeOpen &&
+                "pointer-fine:pointer-events-none pointer-fine:opacity-0 pointer-fine:group-hover:pointer-events-auto pointer-fine:group-hover:opacity-100 pointer-fine:group-has-[:focus-visible]:pointer-events-auto pointer-fine:group-has-[:focus-visible]:opacity-100",
             )}
           >
             {isDone ? (
@@ -408,9 +424,7 @@ export function OpenItemsWorkbench({
                 <RotateCcwIcon aria-hidden />
               </Button>
             ) : item.archivedAt ? (
-              itemEnvId && monitoringFeatureEnvironmentIds.includes(itemEnvId) ? (
-                <OpenItemRestoreButton item={item} actions={actions} iconOnly />
-              ) : null
+              <OpenItemRestoreButton item={item} actions={actions} iconOnly />
             ) : snoozed ? (
               <Button
                 size="icon-xs"
@@ -439,7 +453,7 @@ export function OpenItemsWorkbench({
                 <OpenItemSnoozeMenu
                   iconOnly
                   environmentId={itemEnvId}
-                  open={snoozeMenuTarget?.kind === "row" && snoozeMenuTarget.key === key}
+                  open={snoozeOpen}
                   onOpenChange={(open) =>
                     onSnoozeMenuTargetChange(open ? { kind: "row", key } : null)
                   }
@@ -472,204 +486,237 @@ export function OpenItemsWorkbench({
       onKeyDown={onListKeyDown}
     >
       <div
-        ref={queueScrollRef}
         className={cn(
-          "min-w-0 px-3 py-2.5 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-y-auto",
-          detailOpen && "hidden @min-[42rem]/open-items:block",
+          "min-h-0 min-w-0 flex-col",
+          detailOpen ? "hidden @min-[42rem]/open-items:flex" : "flex",
         )}
       >
-        {waitingSection}
-        {tab === "needs-you" && pagination.totalPages > 1 && jumpableBands.length > 1 ? (
-          <div className="mb-1 flex flex-wrap items-center gap-1 px-2 text-xs">
-            <span className="text-muted-foreground">{gt`Jump:`}</span>
-            {jumpableBands.map((band) => {
-              return (
-                <Button
-                  key={band}
-                  type="button"
-                  size="xs"
-                  variant="ghost-muted"
-                  onClick={() => jumpToBand(band)}
-                >
-                  <span>{bandLabels[band]}</span>
-                  <span className="text-muted-foreground tabular-nums">
-                    {needsYouBandTotals[band]}
-                  </span>
-                </Button>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {!tabHasItems ? (
-          <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-muted-foreground text-sm">
-            <p>{emptyMessage}</p>
-            {viewFiltered || sourceFilter !== "all" ? (
-              <Button type="button" size="xs" variant="outline" onClick={onResetSourceFilter}>
-                {viewFiltered ? gt`Reset filters` : gt`Show all sources`}
-              </Button>
-            ) : null}
-          </div>
-        ) : tab === "needs-you" ? (
-          <div className="space-y-3">
-            {nonEmptyBands.map((band) => {
-              const items = needsYouByPriority[band];
-              const collapsed = collapsedBands.has(band);
-              return (
-                <section
-                  key={band}
-                  ref={(element) => {
-                    bandRefs.current[band] = element;
-                  }}
-                  aria-label={bandLabels[band]}
-                >
-                  <button
+        <div
+          ref={queueScrollRef}
+          className="min-w-0 flex-1 px-3 py-2.5 [@media(min-height:28rem)]:min-h-0 [@media(min-height:28rem)]:overflow-y-auto"
+        >
+          {waitingSection}
+          {tab === "needs-you" && pagination.totalPages > 1 && jumpableBands.length > 1 ? (
+            <div className="mb-1 flex flex-wrap items-center gap-1 px-2 text-xs">
+              <span className="text-muted-foreground">{gt`Jump:`}</span>
+              {jumpableBands.map((band) => {
+                return (
+                  <Button
+                    key={band}
                     type="button"
-                    aria-expanded={!collapsed}
-                    onClick={() => onToggleBand(band)}
-                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-medium text-2xs text-muted-foreground hover:text-foreground"
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => jumpToBand(band)}
                   >
-                    {collapsed ? (
-                      <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                    ) : (
-                      <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
-                    )}
                     <span>{bandLabels[band]}</span>
-                    <span className="tabular-nums">{needsYouBandTotals[band]}</span>
-                  </button>
-                  {!collapsed ? (
-                    <ul className="divide-y divide-border/45">
-                      {items.map((item) => renderOpenCompactRow(item))}
-                    </ul>
-                  ) : null}
-                </section>
-              );
-            })}
-          </div>
-        ) : tab === "in-progress" || tab === "waiting" ? (
-          <ul className="divide-y divide-border/45">
-            {(tab === "in-progress" ? inProgressItems : waitingItems).map((item) =>
-              renderOpenCompactRow(item),
-            )}
-          </ul>
-        ) : (
-          <div className="grid grid-cols-1 gap-3">
-            {doneProjection.entries.length > 0 ? (
-              <ul className="divide-y divide-border/45">
-                {doneProjection.entries.map((entry) => renderOpenCompactRow(entry.item, entry))}
-              </ul>
-            ) : null}
+                    <span className="text-muted-foreground tabular-nums">
+                      {needsYouBandTotals[band]}
+                    </span>
+                  </Button>
+                );
+              })}
+            </div>
+          ) : null}
 
-            {doneProjection.activity.length > 0 ||
-            doneProjection.filteredOutUnattributedActivityCount > 0 ? (
-              <section aria-label={gt`Activity`} className="mt-3 border-t border-border/60">
-                <button
-                  type="button"
-                  aria-expanded={activityOpen}
-                  onClick={() => setActivityOpen((open) => !open)}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
-                >
-                  {activityOpen ? (
-                    <ChevronDownIcon aria-hidden className="size-3.5" />
-                  ) : (
-                    <ChevronRightIcon aria-hidden className="size-3.5" />
-                  )}
-                  <span>{gt`Activity`}</span>
-                  <Badge size="sm" variant="outline">
-                    <span className="tabular-nums">{doneProjection.activity.length}</span>
-                  </Badge>
-                  <span className="ml-auto text-muted-foreground/80">
-                    {gt`Reopened, dismissed & older closes`}
-                  </span>
-                </button>
-                {activityOpen ? (
-                  <div className="border-t border-border/50">
-                    {doneProjection.activity.length > 0 ? (
-                      <ul className="grid divide-y divide-border/45">
-                        {doneProjection.activity.map((transition) => {
-                          const closedByAgent =
-                            transition.kind === "closed" && transition.closedBy === "agent";
-                          const evidence = transition.evidence?.trim() ?? "";
-                          const hasEvidence = evidence.length > 0;
-                          const activityKey = JSON.stringify([
-                            resolveTransitionEnvironmentId(transition),
-                            transition.id,
-                          ]);
-                          const expanded = expandedActivityIds.has(activityKey);
-                          const statusSummary = `${closedByAgent ? gt`Closed by agent` : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
-                          return (
-                            <li key={activityKey} className="grid gap-1.5 px-3 py-2 text-xs">
-                              <div className="flex min-w-0 items-center gap-2">
-                                {transition.kind === "closed" ? (
-                                  <CheckIcon
-                                    aria-hidden
-                                    className="size-3.5 shrink-0 text-success-foreground"
-                                  />
-                                ) : transition.kind === "reopened" ? (
-                                  <RotateCcwIcon
-                                    aria-hidden
-                                    className="size-3.5 shrink-0 text-info-foreground"
-                                  />
-                                ) : (
-                                  <XIcon
-                                    aria-hidden
-                                    className="size-3.5 shrink-0 text-muted-foreground"
-                                  />
-                                )}
-                                <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                                  {transition.title}
-                                </span>
-                                {closedByAgent ? (
-                                  <Badge size="sm" variant="info" className="shrink-0">
-                                    <BotIcon aria-hidden />
-                                    {statusSummary}
-                                  </Badge>
-                                ) : (
-                                  <span className="shrink-0 text-muted-foreground">
-                                    {statusSummary}
-                                  </span>
-                                )}
-                              </div>
-                              {hasEvidence ? (
-                                <div className="ml-5.5 flex min-w-0 items-start gap-2 rounded-md border-l-2 border-info/50 bg-muted/35 px-2.5 py-1.5 text-muted-foreground text-xs">
-                                  <span
-                                    className={
-                                      expanded
-                                        ? "min-w-0 flex-1 whitespace-pre-wrap break-words"
-                                        : "min-w-0 flex-1 truncate"
-                                    }
-                                  >
-                                    {gt`Evidence: "${{ quote: evidence }}"`}
-                                  </span>
-                                  <InlineButton
-                                    tone="muted"
-                                    aria-expanded={expanded}
-                                    onClick={() => toggleActivityEvidence(activityKey)}
-                                  >
-                                    {expanded ? gt`Collapse` : gt`Expand`}
-                                  </InlineButton>
-                                </div>
-                              ) : null}
-                            </li>
-                          );
-                        })}
+          {!tabHasItems ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center text-muted-foreground text-sm">
+              <p>{emptyMessage}</p>
+              {viewFiltered || sourceFilter !== "all" ? (
+                <Button type="button" size="xs" variant="outline" onClick={onResetSourceFilter}>
+                  {viewFiltered ? gt`Reset filters` : gt`Show all sources`}
+                </Button>
+              ) : null}
+            </div>
+          ) : tab === "needs-you" ? (
+            <div className="space-y-3">
+              {nonEmptyBands.map((band) => {
+                const items = needsYouByPriority[band];
+                const collapsed = collapsedBands.has(band);
+                return (
+                  <section
+                    key={band}
+                    ref={(element) => {
+                      bandRefs.current[band] = element;
+                    }}
+                    aria-label={bandLabels[band]}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={!collapsed}
+                      onClick={() => onToggleBand(band)}
+                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-medium text-2xs text-muted-foreground hover:text-foreground"
+                    >
+                      {collapsed ? (
+                        <ChevronRightIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                      ) : (
+                        <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
+                      )}
+                      <span>{bandLabels[band]}</span>
+                      <span className="tabular-nums">{needsYouBandTotals[band]}</span>
+                    </button>
+                    {!collapsed ? (
+                      <ul className="divide-y divide-border/45">
+                        {items.map((item) => renderOpenCompactRow(item))}
                       </ul>
                     ) : null}
-                    {doneProjection.filteredOutUnattributedActivityCount > 0 ? (
-                      <p className="border-t border-border/45 px-3 py-2 text-muted-foreground text-xs">
-                        {gt`History entries without a linked item are shown under All.`}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
-          </div>
-        )}
+                  </section>
+                );
+              })}
+            </div>
+          ) : tab === "in-progress" || tab === "waiting" ? (
+            <ul className="divide-y divide-border/45">
+              {(tab === "in-progress" ? inProgressItems : waitingItems).map((item) =>
+                renderOpenCompactRow(item),
+              )}
+            </ul>
+          ) : (
+            <div className="grid grid-cols-1 gap-3">
+              {doneProjection.entries.length > 0 ? (
+                <ul className="divide-y divide-border/45">
+                  {doneProjection.entries.map((entry) => renderOpenCompactRow(entry.item, entry))}
+                </ul>
+              ) : null}
+
+              {doneProjection.activity.length > 0 ||
+              doneProjection.filteredOutUnattributedActivityCount > 0 ? (
+                <section aria-label={gt`Activity`} className="mt-3 border-t border-border/60">
+                  <button
+                    type="button"
+                    aria-expanded={activityOpen}
+                    onClick={() => setActivityOpen((open) => !open)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
+                  >
+                    {activityOpen ? (
+                      <ChevronDownIcon aria-hidden className="size-3.5" />
+                    ) : (
+                      <ChevronRightIcon aria-hidden className="size-3.5" />
+                    )}
+                    <span>{gt`Activity`}</span>
+                    <Badge size="sm" variant="outline">
+                      <span className="tabular-nums">{doneProjection.activity.length}</span>
+                    </Badge>
+                    <span className="ml-auto text-muted-foreground/80">
+                      {gt`Reopened, dismissed & older closes`}
+                    </span>
+                  </button>
+                  {activityOpen ? (
+                    <div className="border-t border-border/50">
+                      {doneProjection.activity.length > 0 ? (
+                        <ul className="grid divide-y divide-border/45">
+                          {doneProjection.activity.map((transition) => {
+                            const closedByAgent =
+                              transition.kind === "closed" && transition.closedBy === "agent";
+                            const evidence = transition.evidence?.trim() ?? "";
+                            const hasEvidence = evidence.length > 0;
+                            const activityKey = JSON.stringify([
+                              resolveTransitionEnvironmentId(transition),
+                              transition.id,
+                            ]);
+                            const expanded = expandedActivityIds.has(activityKey);
+                            const statusSummary = `${closedByAgent ? gt`Closed by agent` : kindLabels[transition.kind]} · ${formatHistoryDay(transition.createdAt)}`;
+                            return (
+                              <li key={activityKey} className="grid gap-1.5 px-3 py-2 text-xs">
+                                <div className="flex min-w-0 items-center gap-2">
+                                  {transition.kind === "closed" ? (
+                                    <CheckIcon
+                                      aria-hidden
+                                      className="size-3.5 shrink-0 text-success-foreground"
+                                    />
+                                  ) : transition.kind === "reopened" ? (
+                                    <RotateCcwIcon
+                                      aria-hidden
+                                      className="size-3.5 shrink-0 text-info-foreground"
+                                    />
+                                  ) : (
+                                    <XIcon
+                                      aria-hidden
+                                      className="size-3.5 shrink-0 text-muted-foreground"
+                                    />
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                    {transition.title}
+                                  </span>
+                                  {closedByAgent ? (
+                                    <Badge size="sm" variant="info" className="shrink-0">
+                                      <BotIcon aria-hidden />
+                                      {statusSummary}
+                                    </Badge>
+                                  ) : (
+                                    <span className="shrink-0 text-muted-foreground">
+                                      {statusSummary}
+                                    </span>
+                                  )}
+                                </div>
+                                {hasEvidence ? (
+                                  <div className="ml-5.5 flex min-w-0 items-start gap-2 rounded-md border-l-2 border-info/50 bg-muted/35 px-2.5 py-1.5 text-muted-foreground text-xs">
+                                    <span
+                                      className={
+                                        expanded
+                                          ? "min-w-0 flex-1 whitespace-pre-wrap break-words"
+                                          : "min-w-0 flex-1 truncate"
+                                      }
+                                    >
+                                      {gt`Evidence: "${{ quote: evidence }}"`}
+                                    </span>
+                                    <InlineButton
+                                      tone="muted"
+                                      aria-expanded={expanded}
+                                      onClick={() => toggleActivityEvidence(activityKey)}
+                                    >
+                                      {expanded ? gt`Collapse` : gt`Expand`}
+                                    </InlineButton>
+                                  </div>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                      {doneProjection.filteredOutUnattributedActivityCount > 0 ? (
+                        <p className="border-t border-border/45 px-3 py-2 text-muted-foreground text-xs">
+                          {gt`History entries without a linked item are shown under All.`}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </div>
+          )}
+          {snoozedItems.length > 0 ? (
+            <section aria-label={laterTitle} className="mt-3 border-t border-border/60">
+              <button
+                type="button"
+                aria-expanded={snoozedOpen}
+                onClick={() => setSnoozedOpen((open) => !open)}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
+              >
+                {snoozedOpen ? (
+                  <ChevronDownIcon aria-hidden className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon aria-hidden className="size-3.5" />
+                )}
+                <ClockIcon aria-hidden className="size-3.5" />
+                <span>{laterTitle}</span>
+                <span className="tabular-nums">{snoozedItems.length}</span>
+                <span className="ms-auto hidden @min-[52rem]/open-items:block">
+                  {hasArchived
+                    ? gt`Snoozed and archived items`
+                    : gt`Hidden from Needs you until wake time`}
+                </span>
+              </button>
+              {snoozedOpen ? (
+                <ul className="grid grid-cols-1 border-t border-border/50">
+                  {snoozedItems.map((item) => renderOpenCompactRow(item))}
+                </ul>
+              ) : null}
+            </section>
+          ) : null}
+        </div>
         {pagination.totalPages > 1 ? (
           <nav
             aria-label={gt`Pagination`}
-            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-muted-foreground text-xs"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground"
           >
             <span className="tabular-nums">
               {gt`Showing ${{ start: pagination.startIndex + 1 }}–${{ end: pagination.endIndex }} of ${{ total: pagination.totalItems }}`}
@@ -707,35 +754,6 @@ export function OpenItemsWorkbench({
             </div>
           </nav>
         ) : null}
-        {snoozedItems.length > 0 ? (
-          <section aria-label={laterTitle} className="mt-3 border-t border-border/60">
-            <button
-              type="button"
-              aria-expanded={snoozedOpen}
-              onClick={() => setSnoozedOpen((open) => !open)}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left font-medium text-muted-foreground text-xs transition-colors hover:bg-accent/25"
-            >
-              {snoozedOpen ? (
-                <ChevronDownIcon aria-hidden className="size-3.5" />
-              ) : (
-                <ChevronRightIcon aria-hidden className="size-3.5" />
-              )}
-              <ClockIcon aria-hidden className="size-3.5" />
-              <span>{laterTitle}</span>
-              <span className="tabular-nums">{snoozedItems.length}</span>
-              <span className="ms-auto hidden @min-[52rem]/open-items:block">
-                {hasArchived
-                  ? gt`Snoozed and archived items`
-                  : gt`Hidden from Needs you until wake time`}
-              </span>
-            </button>
-            {snoozedOpen ? (
-              <ul className="grid grid-cols-1 border-t border-border/50">
-                {snoozedItems.map((item) => renderOpenCompactRow(item))}
-              </ul>
-            ) : null}
-          </section>
-        ) : null}
       </div>
       {!detailHidden && selectedItem !== null ? (
         <div
@@ -747,6 +765,7 @@ export function OpenItemsWorkbench({
         >
           <div ref={detailContainerRef} data-open-item-detail-key={selectedKey ?? ""}>
             <OpenItemDetailPane
+              key={selectedKey}
               item={selectedItem}
               inboxItems={inboxItems}
               checklistTemplates={checklistTemplates}

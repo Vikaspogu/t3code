@@ -34,7 +34,7 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react";
-import { useContext, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useState } from "react";
 
 import { useOpenInSystemBrowser } from "../../browser/useOpenInSystemBrowser";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
@@ -75,6 +75,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog";
+import { MenuItem } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -101,7 +102,7 @@ function OpenWorkThreadButton({
   return (
     <Button
       size={size}
-      variant="outline"
+      variant="default"
       onClick={() => {
         void navigate({
           to: "/$environmentId/$threadId",
@@ -172,6 +173,16 @@ function SourceWorkAction({
       modelSelection.model,
     )
   ) {
+    if (!primary)
+      return (
+        <MenuItem disabled>
+          <PlayIcon aria-hidden />
+          <span className="truncate">{action.label}</span>
+          <Badge size="sm" variant="warning">
+            {denied ?? gt`Agent unavailable`}
+          </Badge>
+        </MenuItem>
+      );
     return (
       <>
         <Button size="compact" variant="outline" disabled className="max-w-full">
@@ -183,30 +194,35 @@ function SourceWorkAction({
       </>
     );
   }
+  const start = () =>
+    void runStart({
+      id: item.id,
+      action: {
+        id: action.id,
+        sourceRevision,
+        itemUpdatedAt: item.updatedAt,
+        modelSelection,
+      },
+    });
+  const label = (
+    <>
+      <PlayIcon aria-hidden />
+      <span className="truncate">{action.label}</span>
+    </>
+  );
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <Button
-            size="compact"
-            className="max-w-full"
-            variant={primary ? "default" : "outline"}
-            disabled={saving}
-            onClick={() =>
-              void runStart({
-                id: item.id,
-                action: {
-                  id: action.id,
-                  sourceRevision,
-                  itemUpdatedAt: item.updatedAt,
-                  modelSelection,
-                },
-              })
-            }
-          >
-            <PlayIcon aria-hidden />
-            <span className="truncate">{action.label}</span>
-          </Button>
+          primary ? (
+            <Button size="compact" className="max-w-full" disabled={saving} onClick={start}>
+              {label}
+            </Button>
+          ) : (
+            <MenuItem disabled={saving} onClick={start}>
+              {label}
+            </MenuItem>
+          )
         }
       />
       <TooltipPopup>
@@ -222,11 +238,15 @@ export function OpenItemWorkAction({
   environmentId,
   sourceActions,
   snoozed,
+  hasLink,
+  children,
 }: {
   item: OpenItem;
   environmentId: EnvironmentId;
   sourceActions: ReturnType<typeof useOpenItemSourceActions>;
   snoozed: boolean;
+  hasLink: boolean;
+  children: (primary: ReactNode, secondary: ReactNode) => ReactNode;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -291,12 +311,13 @@ export function OpenItemWorkAction({
     ) : null;
 
   if (!open && status?.status === "open_thread") {
-    return (
+    return children(
       <OpenWorkThreadButton
         threadId={status.threadId}
         environmentId={environmentId}
         size="compact"
-      />
+      />,
+      null,
     );
   }
   if (
@@ -304,55 +325,65 @@ export function OpenItemWorkAction({
     (status?.status === "recovery_needed" || (!saving && (needsCheck || work.error !== null)))
   ) {
     return (
-      <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        <span role="status">{gt`Start not confirmed`}</span>
-        <Button size="compact" variant="outline" disabled={work.isPending} onClick={work.refresh}>
-          <RefreshCwIcon aria-hidden />
-          {gt`Check status`}
-        </Button>
-        {renderRetryStart("compact")}
-        {canStart ? (
-          <p className="w-full">{gt`You can still mark this item Done or dismiss it.`}</p>
-        ) : null}
-      </div>
+      <>
+        {children(null, null)}
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <span role="status">{gt`Start not confirmed`}</span>
+          <Button size="compact" variant="outline" disabled={work.isPending} onClick={work.refresh}>
+            <RefreshCwIcon aria-hidden />
+            {gt`Check status`}
+          </Button>
+          {renderRetryStart("compact")}
+          {canStart ? (
+            <p className="w-full">{gt`You can still mark this item Done or dismiss it.`}</p>
+          ) : null}
+        </div>
+      </>
     );
   }
-  if (!canStart || (status?.status !== "available" && !open && !saving)) return null;
+  if (!canStart || (status?.status !== "available" && !open && !saving))
+    return children(null, null);
 
-  const supportsActions = status?.status === "available" && status.sourceActions === true;
-  const hasAction = sourceActions.actions.some(
-    (action) => action.kind === "link" || supportsActions,
+  const workActions =
+    status?.status === "available" && status.sourceActions && !snoozed
+      ? sourceActions.actions.filter((action) => action.kind === "work")
+      : [];
+  const primary = hasLink ? null : workActions[0];
+  const workButton = (action: (typeof workActions)[number]) => (
+    <SourceWorkAction
+      key={action.id}
+      item={item}
+      action={action}
+      sourceRevision={sourceActions.sourceRevision}
+      primary={action === primary}
+      environmentId={environmentId}
+      saving={saving}
+      runStart={runStart}
+    />
+  );
+  const ask = (
+    <>
+      <MessageSquarePlusIcon aria-hidden />
+      {gt`Ask agent`}
+    </>
   );
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      {supportsActions && !open
-        ? sourceActions.actions.map((action, index) =>
-            action.kind === "work" ? (
-              <SourceWorkAction
-                key={action.id}
-                item={item}
-                action={action}
-                sourceRevision={sourceActions.sourceRevision}
-                primary={index === 0}
-                environmentId={environmentId}
-                saving={saving}
-                runStart={runStart}
-              />
-            ) : null,
-          )
-        : null}
-      <DialogTrigger
-        render={
-          <Button
-            size="compact"
-            variant={hasAction ? "outline" : "default"}
-            disabled={saving && hasAction}
-          />
-        }
-      >
-        <MessageSquarePlusIcon aria-hidden />
-        {gt`Ask agent`}
-      </DialogTrigger>
+      {children(
+        hasLink ? null : primary ? (
+          workButton(primary)
+        ) : (
+          <DialogTrigger render={<Button size="compact" />}>{ask}</DialogTrigger>
+        ),
+        hasLink || primary ? (
+          <>
+            {workActions.filter((action) => action !== primary).map(workButton)}
+            <MenuItem disabled={saving} onClick={() => setOpen(true)}>
+              {ask}
+            </MenuItem>
+          </>
+        ) : null,
+      )}
       <DialogPopup>
         {open ? (
           <OpenItemWorkForm

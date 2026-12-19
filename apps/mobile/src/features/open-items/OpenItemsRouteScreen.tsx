@@ -287,10 +287,9 @@ function SourceWorkActions({
 }) {
   const gt = useGT();
   const resolve = useMessages();
-  const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const work = useEnvironmentQuery(
-    canStart || item.workRevision != null
+    actions.length > 0 || item.workRevision != null
       ? serverEnvironment.openItemWork({
           environmentId,
           input: {
@@ -322,7 +321,6 @@ function SourceWorkActions({
       />
     );
   }
-  if (!canStart) return null;
   return actions.map((action) => {
     const instanceId = action.providerInstanceId;
     const selection =
@@ -478,6 +476,7 @@ function OpenItemRow({
   readonly workDescription: string | undefined;
 }) {
   const gt = useGT();
+  const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
   const canDismiss = useAtomValue(serverEnvironment.deleteOpenItem.permissionAtom(environmentId));
   const done = item.status === "done";
@@ -537,8 +536,6 @@ function OpenItemRow({
       : undefined;
   const workActions =
     snoozedUntilLabel === null ? configured.filter((action) => action.kind === "work") : [];
-  const inspectWork =
-    workActions.length > 0 || (item.workRevision != null && item.workThreadId == null);
   const pdf =
     item.source && workActions.some((action) => action.recordGuard === "gmail-pdf")
       ? openItemPdfReceipt(item.source)
@@ -639,6 +636,12 @@ function OpenItemRow({
         onPress: () => openSource(sourceUrl),
       });
     }
+    const hasPrimaryLink = actions.length > 0;
+    secondary.push(...actions.splice(1));
+    const primaryWorkCount = hasPrimaryLink ? 0 : 1;
+    const availableWork = canStart ? workActions : [];
+    const visibleWork = showMore ? availableWork : availableWork.slice(0, primaryWorkCount);
+    const inspectWork = visibleWork.length > 0 || (item.workRevision != null && !workThreadId);
     if (canUpdate) {
       actions.push({
         id: "completion",
@@ -726,7 +729,13 @@ function OpenItemRow({
           }),
       });
     }
-    if (actions.length === 0 && secondary.length === 0 && !inspectWork) return null;
+    const hasMore =
+      secondary.length > 0 ||
+      availableWork.length > primaryWorkCount ||
+      (canEditChecklist && !item.checklist) ||
+      canMonitor ||
+      (relatedItems && canUpdate && !done);
+    if (actions.length === 0 && !inspectWork && !hasMore) return null;
     const row = ({ id, onPress, ...action }: (typeof actions)[number]) => (
       <ListActionRow
         key={id}
@@ -739,37 +748,39 @@ function OpenItemRow({
         }}
       />
     );
+    const work = inspectWork ? (
+      <SourceWorkActions
+        item={item}
+        environmentId={environmentId}
+        actions={visibleWork}
+        sourceRevision={task?.openItemsCustomRevision ?? 0}
+        busy={busy}
+        onOpenWork={(threadId) => {
+          if (!busy && isCurrent()) {
+            closeDetails();
+            onOpenWorkThread(threadId);
+          }
+        }}
+        onStart={async (request) => {
+          if (!busy && isCurrent()) {
+            closeDetails();
+            await onStartAction(request);
+          }
+        }}
+      />
+    ) : null;
     return (
       <ListSection>
+        {!hasPrimaryLink ? work : null}
         {actions.map(row)}
-        {inspectWork ? (
-          <SourceWorkActions
-            item={item}
-            environmentId={environmentId}
-            actions={workActions}
-            sourceRevision={task?.openItemsCustomRevision ?? 0}
-            busy={busy}
-            onOpenWork={(threadId) => {
-              if (!busy && isCurrent()) {
-                closeDetails();
-                onOpenWorkThread(threadId);
-              }
-            }}
-            onStart={async (request) => {
-              if (!busy && isCurrent()) {
-                closeDetails();
-                await onStartAction(request);
-              }
-            }}
-          />
-        ) : null}
-        {secondary.length > 0 ? (
+        {hasMore ? (
           <ListActionRow
             label={showMore ? gt`Show less` : gt`More`}
             icon={showMore ? "chevron.up" : "ellipsis"}
             onPress={() => setShowMore(!showMore)}
           />
         ) : null}
+        {hasPrimaryLink ? work : null}
         {showMore ? secondary.map(row) : null}
       </ListSection>
     );
@@ -925,23 +936,25 @@ function OpenItemRow({
             ) : (
               <>
                 {renderActions()}
-                <ItemChecklist
-                  checklist={item.checklist}
-                  suggestions={
-                    snoozedUntilLabel === null
-                      ? configured.filter((action) => action.kind === "checklist")
-                      : []
-                  }
-                  busy={busy}
-                  {...(canEditChecklist
-                    ? {
-                        onEdit: (steps) => setEditingChecklist({ item, steps }),
-                        onChange: (checklist) =>
-                          onUpdate({ checklist, expectedUpdatedAt: item.updatedAt }),
-                      }
-                    : {})}
-                />
-                {canMonitor ? (
+                {item.checklist || showMore ? (
+                  <ItemChecklist
+                    checklist={item.checklist}
+                    suggestions={
+                      snoozedUntilLabel === null
+                        ? configured.filter((action) => action.kind === "checklist")
+                        : []
+                    }
+                    busy={busy}
+                    {...(canEditChecklist
+                      ? {
+                          onEdit: (steps) => setEditingChecklist({ item, steps }),
+                          onChange: (checklist) =>
+                            onUpdate({ checklist, expectedUpdatedAt: item.updatedAt }),
+                        }
+                      : {})}
+                  />
+                ) : null}
+                {canMonitor && (showMore || item.watch || item.checkBackAt) ? (
                   <OpenItemMonitoring
                     item={item}
                     sources={watchSources}
@@ -954,7 +967,7 @@ function OpenItemRow({
                     item={item}
                     items={relatedItems()}
                     busy={busy}
-                    onUpdate={canUpdate && !done ? onUpdate : null}
+                    onUpdate={showMore && canUpdate && !done ? onUpdate : null}
                   />
                 ) : null}
               </>

@@ -1,8 +1,10 @@
 import { openItemRuleKey as identity, type EnvironmentId, type OpenItem } from "@t3tools/contracts";
 import { Schema } from "effect";
 import { useGT } from "gt-react";
+import { ListFilterIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import {
@@ -90,6 +92,44 @@ export function OpenItemRules({
     setUndo(revert ? null : { before: rules, after: JSON.stringify(next) });
     setDraft(null);
   };
+  const description = synced
+    ? gt`Rules apply on all devices connected to this environment. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`
+    : gt`Rules group matching titles on this device. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`;
+  const newRule =
+    canEdit && !draft && defaultScope ? (
+      <Button
+        size="compact"
+        variant="outline"
+        onClick={() =>
+          setDraft({
+            value: {
+              environmentId,
+              scope: defaultScope,
+              phrase: "",
+              priority: "today",
+              enabled: true,
+            },
+          })
+        }
+      >
+        <PlusIcon aria-hidden />
+        {gt`New rule`}
+      </Button>
+    ) : null;
+  if (!local.length && !suggestions.length && !draft && !undo) {
+    return (
+      <Empty size="compact">
+        <EmptyMedia variant="icon">
+          <ListFilterIcon aria-hidden />
+        </EmptyMedia>
+        <EmptyHeader>
+          <EmptyTitle>{gt`Priority rules`}</EmptyTitle>
+          <EmptyDescription>{description}</EmptyDescription>
+        </EmptyHeader>
+        {newRule}
+      </Empty>
+    );
+  }
   return (
     <section className="grid min-w-0 gap-3 text-sm" aria-label={gt`Priority rules`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -101,29 +141,9 @@ export function OpenItemRules({
             onClick={() => apply(undo.before, true)}
           >{gt`Undo`}</Button>
         ) : null}
-        {canEdit && !draft && defaultScope ? (
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() =>
-              setDraft({
-                value: {
-                  environmentId,
-                  scope: defaultScope,
-                  phrase: "",
-                  priority: "today",
-                  enabled: true,
-                },
-              })
-            }
-          >{gt`New rule`}</Button>
-        ) : null}
+        {newRule}
       </div>
-      <p className="text-xs text-muted-foreground">
-        {synced
-          ? gt`Rules apply on all devices connected to this environment. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`
-          : gt`Rules group matching titles on this device. The newest match wins. Manual priorities and deadlines due today or earlier take precedence. Alerts stay unchanged.`}
-      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
       {canEdit && draft ? (
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">

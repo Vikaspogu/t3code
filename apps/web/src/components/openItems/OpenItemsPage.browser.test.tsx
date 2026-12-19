@@ -716,7 +716,8 @@ describe("OpenItemsPage", () => {
       unrelated,
     ];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    await userEvent.click(screen.getByRole("button", { name: "Link item" }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Link item" }));
     await expect.element(page.getByRole("button", { name: "Train ticket" })).toBeVisible();
     expect(page.getByRole("button", { name: "Private document" }).query()).toBeNull();
     await userEvent.click(page.getByRole("button", { name: "Train ticket" }));
@@ -868,6 +869,7 @@ describe("OpenItemsPage", () => {
     await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
     const editor = detail.getByLabelText("Open item title");
+    await expect.element(editor).toHaveFocus();
     state.hold = new Promise((resolve) => (release = resolve));
     await userEvent.fill(editor, "Reply to Ana today");
     await userEvent.keyboard("{Enter}");
@@ -1025,13 +1027,16 @@ describe("OpenItemsPage", () => {
     ]);
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const detail = screen.getByRole("complementary", { name: "Item details" });
-    const add = detail.getByRole("button", { name: "Add checklist" });
+    const add = screen.getByRole("menuitem", { name: "Add checklist" });
     await userEvent.click(screen.getByRole("button", { name: /Other item/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await expect.element(add).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     state.checklistTemplatesByEnvironment.set(primary, [
       { id: OpenItemId.make("closed"), title: "Private plan", steps: ["Private step"] },
     ]);
     await userEvent.click(screen.getByRole("button", { name: /Weekend trip/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(add);
     const template = detail.getByRole("button", { name: "Use template" });
     await userEvent.click(template);
@@ -1080,6 +1085,7 @@ describe("OpenItemsPage", () => {
     await userEvent.click(detail.getByRole("button", { name: "Clear checklist" }));
     expect(state.items[1]?.checklist).toBeTruthy();
     await userEvent.click(detail.getByRole("button", { name: "Confirm clear" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await expect.element(add).toBeVisible();
     expect(state.items[1]?.checklist).toBeNull();
     expect(state.items[0]).toEqual(other);
@@ -1141,7 +1147,8 @@ describe("OpenItemsPage", () => {
     await using screen = await render(<OpenItemsPage draftThreadId={null} initialTab="waiting" />);
     const detail = screen.getByRole("complementary", { name: "Item details" });
     await expect.element(detail.getByText("Waiting on Lee")).toBeVisible();
-    const edit = detail.getByRole("button", { name: "Follow up", exact: true });
+    const edit = screen.getByRole("menuitem", { name: "Follow up", exact: true });
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(edit);
     const time = page.getByLabelText("Check back (local time)");
     const save = page.getByRole("button", { name: "Save follow-up" });
@@ -1159,11 +1166,13 @@ describe("OpenItemsPage", () => {
     await userEvent.click(save);
     await expect.element(time).not.toBeInTheDocument();
     expect(state.items[0]?.checkBackAt).toBe(new Date(2026, 11, 4, 11, 10).toISOString());
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(edit);
     await userEvent.fill(time, "2026-12-05T09:30");
     await userEvent.click(save);
     await expect.element(time).not.toBeInTheDocument();
     expect(state.items[0]?.checkBackAt).toBe(new Date(2026, 11, 5, 9, 30).toISOString());
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(edit);
     await userEvent.click(page.getByRole("button", { name: "Clear check-back" }));
     await userEvent.click(save);
@@ -1197,10 +1206,13 @@ describe("OpenItemsPage", () => {
     state.tasksByHost.set(remote, [actionTask(id, reader)]);
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const detail = screen.getByRole("complementary", { name: "Item details" });
-    const edit = detail.getByRole("button", { name: "Follow up", exact: true });
+    const edit = screen.getByRole("menuitem", { name: "Follow up", exact: true });
     await userEvent.click(screen.getByRole("button", { name: /Legacy item/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await expect.element(edit).not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(screen.getByRole("button", { name: /Track a refund/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(edit);
     await userEvent.click(page.getByLabelText("Watch source"));
     await expect
@@ -1231,6 +1243,7 @@ describe("OpenItemsPage", () => {
     expect(state.items[1]?.watch).toBeTruthy();
     state.tasksByHost.set(remote, []);
     await userEvent.click(screen.getByRole("button", { name: /Track a refund/ }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await userEvent.click(edit);
     await userEvent.click(page.getByRole("button", { name: "Stop watching" }));
     await userEvent.click(save);
@@ -1288,7 +1301,8 @@ describe("OpenItemsPage", () => {
     }
     state.canWrite = true;
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    await userEvent.click(screen.getByRole("button", { name: "Follow up" }));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Follow up" }));
     await expect.element(page.getByLabelText("Watch source")).not.toBeInTheDocument();
     await expect
       .element(page.getByRole("checkbox", { name: /Archive until/ }))
@@ -1381,7 +1395,8 @@ describe("OpenItemsPage", () => {
     await expect.element(detail.getByText("Needs review")).toBeVisible();
     await expect.element(detail.getByRole("button", { name: "Open in Jira" })).toBeVisible();
 
-    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
     await vi.waitFor(() => {
       expect(state.items.map((item) => item.id)).toEqual(["local", "agent-done"]);
     });
@@ -1734,24 +1749,30 @@ describe("OpenItemsPage", () => {
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     const detail = screen.getByRole("complementary", { name: "Item details" });
     using open = vi.spyOn(ensureLocalApi().shell, "openExternal").mockResolvedValue(undefined);
-    await expect.element(detail.getByRole("button", { name: "Ask agent" })).toBeVisible();
-    const verify = detail.getByRole("button", { name: "Verify receipt" });
+    await expect.element(detail.getByRole("button", { name: "Read receipt" })).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Ask agent" })).not.toBeInTheDocument();
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await expect.element(screen.getByRole("menuitem", { name: "Ask agent" })).toBeVisible();
+    const verify = screen.getByRole("menuitem", { name: "Verify receipt" });
     await userEvent.click(verify);
     await expect.element(detail.getByLabelText("Step 1")).toHaveValue("Check the total");
     await userEvent.click(detail.getByRole("button", { name: "Cancel", exact: true }));
     expect(state.items[0]?.checklist ?? null).toBeNull();
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
     await expect.element(verify).toBeVisible();
     await expect
-      .element(detail.getByRole("button", { name: "Explain charge" }))
+      .element(screen.getByRole("menuitem", { name: "Explain charge" }))
       .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(detail.getByRole("button", { name: "Read receipt" }));
     expect(open).toHaveBeenCalledExactlyOnceWith("https://mail.example.org/records/abc123");
     state.workResult = AsyncResult.success({ status: "available" });
     await userEvent.click(screen.getByRole("button", { name: /Older server/ }));
-    await expect.element(verify).not.toBeInTheDocument();
     await expect.element(detail.getByRole("button", { name: "Ask agent" })).toBeVisible();
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await expect.element(verify).not.toBeInTheDocument();
     await expect
-      .element(detail.getByRole("button", { name: "Explain charge" }))
+      .element(screen.getByRole("menuitem", { name: "Explain charge" }))
       .not.toBeInTheDocument();
     expect(state.startWorkCommand).not.toHaveBeenCalled();
   });
@@ -2238,7 +2259,8 @@ describe("OpenItemsPage", () => {
     await userEvent.click(detail.getByRole("button", { name: "Open Slack thread" }));
     expect(open).toHaveBeenCalledExactlyOnceWith(first.source?.url);
 
-    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ask agent" }));
     const draft = screen.getByRole("dialog", { name: "Ask agent" });
     const permissions = draft.getByRole("combobox", { name: "Permissions" });
     await expect.element(permissions).toHaveTextContent("Full access");
@@ -2707,7 +2729,8 @@ describe("OpenItemsPage", () => {
     let release = () => {};
     state.hold = new Promise((resolve) => (release = resolve));
     const detail = screen.getByRole("complementary", { name: "Item details" });
-    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
     await filterBySource("Outlook");
     release();
     await state.lastWrite;
@@ -2864,7 +2887,8 @@ describe("OpenItemsPage", () => {
 
     let releaseSecond = () => {};
     state.hold = new Promise((resolve) => (releaseSecond = resolve));
-    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
     const secondWrite = state.lastWrite;
 
     releaseFirst();
@@ -2904,7 +2928,8 @@ describe("OpenItemsPage", () => {
     let releaseSecond = () => {};
     state.hold = new Promise((resolve) => (releaseSecond = resolve));
     state.failNextWrite = true;
-    await userEvent.click(detail.getByRole("button", { name: "Dismiss" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Dismiss" }));
     const secondWrite = state.lastWrite;
 
     releaseFirst();
@@ -3139,7 +3164,8 @@ describe("OpenItemsPage", () => {
     const detail = screen.getByRole("complementary", { name: "Item details" });
     await expect.element(detail.getByRole("button", { name: "Open in GitHub" })).toBeVisible();
 
-    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ask agent" }));
     const dialog = page.getByRole("dialog", { name: "Ask agent" });
     await expect.element(dialog.getByLabelText("Project")).toHaveTextContent("Horde");
     await expect.element(dialog.getByLabelText("What should the agent do?")).toHaveValue("");
@@ -3147,7 +3173,8 @@ describe("OpenItemsPage", () => {
 
     await userEvent.click(screen.getByRole("button", { name: /Update on-call escalation doc/ }));
     await expect.element(detail.getByRole("button", { name: "Open in GitLab" })).toBeVisible();
-    await userEvent.click(detail.getByRole("button", { name: "Ask agent" }));
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Ask agent" }));
     // Two matching projects for the same GitLab repo stay unset ("No project").
     await expect
       .element(page.getByRole("dialog", { name: "Ask agent" }).getByLabelText("Project"))

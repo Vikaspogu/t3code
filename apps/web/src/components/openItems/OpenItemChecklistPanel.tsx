@@ -9,7 +9,6 @@ import {
   OPEN_ITEM_STEP_MAX_LENGTH,
   type OpenItem,
   OpenItemChecklist,
-  type OpenItemChecklistAction,
   type OpenItemChecklistTemplate,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -47,19 +46,20 @@ export function OpenItemChecklistProgress({
 
 export function OpenItemChecklistPanel({
   item,
-  suggestions,
+  editing,
+  setEditing,
   templates,
   canEdit,
   onSave,
 }: {
   readonly item: OpenItem;
-  readonly suggestions: readonly OpenItemChecklistAction[];
+  readonly editing: readonly string[] | null;
+  readonly setEditing: (steps: readonly string[] | null) => void;
   readonly templates: readonly OpenItemChecklistTemplate[];
   readonly canEdit: boolean;
   readonly onSave: OpenItemActions["update"];
 }) {
   const gt = useGT();
-  const [editing, setEditing] = useState<readonly string[] | null>(null);
   const [saving, setSaving] = useState(false);
   const checklist = item.checklist;
   const save = async (next: OpenItemChecklist | null, expectedUpdatedAt: string) => {
@@ -81,28 +81,7 @@ export function OpenItemChecklistPanel({
       />
     );
   }
-  if (!checklist) {
-    return canEdit ? (
-      <>
-        {suggestions.map((action) => (
-          <Button
-            key={action.id}
-            size="compact"
-            variant="outline"
-            disabled={saving}
-            onClick={() => setEditing(action.steps)}
-          >
-            <ListChecksIcon aria-hidden />
-            {action.label}
-          </Button>
-        ))}
-        <Button size="compact" variant="outline" disabled={saving} onClick={() => setEditing([])}>
-          <ListChecksIcon aria-hidden />
-          {gt`Add checklist`}
-        </Button>
-      </>
-    ) : null;
-  }
+  if (!checklist) return null;
 
   return (
     <section className="order-last grid min-w-0 basis-full gap-1 pt-2 text-xs">

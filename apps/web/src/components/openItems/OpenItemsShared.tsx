@@ -44,15 +44,22 @@ import {
   HashIcon,
   HelpCircleIcon,
   MailIcon,
+  PlugIcon,
   RadioIcon,
-  TerminalIcon,
   RefreshCwIcon,
   Settings2Icon,
   ShieldAlertIcon,
   TriangleAlertIcon,
 } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
-import { type Dispatch, type ReactNode, type SetStateAction, useContext, useState } from "react";
+import {
+  type Dispatch,
+  type ReactNode,
+  type Ref,
+  type SetStateAction,
+  useContext,
+  useState,
+} from "react";
 
 import { JiraIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
@@ -130,7 +137,7 @@ export function OpenItemSourceIcon({
 }) {
   if (source === null) return <BotIcon aria-hidden className={className} />;
   if (source === "custom" || source.startsWith("custom:"))
-    return <TerminalIcon aria-hidden className={className} />;
+    return <PlugIcon aria-hidden className={className} />;
   if (source === "slack") return <HashIcon aria-hidden className={className} />;
   if (source === "jira") return <JiraIcon aria-hidden className={className} />;
   if (source === "outlook") return <MailIcon aria-hidden className={className} />;
@@ -278,6 +285,7 @@ export function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; reado
 }
 
 export function OpenItemTitleEditor({
+  inputRef,
   item,
   edit,
   setEdit,
@@ -286,6 +294,7 @@ export function OpenItemTitleEditor({
   allowCommitment = false,
 }: {
   readonly item: OpenItem;
+  readonly inputRef?: Ref<HTMLTextAreaElement>;
   readonly edit: OpenItemTitleEdit;
   readonly setEdit: Dispatch<SetStateAction<OpenItemTitleEdit | null>>;
   readonly onSave: OpenItemActions["update"];
@@ -328,6 +337,7 @@ export function OpenItemTitleEditor({
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <Textarea
+        ref={inputRef}
         autoFocus
         size="sm"
         rows={2}

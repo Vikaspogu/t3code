@@ -362,6 +362,7 @@ const OpenItemCustomSource = Schema.Struct({
   sourceId: CustomId,
   label: customText(80),
   ...customItemFields,
+  titleEdited: Schema.optionalKey(Schema.Boolean),
   pdfReceipt: Schema.optionalKey(VerifiedPdfReceipt),
 });
 export const OpenItemSlackSource = Schema.Struct({
@@ -383,6 +384,7 @@ export const OpenItemExternalSource = Schema.Struct({
   kind: Schema.Literals(["jira", "outlook", "github", "gitlab"]),
   actionIds: Schema.optionalKey(ActionIds),
   scheduledTaskId: ScheduledTaskId,
+  titleEdited: Schema.optionalKey(Schema.Boolean),
   /** Jira issue key, Outlook conversation ID, or GitHub/GitLab <repo>#<number>. */
   conversationKey: sourceText(OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH),
   /** Jira comment ID (or "issue" when comment-less), Outlook immutable internet message ID, or "issue" for GitHub/GitLab. */
@@ -921,7 +923,12 @@ const OpenItemBuiltinProposal = Schema.Struct({
 });
 export const OpenItemReportProposal = Schema.Union([
   OpenItemBuiltinProposal,
-  Schema.Struct({ ...customInstance, ...OpenItemsCustomRecord.fields }),
+  Schema.Struct({
+    ...customInstance,
+    ...OpenItemsCustomRecord.fields,
+    // Only refresh a previously reported record when the reader has better context.
+    refreshText: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type OpenItemReportProposal = typeof OpenItemReportProposal.Type;
 
@@ -953,7 +960,7 @@ export const OpenItemReportCheck = Schema.Struct({
   slackReplyUrl: Schema.optionalKey(sourceText(2048)),
   /** A short quote from the reply, or evidence of resolution for other sources. */
   evidence: Schema.optionalKey(sourceText(500)),
-  /** Slack only: repair a vague title or refresh the summary without replacing it with evidence. */
+  /** Slack or Outlook: repair a vague title or summary separately from the evidence. */
   title: Schema.optionalKey(OpenItemTitle),
   excerpt: Schema.optionalKey(sourceText(280)),
 });
