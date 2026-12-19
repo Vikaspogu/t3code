@@ -582,6 +582,8 @@ it("scopes links and supervised work to the owning environment and server capabi
     expect(container.querySelector("section")?.textContent).toContain("Review at home");
     expect(container.querySelector("section")?.textContent).not.toContain("Review at work");
     expect(container.querySelector("section")?.textContent).not.toContain("Done");
+    expect(container.querySelector("section")?.textContent).not.toContain("Prepare reply");
+    press("More");
     press("Prepare reply");
     expect(confirmWork).not.toHaveBeenCalled();
     expect(startWork).not.toHaveBeenCalled();
@@ -589,6 +591,8 @@ it("scopes links and supervised work to the owning environment and server capabi
     expect(openURL).toHaveBeenCalledExactlyOnceWith("https://git.example.org/issue/42");
     act(() => registry.set(sourceActionsEnabled, true));
     press("Review Gitea");
+    expect(container.querySelector("section")?.textContent).not.toContain("Prepare reply");
+    press("More");
     press("Prepare reply");
     expect(startWork).not.toHaveBeenCalled();
     const [preview] = confirmWork.mock.calls[0]!;
@@ -998,6 +1002,7 @@ it("links only same-host records and guards links and manual edits with the revi
   expect(detail()).toContain("Boarding pass");
   expect(detail()).not.toContain("Pack work laptop");
   expect(update).not.toHaveBeenCalled();
+  await press("More");
   await press("Link");
   expect(update).toHaveBeenCalledExactlyOnceWith({
     environmentId: "home",
@@ -1062,6 +1067,7 @@ it("limits follow-ups to a supported, writable host and saves the reviewed local
   expect(detail()).not.toContain("Set check-back");
   act(() => registry.set(inboxEnabled, true));
   expect(detail()).not.toContain("Archive until activity");
+  await press("More");
   await press("Set check-back");
   act(() => registry.set(monitoringEnabled, false));
   expect(detail()).not.toContain("Save check-back");
@@ -1112,6 +1118,7 @@ it("isolates watch sources and restores archived items without exposing the snoo
   });
   await press("Review Gitea");
   expect(detail()).not.toContain("Archive until activity");
+  await press("More");
   await press("Add watch");
   expect(detail()).not.toContain("Files");
   type("Watch condition", "Checks passed");
@@ -1131,6 +1138,7 @@ it("isolates watch sources and restores archived items without exposing the snoo
   });
   act(() => registry.set(trip, { updatedAt }));
   await press("Check reservation");
+  await press("More");
   await press("Add watch");
   expect(detail()).not.toContain("Work files");
   expect(input("Watch condition").maxLength).toBe(240);
@@ -1161,7 +1169,6 @@ it("isolates watch sources and restores archived items without exposing the snoo
       watch: { ...watch, condition: "Refund processed" },
     },
   });
-  await press("More");
   await press("Archive until activity");
   expect(update).toHaveBeenLastCalledWith({
     environmentId: "home",
@@ -1211,6 +1218,7 @@ it("previews a matching source checklist in its own environment before saving", 
     registry.set(checklistsEnabled, true);
   });
   await press("Review Gitea");
+  await press("More");
   await press("Review steps");
   expect(input("Step 1").value).toBe("Verify on home");
   await press("Discard edits");
@@ -1248,6 +1256,7 @@ it("keeps checklist drafts on failure and scopes templates, revisions and progre
   });
   expect(detail()).not.toContain("Add checklist");
   act(() => registry.set(inboxEnabled, true));
+  await press("More");
   await press("Add checklist");
   await press("Use template");
   expect(detail()).not.toContain("Work only");

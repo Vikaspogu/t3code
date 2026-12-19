@@ -13,7 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { BellIcon, CalendarDaysIcon, ChevronRightIcon } from "lucide-react";
+import { BellIcon, CalendarDaysIcon, ChevronRightIcon, ServerIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -21,9 +21,10 @@ import { useEnvironmentIdentities } from "../../state/environments";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import {
   Dialog,
+  DialogFooter,
   DialogHeader,
   DialogPanel,
   DialogPopup,
@@ -32,6 +33,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   type OpenItemActions,
@@ -94,19 +96,14 @@ export function OpenItemBriefing(props: BriefingProps) {
         <CalendarDaysIcon aria-hidden />
         <span className="hidden @min-[52rem]/header:inline">{gt`Daily briefing`}</span>
       </DialogTrigger>
-      <DialogPopup className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{gt`Daily briefing`}</DialogTitle>
-        </DialogHeader>
+      <DialogPopup className="h-[min(28rem,85dvh)] max-w-2xl">
         {target ? (
-          <DialogPanel>
-            <BriefingContent
-              {...props}
-              target={target}
-              setTarget={setSelected}
-              close={() => setSelected(null)}
-            />
-          </DialogPanel>
+          <BriefingContent
+            {...props}
+            target={target}
+            setTarget={setSelected}
+            close={() => setSelected(null)}
+          />
         ) : null}
       </DialogPopup>
     </Dialog>
@@ -130,8 +127,41 @@ function BriefingContent(
   };
   const items = props.items.filter((item) => props.resolveEnvironmentId(item) === target);
   return (
-    <div className="grid min-w-0 gap-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <>
+      <DialogHeader>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 pe-6">
+          <DialogTitle>{gt`Daily briefing`}</DialogTitle>
+          <div className="flex min-w-0 max-w-1/2 items-center gap-1.5 text-xs text-muted-foreground">
+            {environmentIds.length > 1 ? (
+              <Select
+                value={target}
+                onValueChange={(value) => {
+                  const id = environmentIds.find((entry) => entry === value);
+                  if (id) setTarget(id);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-fit max-w-full">
+                  <SelectValue>{label(target)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  {environmentIds.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      {label(id)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            ) : (
+              <>
+                <ServerIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="sr-only">{gt`Machine`}</span>
+                <SharedTooltipTrigger render={<span className="truncate" />} label={label(target)}>
+                  {label(target)}
+                </SharedTooltipTrigger>
+              </>
+            )}
+          </div>
+        </div>
         <div className="min-w-0 overflow-x-auto">
           <ToggleGroup
             value={[tab]}
@@ -145,48 +175,30 @@ function BriefingContent(
             <Toggle value="rules">{gt`Rules`}</Toggle>
           </ToggleGroup>
         </div>
-        <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <span>{gt`Machine`}</span>
-          {environmentIds.length > 1 ? (
-            <Select
-              value={target}
-              onValueChange={(value) => {
-                const id = environmentIds.find((entry) => entry === value);
-                if (id) setTarget(id);
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-fit max-w-full">
-                <SelectValue>{label(target)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {environmentIds.map((id) => (
-                  <SelectItem key={id} value={id}>
-                    {label(id)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+      </DialogHeader>
+      <DialogPanel key={JSON.stringify([target, tab])}>
+        <div className="min-w-0 text-sm">
+          {tab === "rules" ? (
+            props.renderRules(target, items)
+          ) : tab === "health" ? (
+            <InboxHealth
+              owner={target}
+              health={props.sourceHealthByEnvironment.get(target) ?? []}
+              actions={actions}
+              items={items}
+              now={now}
+            />
           ) : (
-            <span className="truncate text-xs text-muted-foreground">{label(target)}</span>
+            <BriefingToday {...props} items={items} />
           )}
         </div>
-      </div>
-      <div key={target} className="min-w-0">
-        {tab === "rules" ? (
-          props.renderRules(target, items)
-        ) : tab === "health" ? (
-          <InboxHealth
-            owner={target}
-            health={props.sourceHealthByEnvironment.get(target) ?? []}
-            actions={actions}
-            items={items}
-            now={now}
-          />
-        ) : (
-          <BriefingToday {...props} items={items} />
-        )}
-      </div>
-    </div>
+      </DialogPanel>
+      {tab === "today" ? (
+        <DialogFooter>
+          <BriefingReminder key={target} owner={target} />
+        </DialogFooter>
+      ) : null}
+    </>
   );
 }
 
@@ -217,7 +229,7 @@ function BriefingToday(
     }))
     .filter(({ rows, threads }) => rows.length || threads.length);
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-2">
       {sections.length === 0 ? (
         <p className="text-muted-foreground">{gt`Nothing needs your attention today.`}</p>
       ) : null}
@@ -282,7 +294,6 @@ function BriefingToday(
           ))}
         </BriefingSection>
       ))}
-      <BriefingReminder owner={target} />
     </div>
   );
 }
@@ -300,25 +311,19 @@ function BriefingSection({
   readonly active: boolean;
   readonly children: ReactNode;
 }) {
-  const header = (
-    <OpenItemsSectionHeader
-      heading="h3"
-      title={title}
-      count={count}
-      tone={active ? "active" : "neutral"}
-      icon={history ? <ChevronRightIcon className="group-open:rotate-90" aria-hidden /> : undefined}
-    />
-  );
-  return history ? (
-    <details className="group min-w-0 space-y-1">
-      <summary className="cursor-pointer list-none py-1">{header}</summary>
+  return (
+    <details open={!history} className="group min-w-0 space-y-1">
+      <summary className="cursor-pointer list-none rounded-md py-1 hover:bg-accent/60">
+        <OpenItemsSectionHeader
+          heading="h3"
+          title={title}
+          count={count}
+          tone={active ? "active" : "neutral"}
+          icon={<ChevronRightIcon className="group-open:rotate-90" aria-hidden />}
+        />
+      </summary>
       {children}
     </details>
-  ) : (
-    <section className="min-w-0 space-y-1">
-      {header}
-      {children}
-    </section>
   );
 }
 
@@ -327,10 +332,10 @@ function BriefingReminder({ owner }: { readonly owner: EnvironmentId }) {
   const [saved, save] = useLocalStorage(briefingTimeKey(owner), null, BriefingTime);
   const [draft, setDraft] = useState<string | null>(null);
   return (
-    <div className="space-y-2 border-t pt-3">
+    <div className="max-h-[35dvh] w-full min-w-0 space-y-2 overflow-y-auto text-sm">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-2">
-          <BellIcon aria-hidden className="size-3.5" />
+          <BellIcon aria-hidden className="size-3.5 text-muted-foreground" />
           {gt`Daily reminder`}
         </span>
         <Button
@@ -416,9 +421,9 @@ function InboxHealth({
         const samples = scan?.samples?.slice(0, OPEN_ITEM_REVIEW_LIMIT) ?? [];
         const open = reviewing === key;
         return (
-          <section key={key} className="space-y-2 py-3 first:pt-0">
+          <section key={key} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
             <div className="flex flex-wrap items-center gap-2">
-              <OpenItemSourceIcon source={ref} className="size-4" />
+              <OpenItemSourceIcon source={ref} className="size-4 shrink-0 text-muted-foreground" />
               <h3 className="min-w-0 wrap-anywhere font-medium">
                 {entry.source === "custom" ? entry.label : OPEN_ITEM_SOURCE_NAMES[entry.source]}
               </h3>
@@ -426,29 +431,39 @@ function InboxHealth({
                 <Badge variant="error" size="sm">{gt`Check failed`}</Badge>
               ) : null}
               {scan?.partial ? <Badge variant="warning" size="sm">{gt`Partial scan`}</Badge> : null}
+              <div className="ms-auto flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+                {entry.lastAttemptAt !== entry.lastSuccessAt ||
+                !entry.lastSuccessAt ||
+                entry.consecutiveFailures > 0 ? (
+                  <span>{gt`Last check ${{ time: time(entry.lastAttemptAt) }}`}</span>
+                ) : null}
+                <span>{gt`Last success ${{ time: time(entry.lastSuccessAt) }}`}</span>
+              </div>
             </div>
-            <p className="text-xs text-muted-foreground">
-              {gt`Last check ${{ time: time(entry.lastAttemptAt) }}`}
-              {" / "}
-              {gt`Last success ${{ time: time(entry.lastSuccessAt) }}`}
-            </p>
-            {scan ? (
-              <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
-                <span>{gt`Examined ${{ count: scan.examined }}`}</span>
-                <span>{gt`Excluded ${{ count: scan.excluded }}`}</span>
-                <span>{gt`Uncertain ${{ count: scan.uncertain }}`}</span>
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">{gt`Scan counts unavailable`}</p>
-            )}
-            {samples.length ? (
-              <InlineButton
-                aria-expanded={open}
-                onClick={() => setReviewing(open ? null : key)}
-              >{gt`Review excluded items`}</InlineButton>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-6 text-xs text-muted-foreground">
+              {scan ? (
+                <p className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+                  <span>{gt`Examined ${{ count: scan.examined }}`}</span>
+                  <span>{gt`Excluded ${{ count: scan.excluded }}`}</span>
+                  <span>{gt`Uncertain ${{ count: scan.uncertain }}`}</span>
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">{gt`Scan counts unavailable`}</p>
+              )}
+              {samples.length ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  aria-expanded={open}
+                  onClick={() => setReviewing(open ? null : key)}
+                >
+                  <ChevronRightIcon aria-hidden className={open ? "rotate-90" : undefined} />
+                  {gt`Review excluded items`}
+                </Button>
+              ) : null}
+            </div>
             {scan && scan.excluded > samples.length ? (
-              <p className="text-xs text-muted-foreground">{gt`Available for review: ${{ count: samples.length }} of ${{ total: scan.excluded }}`}</p>
+              <p className="ps-6 text-xs text-muted-foreground">{gt`Available for review: ${{ count: samples.length }} of ${{ total: scan.excluded }}`}</p>
             ) : null}
             {open
               ? samples.map((sample, index) => (

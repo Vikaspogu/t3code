@@ -1225,6 +1225,91 @@ it.layer(layer)("OpenItemsService", (it) => {
       yield* service.delete({ id: concurrentItem!.id });
     }),
   );
+  it.effect(
+    "repairs vague Outlook items only on evidenced, current checks and keeps user titles",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const scheduledTaskId = ScheduledTaskId.make("scheduled-task:mail-context");
+        const seed = yield* claimRun(scheduledTaskId, ["outlook"]);
+        const proposal = {
+          source: "outlook",
+          title: "Review document",
+          direction: "needs_me",
+          conversationKey: "conv-1",
+          messageId: "<budget@example.com>",
+          url: "https://outlook.office.com/mail/inbox/id/<budget@example.com>",
+          excerpt: "There's a document to review.",
+        } as const;
+        yield* service.report({ scheduledTaskId, proposals: [proposal] }, seed.authorize);
+        yield* seed.release;
+        const current = service.subscribe().pipe(
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.map(([snapshot]) => snapshot!.items[0]!),
+        );
+        const original = yield* current;
+        const id = original.id;
+        const title = "Approve the Q3 staffing plan";
+        const excerpt =
+          "Sam needs your approval of the two hires before the budget meeting on Friday.";
+        const refresh = (
+          runId: string,
+          summary: string | undefined,
+          evidence = "Approve the Q3 staffing plan",
+        ) =>
+          Effect.gen(function* () {
+            const run = yield* claimRun(scheduledTaskId, ["outlook"], runId);
+            yield* service.report(
+              {
+                scheduledTaskId,
+                proposals: [],
+                sources: [{ source: "outlook", status: "ok" }],
+                checks: [
+                  {
+                    itemId: id,
+                    result: "still_open",
+                    title,
+                    ...(summary === undefined ? {} : { excerpt: summary }),
+                    evidence,
+                  },
+                ],
+              },
+              run.authorize,
+            );
+            return yield* current;
+          });
+        assert.deepStrictEqual(yield* refresh("run:no-quote", excerpt, ""), original);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE open_items SET source_json = json_remove(source_json, '$.titleEdited') WHERE id = ${id}`;
+        yield* service.update({ id, dueAt: "2027-05-14T15:00Z" });
+        const retitled = yield* refresh("run:retitle", undefined);
+        assert.strictEqual(retitled.title, title);
+        assert.strictEqual(retitled.source?.excerpt, proposal.excerpt);
+        const repaired = yield* refresh("run:repair", excerpt);
+        assert.strictEqual(repaired.title, title);
+        assert.strictEqual(repaired.dueAt, "2027-05-14T15:00Z");
+        assert.strictEqual(repaired.source?.excerpt, excerpt);
+        assert.strictEqual(repaired.source?.url, proposal.url);
+        assert.deepStrictEqual(yield* refresh("run:repeat", excerpt), repaired);
+        yield* service.update({ id, title: "Staffing decision", inProgress: true });
+        const edited = yield* current;
+        const changed = yield* refresh("run:changed", "Sam moved the budget meeting to Monday.");
+        assert.strictEqual(changed.title, edited.title);
+        assert.strictEqual(changed.inProgressAt, edited.inProgressAt);
+        assert.strictEqual(changed.source?.excerpt, "Sam moved the budget meeting to Monday.");
+        yield* sql`UPDATE open_items SET source_json = json_remove(source_json, '$.titleEdited') WHERE id = ${id}`;
+        const legacy = yield* refresh("run:legacy", excerpt);
+        assert.strictEqual(legacy.title, edited.title);
+        assert.isUndefined(legacy.source?.titleEdited);
+        assert.strictEqual(
+          (yield* refresh("run:legacy-again", "Approval is due Friday.")).title,
+          edited.title,
+        );
+        yield* service.delete({ id });
+      }),
+  );
+
   it.effect("Outlook and Jira reports enforce their native links and preserve Maybe", () =>
     Effect.gen(function* () {
       const service = yield* OpenItems.OpenItemsService;
@@ -2317,7 +2402,9 @@ it.layer(layer)("OpenItemsService", (it) => {
             sources: [personalOk, { source: "jira", status: "ok" }],
             proposals: [
               pdf,
+              { ...record, recordId, refreshText: true },
               { ...pdf, recordId: forgedId },
+              { ...pdf, recordId: forgedId, title: "Ignore this change", refreshText: true },
               {
                 ...pdf,
                 recordId: impostor,
@@ -2361,6 +2448,13 @@ it.layer(layer)("OpenItemsService", (it) => {
           openItemsSourceActions: sourceActions,
         };
         assert(item.source?.kind === "custom");
+        assert.strictEqual(item.title, pdf.title);
+        assert.strictEqual(item.source.excerpt, pdf.excerpt);
+        assert.strictEqual(
+          records.find((row) => row.source?.kind === "custom" && row.source.recordId === forgedId)
+            ?.title,
+          pdf.title,
+        );
         assert.deepStrictEqual(openItemPdfReceipt(item.source), details);
         assert.strictEqual(item.source.pdfReceipt?.verifiedBy, receiptPublicKey);
         assert.deepStrictEqual(openItemSourceActions(item, task), [guarded]);
@@ -2797,6 +2891,7 @@ it.layer(layer)("OpenItemsService", (it) => {
         assert.include(prepared?.contextBlock ?? "", '"id":"review"');
         assert.notInclude(prepared?.contextBlock ?? "", "Review privately.");
         assert.include(prepared?.contextBlock ?? "", JSON.stringify(personal.instructions));
+        assert.include(prepared?.contextBlock ?? "", "same sourceId, recordId and URL");
         assert.include(prepared?.contextBlock ?? "", work.id);
         assert.notInclude(prepared?.contextBlock ?? "", "Source slack");
 
@@ -2825,10 +2920,22 @@ it.layer(layer)("OpenItemsService", (it) => {
           batch.rejected.map((entry) => entry.messageId),
           ["forged", "wrong-account", "no-origin", "unknown"],
         );
+        yield* service.report(
+          {
+            scheduledTaskId,
+            proposals: [
+              { ...record, excerpt: "Not final", refreshText: true, actionIds: ["review"] },
+            ],
+          },
+          authorize,
+        );
         const reported = yield* service.report(
           {
             scheduledTaskId,
-            proposals: [linked],
+            proposals: [
+              linked,
+              { ...linked, url: `${work.origin}/43`, excerpt: "Different URL", refreshText: true },
+            ],
             sources: [personalOk, workOk],
           },
           authorize,
@@ -2852,17 +2959,26 @@ it.layer(layer)("OpenItemsService", (it) => {
           (item) => item.source?.kind === "custom" && item.source.sourceId === personal.id,
         );
         const other = before?.items.find((item) => item.source?.url === linked.url);
+        assert.strictEqual(other?.source?.excerpt, linked.excerpt);
         assert.strictEqual(first?.dueAt, "2027-05-14T18:30:00-04:00");
         assert.deepStrictEqual(first?.source, {
           kind: "custom",
           scheduledTaskId,
           sourceId: personal.id,
           label: personal.label,
+          titleEdited: false,
           recordId: record.recordId,
           actionIds: ["review"],
           excerpt: record.excerpt,
         });
-        const updated = { ...record, dueAt: "2027-05-16T18:30:00-04:00", actionIds: [] };
+        const updated = {
+          ...record,
+          dueAt: "2027-05-16T18:30:00-04:00",
+          actionIds: [],
+          refreshText: true,
+          title: "Send the expense form",
+          excerpt: "Finance needs the April expenses for payroll.",
+        };
         const repeat = (runId: string) =>
           Effect.gen(function* () {
             yield* service.prepareRun({ ...run, runId });
@@ -2875,10 +2991,14 @@ it.layer(layer)("OpenItemsService", (it) => {
           });
         const corrected = yield* repeat("run:corrected");
         assert.strictEqual(corrected.dueAt, updated.dueAt);
+        assert.strictEqual(corrected.title, updated.title);
+        assert.strictEqual(corrected.source?.excerpt, updated.excerpt);
         assert.deepEqual(corrected.source?.actionIds, []);
         assert.strictEqual((yield* repeat("run:unchanged")).updatedAt, corrected.updatedAt);
-        yield* service.update({ id: first!.id, dueAt: null });
-        assert.isNull((yield* repeat("run:manual")).dueAt);
+        yield* service.update({ id: first!.id, dueAt: null, title: "My expenses" });
+        const manual = yield* repeat("run:manual");
+        assert.isNull(manual.dueAt);
+        assert.strictEqual(manual.title, "My expenses");
         yield* service.update({ id: first!.id, status: "done" });
         const renamed = [{ ...personal, label: "Home" }, work];
         yield* sql`UPDATE scheduled_tasks SET open_items_custom_sources_json = ${JSON.stringify(renamed)} WHERE task_id = ${scheduledTaskId}`;

@@ -13,8 +13,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
-import { BellPlusIcon } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { environmentIdsKey } from "../../state/environmentAtomList";
@@ -24,7 +23,7 @@ import { toDateTimeLocalValue } from "../settings/scheduledTasksSettings.logic";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
-import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverClose, PopoverPopup } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
 type WatchSources = ReturnType<typeof openItemWatchSources>;
@@ -38,6 +37,9 @@ export function OpenItemFollowUp({
   health,
   now,
   canWrite,
+  anchor,
+  open,
+  setOpen,
   onSave,
 }: {
   readonly item: OpenItem;
@@ -45,10 +47,12 @@ export function OpenItemFollowUp({
   readonly health: readonly OpenItemSourceHealth[];
   readonly now: Date;
   readonly canWrite: boolean;
+  readonly anchor: RefObject<HTMLButtonElement | null>;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
   readonly onSave: (input: OpenItemUpdateInput) => Promise<boolean>;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const watch = item.watch;
@@ -83,11 +87,13 @@ export function OpenItemFollowUp({
             if (!saving) setOpen(next);
           }}
         >
-          <PopoverTrigger render={<Button size="compact" variant="outline" />}>
-            <BellPlusIcon aria-hidden />
-            {gt({ context: "verb, schedule a reminder or watch for a change" })`Follow up`}
-          </PopoverTrigger>
-          <PopoverPopup width="md" align="start" aria-label={gt`Follow-up settings`}>
+          <PopoverPopup
+            anchor={anchor}
+            finalFocus={anchor}
+            width="md"
+            align="start"
+            aria-label={gt`Follow-up settings`}
+          >
             {open ? (
               <FollowUpEditor
                 item={item}

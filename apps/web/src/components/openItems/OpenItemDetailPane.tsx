@@ -16,6 +16,9 @@ import {
 import {
   ArrowLeftIcon,
   BellRingIcon,
+  BellPlusIcon,
+  LinkIcon,
+  ListChecksIcon,
   BotIcon,
   CalendarX2Icon,
   CheckIcon,
@@ -33,7 +36,7 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { type Dispatch, type SetStateAction, useState } from "react";
+import { type Dispatch, type ReactNode, type SetStateAction, useRef, useState } from "react";
 
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cn } from "~/lib/utils";
@@ -43,7 +46,7 @@ import { useEnvironmentIdentities } from "../../state/environments";
 import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -127,6 +130,10 @@ export function OpenItemDetailPane({
     () => new Set(),
   );
   const sourceActions = useOpenItemSourceActions(item, environmentId);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const [panel, setPanel] = useState<"link" | "follow-up" | null>(null);
+  const [editingSteps, setEditingSteps] = useState<readonly string[] | null>(null);
 
   if (item === null || itemKey === null) {
     return (
@@ -143,7 +150,6 @@ export function OpenItemDetailPane({
         ? OPEN_ITEM_SOURCE_NAMES[item.source.kind]
         : null;
   const externalUrl = item.source?.url ?? null;
-  const hasSlackLink = item.source?.kind === "slack" && externalUrl !== null;
   const linkHost = openItemLinkHost(item);
   const pdf = sourceActions.pdfReceipt;
   const reminder = openItemReminder(pdf ? null : item.source);
@@ -154,7 +160,20 @@ export function OpenItemDetailPane({
   const externalExcerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
     : reminder.text;
-  const linkActions = sourceActions.actions.filter((action) => action.kind === "link");
+  const links = sourceActions.actions.flatMap((action) => {
+    const url = openItemActionUrl(item, action);
+    return url ? [{ label: action.label, url, id: `link:${action.id}` }] : [];
+  });
+  if (externalUrl && !links.some((link) => link.url === externalUrl)) {
+    links.push({
+      id: "source",
+      label:
+        item.source?.kind === "slack"
+          ? gt`Open Slack thread`
+          : gt`Open in ${{ source: sourceName ?? "" }}`,
+      url: externalUrl,
+    });
+  }
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
   const inProgress = isOpenItemInProgress(item, now);
@@ -230,6 +249,172 @@ export function OpenItemDetailPane({
     </>
   );
 
+  const renderActions = (primaryWork: ReactNode, moreWork: ReactNode) => {
+    const primaryLink = primaryWork ? null : links[0];
+    const otherLinks = primaryLink ? links.slice(1) : links;
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/60 pt-3 empty:hidden">
+        {primaryWork}
+        {primaryLink ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="compact"
+                  className="max-w-full"
+                  onClick={() => openLink(primaryLink.url)}
+                >
+                  <span className="truncate">{primaryLink.label}</span>
+                  <ExternalLinkIcon aria-hidden />
+                </Button>
+              }
+            />
+            <TooltipPopup>{URL.parse(primaryLink.url)?.host}</TooltipPopup>
+          </Tooltip>
+        ) : null}
+        {canWrite ? (
+          isDone ? (
+            <Button
+              size="compact"
+              variant="outline"
+              onClick={() =>
+                runRemovalMutation(() => actions.update({ id: item.id, status: "open" }))
+              }
+            >
+              <RotateCcwIcon aria-hidden />
+              {gt`Reopen`}
+            </Button>
+          ) : (
+            <>
+              <Button
+                size="compact"
+                variant="outline"
+                onClick={() =>
+                  runRemovalMutation(() => actions.update({ id: item.id, status: "done" }))
+                }
+              >
+                <CheckIcon aria-hidden />
+                {gt`Done`}
+              </Button>
+              {item.archivedAt ? (
+                monitoringHealth ? (
+                  <OpenItemRestoreButton key={`restore:${itemKey}`} item={item} actions={actions} />
+                ) : null
+              ) : snoozed ? (
+                <Button
+                  size="compact"
+                  variant="outline"
+                  onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
+                >
+                  <BellRingIcon aria-hidden />
+                  {gt`Wake`}
+                </Button>
+              ) : (
+                <OpenItemSnoozeMenu
+                  environmentId={environmentId}
+                  open={snoozeMenuOpen}
+                  onOpenChange={onSnoozeMenuOpenChange}
+                  onSnooze={(snoozedUntil) =>
+                    runRemovalMutation(() => actions.update({ id: item.id, snoozedUntil }))
+                  }
+                />
+              )}
+            </>
+          )
+        ) : null}
+
+        {canWrite || otherLinks.length > 0 || moreWork ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <Button
+                  ref={moreRef}
+                  size="icon-sm"
+                  variant="ghost-muted"
+                  aria-label={gt`More actions`}
+                />
+              }
+            >
+              <MoreHorizontalIcon aria-hidden />
+            </MenuTrigger>
+            <MenuPopup align="end" className="max-w-80" finalFocus={() => titleRef.current ?? true}>
+              {otherLinks.map((link) => (
+                <MenuItem key={link.id} onClick={() => openLink(link.url)}>
+                  <ExternalLinkIcon aria-hidden />
+                  <span className="truncate">{link.label}</span>
+                </MenuItem>
+              ))}
+              {moreWork}
+              {canWrite ? (
+                <>
+                  {moreWork || otherLinks.length > 0 ? <MenuSeparator /> : null}
+                  {!isDone && !inProgress && monitoringHealth && environmentId ? (
+                    <MenuItem onClick={() => setPanel("follow-up")}>
+                      <BellPlusIcon aria-hidden />
+                      {gt({
+                        context: "verb, schedule a reminder or watch for a change",
+                      })`Follow up`}
+                    </MenuItem>
+                  ) : null}
+                  {!isDone &&
+                  checklistTemplates &&
+                  environmentId &&
+                  !item.checklist &&
+                  !editingSteps ? (
+                    <>
+                      {!snoozed
+                        ? sourceActions.actions.map((action) =>
+                            action.kind === "checklist" ? (
+                              <MenuItem
+                                key={action.id}
+                                onClick={() => setEditingSteps(action.steps)}
+                              >
+                                <ListChecksIcon aria-hidden />
+                                <span className="truncate">{action.label}</span>
+                              </MenuItem>
+                            ) : null,
+                          )
+                        : null}
+                      <MenuItem onClick={() => setEditingSteps([])}>
+                        <ListChecksIcon aria-hidden />
+                        {gt`Add checklist`}
+                      </MenuItem>
+                    </>
+                  ) : null}
+                  {inboxItems && inboxItems.length > 1 ? (
+                    <MenuItem onClick={() => setPanel("link")}>
+                      <LinkIcon aria-hidden />
+                      {gt`Link item`}
+                    </MenuItem>
+                  ) : null}
+                  <MenuItem onClick={startEdit}>
+                    <PencilIcon aria-hidden />
+                    {gt`Edit`}
+                  </MenuItem>
+                  {item.dueAt !== null && !isDone && !item.repeat ? (
+                    <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
+                      <CalendarX2Icon aria-hidden />
+                      {gt`Clear due date`}
+                    </MenuItem>
+                  ) : null}
+                  {!isDone ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem variant="destructive" onClick={dismiss}>
+                        <Trash2Icon aria-hidden />
+                        {gt`Dismiss`}
+                      </MenuItem>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+            </MenuPopup>
+          </Menu>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <aside
       aria-label={gt`Item details`}
@@ -251,19 +436,7 @@ export function OpenItemDetailPane({
       ) : null}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
-        {externalUrl !== null && !hasSlackLink ? (
-          <InlineButton
-            tone="muted"
-            className="min-w-0 max-w-full"
-            aria-label={gt`Open in ${{ source: sourceName ?? "" }}`}
-            onClick={() => openLink(externalUrl)}
-          >
-            {source}
-            <ExternalLinkIcon aria-hidden className="size-3 shrink-0" />
-          </InlineButton>
-        ) : (
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">{source}</span>
-        )}
+        <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">{source}</span>
         {isDone && item.closedAt !== null ? (
           <span className="shrink-0 tabular-nums">
             {gt`Done · ${{ day: formatHistoryDay(item.closedAt) }}`}
@@ -352,41 +525,13 @@ export function OpenItemDetailPane({
               </MenuPopup>
             </Menu>
           ) : null}
-          {canWrite ? (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button size="icon-xs" variant="ghost-muted" aria-label={gt`More actions`} />
-                }
-              >
-                <MoreHorizontalIcon aria-hidden />
-              </MenuTrigger>
-              <MenuPopup align="end">
-                <MenuItem onClick={startEdit}>
-                  <PencilIcon aria-hidden />
-                  {gt`Edit`}
-                </MenuItem>
-                {item.dueAt !== null && !isDone && !item.repeat ? (
-                  <MenuItem onClick={() => void actions.update({ id: item.id, dueAt: null })}>
-                    <CalendarX2Icon aria-hidden />
-                    {gt`Clear due date`}
-                  </MenuItem>
-                ) : null}
-                {!isDone ? (
-                  <MenuItem variant="destructive" onClick={dismiss}>
-                    <Trash2Icon aria-hidden />
-                    {gt`Dismiss`}
-                  </MenuItem>
-                ) : null}
-              </MenuPopup>
-            </Menu>
-          ) : null}
         </div>
       </div>
 
       {itemEdit ? (
         <OpenItemTitleEditor
           item={item}
+          inputRef={titleRef}
           edit={itemEdit}
           setEdit={setEdit}
           saveOnBlur={false}
@@ -488,7 +633,7 @@ export function OpenItemDetailPane({
       {(!isDone && canWrite && (environmentProjects.length > 0 || item.projectId != null)) ||
       attachedProject !== null ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          <span className="text-muted-foreground">{gt`Project`}</span>
+          <span className="min-w-14 text-muted-foreground">{gt`Project`}</span>
           {!isDone && canWrite && (environmentProjects.length > 0 || item.projectId != null) ? (
             <div className="w-48 max-w-full">
               <Select
@@ -547,10 +692,10 @@ export function OpenItemDetailPane({
       ) : null}
 
       {(isNeedsYouOpen && priority !== null) || (item.dueAt !== null && !isDone) ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           {isNeedsYouOpen && priority !== null ? (
             <>
-              <span className="text-muted-foreground">{gt`Priority`}</span>
+              <span className="min-w-14 text-muted-foreground">{gt`Priority`}</span>
               <ToggleGroup
                 aria-label={gt`Priority`}
                 variant="segmented"
@@ -577,151 +722,60 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {canWrite || hasSlackLink || (environmentId !== null && !isDone) || item.checklist ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-border/60 pt-3 empty:hidden">
-          {linkActions.map((action) => {
-            const url = openItemActionUrl(item, action);
-            if (!url) return null;
-            return (
-              <Tooltip key={action.id}>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      size="compact"
-                      className="max-w-full"
-                      variant={sourceActions.actions[0] === action ? "default" : "outline"}
-                      onClick={() => openLink(url)}
-                    >
-                      <span className="truncate">{action.label}</span>
-                      <ExternalLinkIcon aria-hidden />
-                    </Button>
-                  }
-                />
-                <TooltipPopup>{new URL(url).host}</TooltipPopup>
-              </Tooltip>
-            );
-          })}
-          {hasSlackLink && linkActions.length === 0 ? (
-            <Button
-              type="button"
-              size="compact"
-              variant="outline"
-              onClick={() => openLink(externalUrl)}
-            >
-              {gt`Open Slack thread`}
-              <ExternalLinkIcon aria-hidden />
-            </Button>
-          ) : null}
-          {canWrite ? (
-            isDone ? (
-              <Button
-                size="compact"
-                variant="outline"
-                onClick={() =>
-                  runRemovalMutation(() => actions.update({ id: item.id, status: "open" }))
-                }
-              >
-                <RotateCcwIcon aria-hidden />
-                {gt`Reopen`}
-              </Button>
-            ) : (
-              <>
-                <Button
-                  size="compact"
-                  variant="outline"
-                  onClick={() =>
-                    runRemovalMutation(() => actions.update({ id: item.id, status: "done" }))
-                  }
-                >
-                  <CheckIcon aria-hidden />
-                  {gt`Done`}
-                </Button>
-                {item.archivedAt ? (
-                  monitoringHealth ? (
-                    <OpenItemRestoreButton
-                      key={`restore:${itemKey}`}
-                      item={item}
-                      actions={actions}
-                    />
-                  ) : null
-                ) : snoozed ? (
-                  <Button
-                    size="compact"
-                    variant="outline"
-                    onClick={() => void actions.update({ id: item.id, snoozedUntil: null })}
-                  >
-                    <BellRingIcon aria-hidden />
-                    {gt`Wake`}
-                  </Button>
-                ) : (
-                  <OpenItemSnoozeMenu
-                    environmentId={environmentId}
-                    open={snoozeMenuOpen}
-                    onOpenChange={onSnoozeMenuOpenChange}
-                    onSnooze={(snoozedUntil) =>
-                      runRemovalMutation(() => actions.update({ id: item.id, snoozedUntil }))
-                    }
-                  />
-                )}
-              </>
-            )
-          ) : null}
-          {environmentId !== null && !isDone ? (
-            <OpenItemWorkAction
-              key={itemKey}
-              item={item}
-              environmentId={environmentId}
-              snoozed={snoozed}
-              sourceActions={snoozed ? { ...sourceActions, actions: linkActions } : sourceActions}
-            />
-          ) : null}
-          {!isDone && !inProgress && monitoringHealth && environmentId ? (
-            <OpenItemFollowUp
-              key={`follow-up:${itemKey}`}
-              item={item}
-              environmentId={environmentId}
-              health={monitoringHealth}
-              now={now}
-              canWrite={canWrite}
-              onSave={async (input) => {
-                const token = input.archived && !snoozed ? onBeforeRemoveSelected(itemKey) : null;
-                const ok = await actions.update(input);
-                if (token !== null) onAfterRemoveSelected(itemKey, ok, token);
-                return ok;
-              }}
-            />
-          ) : null}
-          {checklistTemplates && environmentId ? (
-            <OpenItemChecklistPanel
-              key={`checklist:${itemKey}`}
-              item={item}
-              suggestions={
-                snoozed ? [] : sourceActions.actions.filter((action) => action.kind === "checklist")
-              }
-              templates={checklistTemplates}
-              canEdit={canWrite && !isDone}
-              onSave={actions.update}
-            />
-          ) : null}
-          {canWrite && !isDone ? (
-            <div className="ms-auto hidden @min-[24rem]/detail:block">
-              <Button size="xs" variant="ghost-destructive" onClick={dismiss}>
-                <Trash2Icon aria-hidden />
-                {gt`Dismiss`}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {inboxItems ? (
-        <OpenItemRelationships
-          key={itemKey}
+      {environmentId !== null && !isDone ? (
+        <OpenItemWorkAction
           item={item}
-          items={inboxItems}
-          actions={actions}
-          canWrite={canWrite}
-        />
-      ) : null}
+          environmentId={environmentId}
+          snoozed={snoozed}
+          sourceActions={sourceActions}
+          hasLink={links.length > 0}
+        >
+          {renderActions}
+        </OpenItemWorkAction>
+      ) : (
+        renderActions(null, null)
+      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
+        {!isDone && !inProgress && monitoringHealth && environmentId ? (
+          <OpenItemFollowUp
+            item={item}
+            anchor={moreRef}
+            open={panel === "follow-up"}
+            setOpen={(open) => setPanel(open ? "follow-up" : null)}
+            environmentId={environmentId}
+            health={monitoringHealth}
+            now={now}
+            canWrite={canWrite}
+            onSave={async (input) => {
+              const token = input.archived && !snoozed ? onBeforeRemoveSelected(itemKey) : null;
+              const ok = await actions.update(input);
+              if (token !== null) onAfterRemoveSelected(itemKey, ok, token);
+              return ok;
+            }}
+          />
+        ) : null}
+        {checklistTemplates && environmentId ? (
+          <OpenItemChecklistPanel
+            item={item}
+            editing={editingSteps}
+            setEditing={setEditingSteps}
+            templates={checklistTemplates}
+            canEdit={canWrite && !isDone}
+            onSave={actions.update}
+          />
+        ) : null}
+        {inboxItems ? (
+          <OpenItemRelationships
+            item={item}
+            items={inboxItems}
+            anchor={moreRef}
+            open={panel === "link"}
+            setOpen={(open) => setPanel(open ? "link" : null)}
+            actions={actions}
+            canWrite={canWrite}
+          />
+        ) : null}
+      </div>
     </aside>
   );
 }

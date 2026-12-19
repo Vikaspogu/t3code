@@ -1,12 +1,12 @@
 import { getOpenItemRelationships } from "@t3tools/client-runtime/state/open-items";
 import type { OpenItem, OpenItemId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { LinkIcon } from "lucide-react";
-import { useState } from "react";
+import { type RefObject, useState } from "react";
 
+import { cn } from "~/lib/utils";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverPopup } from "../ui/popover";
 import type { OpenItemActions } from "./OpenItemsShared";
 
 export function OpenItemRelationships({
@@ -14,14 +14,19 @@ export function OpenItemRelationships({
   items,
   actions,
   canWrite,
+  anchor,
+  open,
+  setOpen,
 }: {
   readonly item: OpenItem;
   readonly items: readonly OpenItem[];
   readonly actions: OpenItemActions;
   readonly canWrite: boolean;
+  readonly anchor: RefObject<HTMLButtonElement | null>;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
 }) {
   const gt = useGT();
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const matches = getOpenItemRelationships(item, items);
@@ -43,12 +48,20 @@ export function OpenItemRelationships({
       expectedUpdatedAt: item.updatedAt,
       link: { id, related },
     });
-    if (ok) setOpen(false);
+    if (ok) {
+      setQuery("");
+      setOpen(false);
+    }
     setSaving(false);
   };
-  if (!matches.length && (!canWrite || items.length < 2)) return null;
+  if (!matches.length && !open) return null;
   return (
-    <div className="flex flex-col gap-1.5 text-xs">
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-1.5 text-xs",
+        matches.length > 0 && "order-last basis-full pt-2",
+      )}
+    >
       {matches.length ? (
         <span className="font-medium text-muted-foreground">{gt`Related items`}</span>
       ) : null}
@@ -84,13 +97,7 @@ export function OpenItemRelationships({
             setQuery("");
           }}
         >
-          <PopoverTrigger
-            render={<Button variant="ghost-muted" size="compact" className="self-start" />}
-          >
-            <LinkIcon aria-hidden />
-            {gt`Link item`}
-          </PopoverTrigger>
-          <PopoverPopup align="start" className="w-80">
+          <PopoverPopup anchor={anchor} finalFocus={anchor} align="start" className="w-80">
             <Input
               autoFocus
               size="sm"
