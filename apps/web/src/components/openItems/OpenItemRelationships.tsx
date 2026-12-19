@@ -30,6 +30,8 @@ export function OpenItemRelationships({
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const matches = getOpenItemRelationships(item, items);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const suggestions = matches.filter((match) => match.suggested).length;
   const candidates = open
     ? items
         .filter(
@@ -62,33 +64,46 @@ export function OpenItemRelationships({
         matches.length > 0 && "order-last basis-full pt-2",
       )}
     >
-      {matches.length ? (
+      {matches.length > suggestions ? (
         <span className="font-medium text-muted-foreground">{gt`Related items`}</span>
       ) : null}
-      {matches.map(({ item: other, suggested }) => (
-        <div className="flex min-w-0 items-center gap-2" key={other.id}>
-          <span className="min-w-0 flex-1 wrap-anywhere">{other.title}</span>
-          {canWrite ? (
-            <>
-              {suggested ? (
+      {suggestions > 0 ? (
+        <div>
+          <InlineButton
+            tone="muted"
+            aria-expanded={showSuggestions}
+            onClick={() => setShowSuggestions(!showSuggestions)}
+          >
+            {gt`Suggested links (${{ count: suggestions }})`}
+          </InlineButton>
+        </div>
+      ) : null}
+      {matches
+        .filter(({ suggested }) => !suggested || showSuggestions)
+        .map(({ item: other, suggested }) => (
+          <div className="flex min-w-0 items-center gap-2" key={other.id}>
+            <span className="min-w-0 flex-1 wrap-anywhere">{other.title}</span>
+            {canWrite ? (
+              <>
+                {suggested ? (
+                  <InlineButton
+                    disabled={saving}
+                    onClick={() => void link(other.id, true)}
+                  >{gt`Link`}</InlineButton>
+                ) : null}
                 <InlineButton
                   disabled={saving}
-                  onClick={() => void link(other.id, true)}
-                >{gt`Link`}</InlineButton>
-              ) : null}
-              <InlineButton
-                disabled={saving}
-                tone="muted"
-                onClick={() => void link(other.id, false)}
-              >
-                {suggested ? gt`Not related` : gt`Unlink`}
-              </InlineButton>
-            </>
-          ) : suggested ? (
-            gt`Suggested`
-          ) : null}
-        </div>
-      ))}
+                  tone="muted"
+                  onClick={() => void link(other.id, false)}
+                >
+                  {suggested ? gt`Not related` : gt`Unlink`}
+                </InlineButton>
+              </>
+            ) : suggested ? (
+              gt`Suggested`
+            ) : null}
+          </div>
+        ))}
       {canWrite && items.length > 1 ? (
         <Popover
           open={open}

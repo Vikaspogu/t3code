@@ -92,6 +92,7 @@ export function OpenItemDetailPane({
   priority,
   isManualPriority,
   onSetPriority,
+  onReview,
   doneMeta,
   workStatus,
   snoozeMenuOpen,
@@ -112,6 +113,7 @@ export function OpenItemDetailPane({
   readonly monitoringHealth: readonly OpenItemSourceHealth[] | undefined;
   readonly checklistTemplates: readonly OpenItemChecklistTemplate[] | undefined;
   readonly isManualPriority: boolean;
+  readonly onReview?: (() => void) | undefined;
   readonly onSetPriority: (priority: OpenItemPriority | null) => void;
   readonly doneMeta: DoneItemEntry | null;
   readonly workStatus?: OpenItemWorkStatus | null | undefined;
@@ -253,7 +255,7 @@ export function OpenItemDetailPane({
     const primaryLink = primaryWork ? null : links[0];
     const otherLinks = primaryLink ? links.slice(1) : links;
     return (
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-t border-border/60 pt-3 empty:hidden">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
         {primaryWork}
         {primaryLink ? (
           <Tooltip>
@@ -447,7 +449,7 @@ export function OpenItemDetailPane({
           </span>
         ) : (
           <span className="shrink-0 tabular-nums">
-            {formatRelativeTimeLabel(item.createdAt, now.getTime())}
+            {formatRelativeTimeLabel(item.attentionAt ?? item.createdAt, now.getTime())}
           </span>
         )}
         {hosts.length > 1 && hostLabel !== null ? (
@@ -541,7 +543,8 @@ export function OpenItemDetailPane({
       ) : (
         <h2
           className={cn(
-            "min-w-0 whitespace-pre-wrap break-words font-semibold text-base leading-snug",
+            "min-w-0 whitespace-pre-wrap break-words leading-snug",
+            item.title.length > 160 ? "font-medium text-base" : "font-semibold text-lg",
             isDone ? "text-muted-foreground" : "text-foreground",
           )}
         >
@@ -566,12 +569,17 @@ export function OpenItemDetailPane({
             </p>
           </details>
         ) : (
-          <p className="wrap-anywhere whitespace-pre-wrap text-muted-foreground text-sm leading-relaxed">
+          <p className="wrap-anywhere whitespace-pre-wrap text-foreground/85 text-sm leading-relaxed">
             {externalExcerpt}
           </p>
         )
       ) : null}
 
+      {item.dueAt !== null && !isDone ? (
+        <div>
+          <OpenItemDueBadge item={item} now={now} />
+        </div>
+      ) : null}
       {reminder.deadline ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           {gt`Source deadline ${{ date: reminder.deadline }}`}
@@ -593,8 +601,8 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
       {!isDone && item.attentionAt ? (
-        <div className="grid gap-1 text-xs">
-          <span className="font-medium text-info-foreground">
+        <div className="grid gap-1 border-s-2 border-primary/40 ps-3 text-sm leading-relaxed">
+          <span className="font-medium text-muted-foreground text-xs">
             {item.attentionEvidence ? gt`New activity` : gt`Check-back due`}
           </span>
           {item.attentionEvidence ? (
@@ -627,6 +635,25 @@ export function OpenItemDetailPane({
             threadId={item.threadId}
             className="font-medium text-foreground"
           />
+        </div>
+      ) : null}
+
+      {environmentId !== null && !isDone ? (
+        <OpenItemWorkAction
+          item={item}
+          environmentId={environmentId}
+          snoozed={snoozed}
+          sourceActions={sourceActions}
+          hasLink={links.length > 0}
+        >
+          {renderActions}
+        </OpenItemWorkAction>
+      ) : (
+        renderActions(null, null)
+      )}
+      {onReview ? (
+        <div className="text-xs">
+          <InlineButton tone="muted" onClick={onReview}>{gt`Mark reviewed`}</InlineButton>
         </div>
       ) : null}
 
@@ -691,50 +718,32 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {(isNeedsYouOpen && priority !== null) || (item.dueAt !== null && !isDone) ? (
+      {isNeedsYouOpen && priority !== null ? (
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-          {isNeedsYouOpen && priority !== null ? (
-            <>
-              <span className="min-w-14 text-muted-foreground">{gt`Priority`}</span>
-              <ToggleGroup
-                aria-label={gt`Priority`}
-                variant="segmented"
-                value={[priority]}
-                onValueChange={(next) => {
-                  const value = next[0];
-                  if (value === "now" || value === "today" || value === "low") {
-                    onSetPriority(value);
-                  }
-                }}
-              >
-                <Toggle value="now">{gt({ context: "priority band, urgent" })`Now`}</Toggle>
-                <Toggle value="today">{gt({ context: "priority band, normal" })`Today`}</Toggle>
-                <Toggle value="low">{gt({ context: "priority band, low" })`Can wait`}</Toggle>
-              </ToggleGroup>
-              {isManualPriority ? (
-                <InlineButton tone="muted" onClick={() => onSetPriority(null)}>
-                  {gt({ context: "reset priority to automatic" })`Auto`}
-                </InlineButton>
-              ) : null}
-            </>
+          <span className="min-w-14 text-muted-foreground">{gt`Priority`}</span>
+          <ToggleGroup
+            aria-label={gt`Priority`}
+            variant="segmented"
+            value={[priority]}
+            onValueChange={(next) => {
+              const value = next[0];
+              if (value === "now" || value === "today" || value === "low") {
+                onSetPriority(value);
+              }
+            }}
+          >
+            <Toggle value="now">{gt({ context: "priority band, urgent" })`Now`}</Toggle>
+            <Toggle value="today">{gt({ context: "priority band, normal" })`Today`}</Toggle>
+            <Toggle value="low">{gt({ context: "priority band, low" })`Can wait`}</Toggle>
+          </ToggleGroup>
+          {isManualPriority ? (
+            <InlineButton tone="muted" onClick={() => onSetPriority(null)}>
+              {gt({ context: "reset priority to automatic" })`Auto`}
+            </InlineButton>
           ) : null}
-          {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
         </div>
       ) : null}
 
-      {environmentId !== null && !isDone ? (
-        <OpenItemWorkAction
-          item={item}
-          environmentId={environmentId}
-          snoozed={snoozed}
-          sourceActions={sourceActions}
-          hasLink={links.length > 0}
-        >
-          {renderActions}
-        </OpenItemWorkAction>
-      ) : (
-        renderActions(null, null)
-      )}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden">
         {!isDone && !inProgress && monitoringHealth && environmentId ? (
           <OpenItemFollowUp

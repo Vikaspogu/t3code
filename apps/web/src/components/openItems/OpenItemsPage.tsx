@@ -2,22 +2,12 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   agentsWaiting,
   isOpenItemInProgress,
-  openItemDueAtFromLocalDate,
-  parseOpenItemCapture,
+  isOpenItemSnoozed,
   openItemsWeek,
   openItemWorkNeedsAttention,
-  openItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import {
-  type EnvironmentId,
-  OPEN_ITEM_TITLE_MAX_LENGTH,
-  type OpenItem,
-  type OpenItemDirection,
-  type OpenItemRepeat,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { type EnvironmentId, type OpenItem, type ThreadId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   BarChart3Icon,
@@ -26,18 +16,14 @@ import {
   ClockIcon,
   CopyIcon,
   HelpCircleIcon,
-  FolderIcon,
   ListFilterIcon,
   PanelRightIcon,
-  PlusIcon,
-  ServerIcon,
   ShieldAlertIcon,
-  XIcon,
 } from "lucide-react";
 import { T, useGT } from "gt-react";
-import { type FormEvent, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
-import { OpenItemCommitment } from "./OpenItemCommitment";
+import { OpenItemAddForm } from "./OpenItemAddForm";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -45,14 +31,8 @@ import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useOpenItemPreferences } from "../../state/openItemsPreferences";
-import { useOpenItemReviews } from "../../state/openItemsSeen";
-import {
-  useProjects,
-  useQuietThreadShell,
-  useThreadShells,
-  useVisibleThreadShells,
-} from "../../state/entities";
-import { useEnvironmentIdentities } from "../../state/environments";
+import { lookupOpenItemsLastSeenAt, useOpenItemReviews } from "../../state/openItemsSeen";
+import { useThreadShells, useVisibleThreadShells } from "../../state/entities";
 import {
   useOpenItemActions,
   useOpenItems,
@@ -64,14 +44,9 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
-import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
-import { Input } from "../ui/input";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Textarea } from "../ui/textarea";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverClose, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Kbd } from "../ui/kbd";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -80,9 +55,13 @@ import {
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
   OPEN_ITEMS_PAGE_SIZE,
-  OPEN_ITEM_PRIORITY_ORDER,
+  inboxSections,
+  needsWorkReview,
+  openItemWorkStatusLookup,
+  newestRequestFirst,
+  isOpenItemUnseen,
   sourceLabels,
-  type OpenItemBand,
+  type InboxBand,
   type OpenItemPriority,
   openItemSelectionKey,
   openItemsFilterOrigins,
@@ -115,7 +94,14 @@ import {
   OpenItemsWorkbench,
 } from "./OpenItemsWorkbench";
 
-const TAB_ORDER: ReadonlyArray<OpenItemsTab> = ["needs-you", "in-progress", "waiting", "done"];
+const TAB_ORDER: ReadonlyArray<OpenItemsTab> = [
+  "needs-you",
+  "all-open",
+  "in-progress",
+  "waiting",
+  "snoozed",
+  "done",
+];
 
 interface RemovalIntent {
   readonly token: number;
@@ -234,7 +220,7 @@ function OpenItemsBoard({
     );
   };
   const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
-  const { changeOf, markReviewed } = useOpenItemReviews(
+  const { baseline, changeOf, markReviewed } = useOpenItemReviews(
     items,
     loadedEnvironmentIds.filter((id) => scopeEnvironmentSet.has(id)),
     resolveEnvironmentId,
@@ -298,7 +284,9 @@ function OpenItemsBoard({
     : tabState.explicitTab;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusItem ?? null);
   const [detailOpen, setDetailOpen] = useState(focusItem !== undefined);
-  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<OpenItemBand>>(() => new Set());
+  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<InboxBand>>(
+    () => new Set(focusItem ? [] : ["earlier"]),
+  );
   const [snoozeMenuTarget, setSnoozeMenuTarget] = useState<OpenItemSnoozeMenuTarget | null>(null);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const [removalIntent, setRemovalIntent] = useState<RemovalIntent | null>(null);
@@ -306,13 +294,6 @@ function OpenItemsBoard({
   const captureHost = draftThreadId === null ? filters.environmentId : null;
   const canCapture =
     actions.canWrite && (captureHost === null || actions.addEnvironmentIds.includes(captureHost));
-  const [addOpen, setAddOpen] = useState(draftThreadId !== null);
-  const [seenDraftThreadId, setSeenDraftThreadId] = useState<ThreadId | null>(draftThreadId);
-  if (draftThreadId !== seenDraftThreadId) {
-    setSeenDraftThreadId(draftThreadId);
-    if (draftThreadId !== null) setAddOpen(true);
-  }
-
   const [detailHidden, setDetailHidden] = useState(false);
   const detailContainerRef = useRef<HTMLDivElement | null>(null);
   const rowButtonsRef = useRef(new Map<string, HTMLButtonElement>());
@@ -347,23 +328,15 @@ function OpenItemsBoard({
     explicitTab ??
     (focusedItem?.status === "done"
       ? "done"
-      : focusedItem !== undefined && isOpenItemInProgress(focusedItem, now)
-        ? "in-progress"
-        : focusedItem?.direction === "waiting_on_other"
-          ? "waiting"
-          : (initialTab ?? "needs-you"));
+      : focusedItem && isOpenItemSnoozed(focusedItem, now)
+        ? "snoozed"
+        : focusedItem !== undefined && isOpenItemInProgress(focusedItem, now)
+          ? "in-progress"
+          : focusedItem?.direction === "waiting_on_other"
+            ? "waiting"
+            : (initialTab ?? "needs-you"));
 
-  const threadByScopedId = new Map(
-    allThreads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
-  );
-  const workStatusOf = (item: OpenItem) => {
-    const itemEnvId = resolveEnvironmentId(item);
-    const thread =
-      item.workThreadId && itemEnvId
-        ? threadByScopedId.get(`${itemEnvId}:${item.workThreadId}`)
-        : undefined;
-    return openItemWorkStatus(thread, item.workThreadId != null);
-  };
+  const workStatusOf = openItemWorkStatusLookup(allThreads, resolveEnvironmentId);
 
   const origins = openItemsFilterOrigins(items, sourceHealth);
   const labels = sourceLabels(items, sourceHealth);
@@ -385,13 +358,20 @@ function OpenItemsBoard({
   const agentRequests = agentsWaiting(threads, now);
   const rawWaitingThreads =
     !hasItemFilters && (effectiveFilter === "all" || effectiveFilter === "t3") ? agentRequests : [];
-  const needsYouByPriority = groupNeedsYouByPriority(
-    board.needsYou,
-    now,
-    priorityOverrides,
-    resolveEnvironmentId,
-    rules,
-  );
+  const reviews = board.inProgress.filter((item) => needsWorkReview(workStatusOf(item)));
+  const getSections = (overrides = priorityOverrides) =>
+    inboxSections(
+      groupNeedsYouByPriority(board.needsYou, now, overrides, resolveEnvironmentId, rules),
+      reviews,
+      (item) =>
+        isOpenItemUnseen(
+          item,
+          lookupOpenItemsLastSeenAt(baseline, resolveEnvironmentId(item)),
+          now,
+        ),
+      (item) => changeOf(item) !== null,
+    );
+  const sections = getSections().filter(({ items }) => items.length > 0);
   const doneProjection = buildDoneItemsProjection({
     items: viewItems,
     transitions:
@@ -407,85 +387,63 @@ function OpenItemsBoard({
   });
   const failingSources = summarizeFailingSources(sourceHealth, sourceHealthNow);
 
-  // Exclude collapsed priority bands before paginating so hidden rows never consume page slots.
-  const visibleNeedsYouEntries = OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
-    collapsedBands.has(band) ? [] : needsYouByPriority[band].map((item) => ({ band, item })),
+  // Collapse before paging so hidden items never consume a row.
+  const visibleNeedsYouEntries = sections.flatMap(({ band, items }) =>
+    collapsedBands.has(band) ? [] : items.map((item) => ({ band, item })),
   );
   const needsYouPage = paginateOpenItems(visibleNeedsYouEntries, page);
-  const pagedNeedsYouByPriority = {
-    now: needsYouPage.items.filter((entry) => entry.band === "now").map((entry) => entry.item),
-    today: needsYouPage.items.filter((entry) => entry.band === "today").map((entry) => entry.item),
-    upcoming: needsYouPage.items
-      .filter((entry) => entry.band === "upcoming")
-      .map((entry) => entry.item),
-    undated: needsYouPage.items
-      .filter((entry) => entry.band === "undated")
-      .map((entry) => entry.item),
-    low: needsYouPage.items.filter((entry) => entry.band === "low").map((entry) => entry.item),
-  };
-  const needsYouBandTotals = {
-    now: needsYouByPriority.now.length,
-    today: needsYouByPriority.today.length,
-    upcoming: needsYouByPriority.upcoming.length,
-    undated: needsYouByPriority.undated.length,
-    low: needsYouByPriority.low.length,
-  };
-  const inProgressPage = paginateOpenItems(board.inProgress, page);
-  const waitingPage = paginateOpenItems(board.waiting, page);
+  const pagedSections = sections.map(({ band, items }) => ({
+    band,
+    count: items.length,
+    items: needsYouPage.items.filter((entry) => entry.band === band).map((entry) => entry.item),
+  }));
+  const flatItems =
+    activeTab === "in-progress"
+      ? board.inProgress
+      : activeTab === "waiting"
+        ? board.waiting
+        : activeTab === "snoozed"
+          ? board.later
+          : activeTab === "all-open"
+            ? [...board.needsYou, ...board.inProgress, ...board.waiting, ...board.later].sort(
+                newestRequestFirst,
+              )
+            : [];
+  const flatPage = paginateOpenItems(flatItems, page);
   const donePage = paginateOpenItems(doneProjection.entries, page);
   const pagedDoneProjection = {
     ...doneProjection,
     entries: donePage.items,
   };
-  const visibleInProgressThreadKeys =
-    activeTab === "in-progress"
-      ? new Set(
-          inProgressPage.items.flatMap((item) => {
-            if (item.workThreadId == null) return [];
-            const itemEnvId = resolveEnvironmentId(item);
-            if (itemEnvId === null) return [];
-            return threadByScopedId.has(`${itemEnvId}:${item.workThreadId}`)
-              ? [`${itemEnvId}:${item.workThreadId}`]
-              : [];
-          }),
-        )
-      : new Set<string>();
-  const waitingThreads = rawWaitingThreads.filter(
-    ({ thread }) => !visibleInProgressThreadKeys.has(`${thread.environmentId}:${thread.id}`),
-  );
   const activePagination: OpenItemsPageSlice<unknown> =
-    activeTab === "needs-you"
-      ? needsYouPage
-      : activeTab === "in-progress"
-        ? inProgressPage
-        : activeTab === "waiting"
-          ? waitingPage
-          : donePage;
-
-  const allVisibleItems: OpenItem[] =
+    activeTab === "needs-you" ? needsYouPage : activeTab === "done" ? donePage : flatPage;
+  const allVisibleItems =
     activeTab === "needs-you"
       ? visibleNeedsYouEntries.map((entry) => entry.item)
-      : activeTab === "in-progress"
-        ? [...board.inProgress]
-        : activeTab === "waiting"
-          ? [...board.waiting]
-          : doneProjection.entries.map((entry) => entry.item);
-
+      : activeTab === "done"
+        ? doneProjection.entries.map((entry) => entry.item)
+        : flatItems;
   const allVisibleKeys = allVisibleItems.map((item) =>
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
   );
   const allVisibleKeySet = new Set(allVisibleKeys);
 
-  // Visible order in the active tab excludes collapsed priority bands and matches the active page.
-  const visibleItems: OpenItem[] =
+  const visibleItems =
     activeTab === "needs-you"
       ? needsYouPage.items.map((entry) => entry.item)
-      : activeTab === "in-progress"
-        ? [...inProgressPage.items]
-        : activeTab === "waiting"
-          ? [...waitingPage.items]
-          : donePage.items.map((entry) => entry.item);
-
+      : activeTab === "done"
+        ? donePage.items.map((entry) => entry.item)
+        : flatPage.items;
+  const visibleInProgressThreadKeys = new Set(
+    visibleItems.flatMap((item) =>
+      isOpenItemInProgress(item, now) && item.workThreadId
+        ? [`${resolveEnvironmentId(item)}:${item.workThreadId}`]
+        : [],
+    ),
+  );
+  const waitingThreads = rawWaitingThreads.filter(
+    ({ thread }) => !visibleInProgressThreadKeys.has(`${thread.environmentId}:${thread.id}`),
+  );
   const bulk = useOpenItemSelection(
     hosts.length === 1 && featureHosts.length === 1 ? featureHosts[0] : undefined,
     visibleItems,
@@ -514,11 +472,8 @@ function OpenItemsBoard({
   const doneEntryByKey = new Map(doneProjection.entries.map((entry) => [entry.key, entry]));
 
   // Pure render-time resolution of selection: never copies derived state back in an effect.
-  const snoozedKeySet = new Set(
-    board.later.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
-  );
   let effectiveSelectedKey: string | null = null;
-  if (selectedKey !== null && (visibleKeySet.has(selectedKey) || snoozedKeySet.has(selectedKey))) {
+  if (selectedKey !== null && visibleKeySet.has(selectedKey)) {
     effectiveSelectedKey = selectedKey;
   } else if (removalIntent !== null && removalIntent.confirmed) {
     effectiveSelectedKey = pickNextSelectionKey(
@@ -620,12 +575,12 @@ function OpenItemsBoard({
     setRemovalIntent(null);
   };
 
-  const handleJumpToBand = (band: OpenItemBand) => {
+  const handleJumpToBand = (band: InboxBand) => {
     let offset = 0;
-    for (const candidate of OPEN_ITEM_PRIORITY_ORDER) {
+    for (const { band: candidate, items } of sections) {
       if (candidate === band) break;
       if (!collapsedBands.has(candidate)) {
-        offset += needsYouByPriority[candidate].length;
+        offset += items.length;
       }
     }
     const targetPage = Math.floor(offset / OPEN_ITEMS_PAGE_SIZE) + 1;
@@ -697,7 +652,12 @@ function OpenItemsBoard({
 
   const handleSelectItem = (key: string, openDetail: boolean) => {
     const target = allInspectableByKey.get(key);
-    if (target && openDetail && filters.changes === "all" && changeOf(target))
+    // Moving a just-opened unread row to the collapsed Earlier section would close its details.
+    const inUnread =
+      target &&
+      activeTab === "needs-you" &&
+      pagedSections.some(({ band, items }) => band === "unread" && items.includes(target));
+    if (target && openDetail && !inUnread && filters.changes === "all" && changeOf(target))
       markReviewed([target]);
     pendingRemovalsRef.current.clear();
     navigationVersionRef.current += 1;
@@ -819,28 +779,16 @@ function OpenItemsBoard({
     if (!targetItem || !preferences.canEdit(resolveEnvironmentId(targetItem))) return;
     const updatedAt = now.getTime();
     const nextOverrides = setOpenItemPriorityOverride(priorityOverrides, key, priority, updatedAt);
-    const destinationBand = priority ?? priorityFor(targetItem, nextOverrides).priority;
-    const nextCollapsed = new Set(collapsedBands);
-    if (destinationBand !== null && nextCollapsed.has(destinationBand)) {
-      nextCollapsed.delete(destinationBand);
-      setCollapsedBands(nextCollapsed);
-    }
     setSelectedKey(key);
     preferences.setPriority(targetItem, priority, updatedAt);
     if (activeTab === "needs-you") {
-      const nextGrouped = groupNeedsYouByPriority(
-        board.needsYou,
-        now,
-        nextOverrides,
-        resolveEnvironmentId,
-        rules,
-      );
-      const nextKeys = OPEN_ITEM_PRIORITY_ORDER.flatMap((band) =>
-        nextCollapsed.has(band)
+      const nextGrouped = getSections(nextOverrides);
+      const destination = nextGrouped.find(({ items }) => items.includes(targetItem));
+      if (destination) handleExpandBand(destination.band);
+      const nextKeys = nextGrouped.flatMap(({ band, items }) =>
+        band !== destination?.band && collapsedBands.has(band)
           ? []
-          : nextGrouped[band].map((item) =>
-              openItemSelectionKey(resolveEnvironmentId(item), item.id),
-            ),
+          : items.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
       );
       const nextIndex = nextKeys.indexOf(key);
       if (nextIndex >= 0) {
@@ -853,7 +801,7 @@ function OpenItemsBoard({
     focusRow(key);
   };
 
-  const handleToggleBand = (band: OpenItemBand) => {
+  const handleToggleBand = (band: InboxBand) => {
     bulk.cancel();
     const nextCollapsed = new Set(collapsedBands);
     if (nextCollapsed.has(band)) {
@@ -863,9 +811,8 @@ function OpenItemsBoard({
     }
     setCollapsedBands(nextCollapsed);
     if (activeTab === "needs-you") {
-      const remainingCount = OPEN_ITEM_PRIORITY_ORDER.reduce(
-        (sum, candidate) =>
-          sum + (nextCollapsed.has(candidate) ? 0 : needsYouByPriority[candidate].length),
+      const remainingCount = sections.reduce(
+        (sum, { band, items }) => sum + (nextCollapsed.has(band) ? 0 : items.length),
         0,
       );
       const maxPage = Math.max(1, Math.ceil(remainingCount / OPEN_ITEMS_PAGE_SIZE));
@@ -873,7 +820,7 @@ function OpenItemsBoard({
     }
   };
 
-  const handleExpandBand = (band: OpenItemBand) => {
+  const handleExpandBand = (band: InboxBand) => {
     setCollapsedBands((current) => {
       if (!current.has(band)) return current;
       const next = new Set(current);
@@ -1140,9 +1087,28 @@ function OpenItemsBoard({
   })();
 
   const tabLabels: Record<OpenItemsTab, { readonly label: string; readonly count: number }> = {
-    "needs-you": { label: gt`Needs you`, count: board.needsYou.length },
+    "needs-you": {
+      label: gt`Inbox`,
+      count: sections.reduce(
+        (sum, section) =>
+          sum +
+          (section.band === "earlier" && collapsedBands.has("earlier") ? 0 : section.items.length),
+        0,
+      ),
+    },
+    "all-open": {
+      label: gt`All open`,
+      count:
+        board.needsYou.length + board.inProgress.length + board.waiting.length + board.later.length,
+    },
+    snoozed: {
+      label: board.later.some((item) => item.archivedAt != null)
+        ? gt({ context: "section for snoozed and archived items" })`Later`
+        : gt`Snoozed`,
+      count: board.later.length,
+    },
     "in-progress": { label: gt`In progress`, count: board.inProgress.length },
-    waiting: { label: gt`Waiting on others`, count: board.waiting.length },
+    waiting: { label: gt`Waiting`, count: board.waiting.length },
     done: { label: gt`Done`, count: doneProjection.entries.length },
   };
   const renderTabLabel = (tab: OpenItemsTab, isMenuTrigger = false) => {
@@ -1204,6 +1170,34 @@ function OpenItemsBoard({
           ))}
         </ul>
       </section>
+    ) : null;
+
+  const emptyState = isEmpty ? (
+    <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>{gt`Nothing open right now.`}</EmptyTitle>
+          <EmptyDescription>
+            {gt`Add what you need to follow up on, or connect a scheduled source above.`}
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    </div>
+  ) : null;
+  const capture =
+    canCapture && environmentId !== null ? (
+      <div className="shrink-0 px-3 pb-3 pt-1">
+        <OpenItemAddForm
+          key={JSON.stringify([draftThreadId, captureHost])}
+          environmentId={captureHost ?? environmentId}
+          draftThreadId={draftThreadId}
+          inboxFeatureEnvironmentIds={openItems.inboxFeatureEnvironmentIds ?? []}
+          now={now}
+          actions={
+            captureHost === null ? actions : { ...actions, addEnvironmentIds: [captureHost] }
+          }
+        />
+      </div>
     ) : null;
 
   return (
@@ -1292,21 +1286,6 @@ function OpenItemsBoard({
                   headerAlert={sourceAlertLabel}
                   now={sourceHealthNow}
                 />
-                {canCapture && environmentId !== null ? (
-                  <Button
-                    type="button"
-                    size="compact"
-                    variant={addOpen ? "secondary" : "outline"}
-                    aria-label={addOpen ? gt`Cancel` : gt`Add item`}
-                    aria-expanded={addOpen}
-                    onClick={() => setAddOpen((open) => !open)}
-                  >
-                    {addOpen ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
-                    <span className="hidden @min-[22rem]/header:inline">
-                      {addOpen ? gt`Cancel` : gt`Add item`}
-                    </span>
-                  </Button>
-                ) : null}
               </>
             ) : null}
             <AppRouteModalClose />
@@ -1352,7 +1331,7 @@ function OpenItemsBoard({
                 role="tablist"
                 aria-label={gt`Item status`}
                 onKeyDown={handleTabListKeyDown}
-                className="-mb-px hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @min-[42rem]/open-items:flex"
+                className="-mb-px hidden min-w-0 flex-1 items-center gap-5 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden @min-[56rem]/open-items:flex"
               >
                 {TAB_ORDER.map((tabId) => {
                   const selected = activeTab === tabId;
@@ -1381,7 +1360,7 @@ function OpenItemsBoard({
                   );
                 })}
               </div>
-              <div className="me-auto flex h-10 min-w-0 items-center @min-[42rem]/open-items:hidden">
+              <div className="me-auto flex h-10 min-w-0 items-center @min-[56rem]/open-items:hidden">
                 <Menu>
                   <MenuTrigger
                     ref={statusMenuRef}
@@ -1428,15 +1407,17 @@ function OpenItemsBoard({
                   );
                   const groups = groupOpenItemsBoard(matches, now);
                   selectTab(
-                    groups.needsYou.length || groups.later.length
+                    groups.needsYou.length
                       ? "needs-you"
                       : groups.inProgress.length
                         ? "in-progress"
                         : groups.waiting.length
                           ? "waiting"
-                          : matches.some((item) => item.status === "done")
-                            ? "done"
-                            : "needs-you",
+                          : groups.later.length
+                            ? "snoozed"
+                            : matches.some((item) => item.status === "done")
+                              ? "done"
+                              : "needs-you",
                   );
                 }}
               />
@@ -1499,23 +1480,6 @@ function OpenItemsBoard({
               data-open-items-scroll-body=""
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto [@media(min-height:28rem)]:overflow-hidden"
             >
-              {canCapture && environmentId !== null ? (
-                <div hidden={!addOpen} className="shrink-0 border-b bg-muted/20 px-5 py-3">
-                  <OpenItemAddForm
-                    key={JSON.stringify([draftThreadId, captureHost])}
-                    environmentId={captureHost ?? environmentId}
-                    draftThreadId={draftThreadId}
-                    inboxFeatureEnvironmentIds={openItems.inboxFeatureEnvironmentIds ?? []}
-                    now={now}
-                    actions={
-                      captureHost === null
-                        ? actions
-                        : { ...actions, addEnvironmentIds: [captureHost] }
-                    }
-                  />
-                </div>
-              ) : null}
-
               {error !== null || [...preferences.synced.values()].some((state) => state.failed) ? (
                 <div
                   role="alert"
@@ -1532,17 +1496,6 @@ function OpenItemsBoard({
                     {gt`Loading open items…`}
                   </div>
                 </div>
-              ) : isEmpty ? (
-                <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-                  <Empty>
-                    <EmptyHeader>
-                      <EmptyTitle>{gt`Nothing open right now.`}</EmptyTitle>
-                      <EmptyDescription>
-                        {gt`Add what you need to follow up on, or connect a scheduled source above.`}
-                      </EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
-                </div>
               ) : (
                 <div
                   id={`open-items-panel-${activeTab}`}
@@ -1551,26 +1504,30 @@ function OpenItemsBoard({
                   aria-labelledby={`open-items-tab-${activeTab}`}
                 >
                   <OpenItemsWorkbench
+                    capture={capture}
+                    emptyState={emptyState}
                     tab={activeTab}
                     sourceFilter={effectiveFilter}
                     sourceFilterLabel={filterLabel ?? ""}
                     viewFiltered={hasItemFilters || filters.environmentId !== null}
                     detailHidden={detailHidden}
-                    needsYouByPriority={pagedNeedsYouByPriority}
-                    needsYouBandTotals={needsYouBandTotals}
-                    inProgressItems={inProgressPage.items}
+                    sections={pagedSections}
+                    flatItems={flatPage.items}
                     workStatusOf={workStatusOf}
-                    waitingItems={waitingPage.items}
                     doneProjection={pagedDoneProjection}
                     pagination={activePagination}
                     onPageChange={handlePageChange}
                     onJumpToBand={handleJumpToBand}
-                    snoozedItems={board.later}
                     monitoringFeatureEnvironmentIds={
                       openItems.monitoringFeatureEnvironmentIds ?? []
                     }
                     sourceHealthByEnvironment={sourceHealthByEnvironment}
                     checklistTemplates={checklistTemplates}
+                    onReview={
+                      selectedItem && unreviewed.includes(selectedItem)
+                        ? () => markReviewed([selectedItem])
+                        : undefined
+                    }
                     selectedItem={selectedItem}
                     selectedKey={effectiveSelectedKey}
                     selectedEnvironmentId={selectedEnvironmentId}
@@ -1748,309 +1705,5 @@ function OpenItemsWeekSummary({
         </section>
       </PopoverPopup>
     </Popover>
-  );
-}
-
-function OpenItemAddForm({
-  now,
-  inboxFeatureEnvironmentIds,
-  environmentId,
-  draftThreadId,
-  actions,
-}: {
-  readonly now: Date;
-  readonly inboxFeatureEnvironmentIds: readonly EnvironmentId[];
-  readonly environmentId: EnvironmentId;
-  readonly draftThreadId: ThreadId | null;
-  readonly actions: OpenItemActions;
-}) {
-  const gt = useGT();
-  const router = useRouter();
-  const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
-  const allProjects = useProjects();
-  const writableEnvironmentIds = actions.addEnvironmentIds;
-  const draftThread = useQuietThreadShell(
-    draftThreadId === null ? null : scopeThreadRef(environmentId, draftThreadId),
-  );
-  const [typedTitle, setTitle] = useState<string | null>(null);
-  const title = typedTitle ?? draftThread?.title ?? "";
-  const [direction, setDirection] = useState<OpenItemDirection>("needs_me");
-  const [dueDate, setDueDate] = useState("");
-  const [repeat, setRepeat] = useState<OpenItemRepeat | null>(null);
-  const [person, setPerson] = useState("");
-  const [threadId, setThreadId] = useState(draftThreadId);
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
-  const [selectedProjectId, setSelectedProjectId] = useState<ProjectId | null | undefined>(
-    undefined,
-  );
-  const [pending, setPending] = useState(false);
-  // React clears this ref on unmount, so a late add cannot clear the URL of a draft opened later.
-  const form = useRef<HTMLFormElement>(null);
-
-  const activeProjectsFor = (envId: EnvironmentId) =>
-    allProjects.filter(
-      (project) =>
-        project.environmentId === envId && project.archivedAt == null && !project.isScratch,
-    );
-  const preferredEnvironmentId = writableEnvironmentIds.includes(environmentId)
-    ? environmentId
-    : (writableEnvironmentIds[0] ?? environmentId);
-  const defaultEnvironmentId =
-    threadId !== null
-      ? environmentId
-      : activeProjectsFor(preferredEnvironmentId).length > 0
-        ? preferredEnvironmentId
-        : (writableEnvironmentIds.find((id) => activeProjectsFor(id).length > 0) ??
-          preferredEnvironmentId);
-  const targetEnvironmentId =
-    threadId !== null ? environmentId : (selectedEnvironmentId ?? defaultEnvironmentId);
-  const canWriteTarget = writableEnvironmentIds.includes(targetEnvironmentId);
-  const canPickEnvironment =
-    threadId === null &&
-    (writableEnvironmentIds.length > 1 || (selectedEnvironmentId !== null && !canWriteTarget));
-  const targetHost = hosts.find((entry) => entry.environmentId === targetEnvironmentId);
-  const targetHostLabel = targetHost
-    ? settingsScopeEnvironmentLabel(targetHost, hosts)
-    : targetEnvironmentId;
-  const targetProjects = activeProjectsFor(targetEnvironmentId);
-  const defaultProjectId =
-    threadId !== null &&
-    draftThread?.projectId != null &&
-    targetProjects.some((entry) => entry.id === draftThread.projectId)
-      ? draftThread.projectId
-      : null;
-  const projectId =
-    selectedProjectId === undefined
-      ? defaultProjectId
-      : targetProjects.some((entry) => entry.id === selectedProjectId)
-        ? selectedProjectId
-        : null;
-  const selectedProject = targetProjects.find((entry) => entry.id === projectId) ?? null;
-
-  const dueAt = dueDate === "" ? null : openItemDueAtFromLocalDate(dueDate);
-  const supported = inboxFeatureEnvironmentIds.includes(targetEnvironmentId);
-  const dueDateInvalid = (dueDate !== "" || (supported && repeat !== null)) && dueAt === null;
-  const suggestion = supported && typedTitle ? parseOpenItemCapture(typedTitle, now) : null;
-
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
-    const trimmed = title.trim();
-    if (trimmed.length === 0 || pending || dueDateInvalid || !canWriteTarget) return;
-    setPending(true);
-    const added = await actions.add(
-      {
-        title: trimmed,
-        ...(supported && person.trim() ? { counterparty: person.trim() } : {}),
-        ...(supported && repeat ? { repeat } : {}),
-        direction,
-        dueAt,
-        threadId,
-        ...(projectId !== null ? { projectId } : {}),
-      },
-      targetEnvironmentId,
-    );
-    setPending(false);
-    if (!added || !form.current) return;
-    setTitle("");
-    setDueDate("");
-    setPerson("");
-    setRepeat(null);
-    setThreadId(null);
-    setSelectedProjectId(undefined);
-    // Drop ?threadId so a later "Add to Open items" for the same thread prefills again.
-    // The user may have left or opened another thread's draft while the add was in flight.
-    const { location } = router.state;
-    if (
-      draftThreadId !== null &&
-      location.pathname === "/open-items" &&
-      location.search.threadId === draftThreadId
-    ) {
-      void router.navigate({ to: "/open-items", search: {}, replace: true });
-    }
-  };
-
-  return (
-    <form ref={form} onSubmit={(event) => void submit(event)} className="grid grid-cols-1 gap-2.5">
-      <Textarea
-        autoFocus
-        size="sm"
-        rows={2}
-        aria-label={gt`New open item`}
-        placeholder={gt`Add an open item`}
-        value={title}
-        maxLength={OPEN_ITEM_TITLE_MAX_LENGTH}
-        readOnly={pending}
-        onChange={(event) => {
-          setSelectedEnvironmentId(targetEnvironmentId);
-          setTitle(event.currentTarget.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            void submit();
-          }
-        }}
-      />
-      {suggestion ? (
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Button
-            size="compact"
-            type="button"
-            variant="outline"
-            disabled={pending}
-            onClick={() => {
-              setTitle(suggestion.title);
-              if (suggestion.direction) setDirection(suggestion.direction);
-              if (suggestion.counterparty) setPerson(suggestion.counterparty);
-              if (suggestion.dueDate) setDueDate(suggestion.dueDate);
-              if (suggestion.frequency)
-                setRepeat({
-                  frequency: suggestion.frequency,
-                  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                });
-            }}
-          >{gt`Use suggested details`}</Button>
-          <span className="min-w-0 truncate text-muted-foreground">
-            {[suggestion.title, suggestion.dueDate, suggestion.counterparty]
-              .filter(Boolean)
-              .join(" / ")}
-          </span>
-        </div>
-      ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs">
-        <ToggleGroup
-          aria-label={gt`Who owes the next step`}
-          variant="segmented"
-          value={[direction]}
-          onValueChange={(next) => {
-            const value = next[0];
-            if (value === "needs_me" || value === "waiting_on_other") setDirection(value);
-          }}
-        >
-          <Toggle value="needs_me">{gt`Needs you`}</Toggle>
-          <Toggle value="waiting_on_other">{gt`Waiting on others`}</Toggle>
-        </ToggleGroup>
-        {canPickEnvironment ? (
-          <div className="w-40 shrink-0">
-            <Select
-              disabled={pending}
-              value={targetEnvironmentId}
-              onValueChange={(value) => {
-                const match = writableEnvironmentIds.find((id) => id === value);
-                if (match !== undefined) {
-                  if (match !== targetEnvironmentId) {
-                    setPerson("");
-                    setRepeat(null);
-                  }
-                  setSelectedEnvironmentId(match);
-                  setSelectedProjectId(null);
-                }
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-full">
-                <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                <SelectValue>{targetHostLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="start">
-                {writableEnvironmentIds.map((envId) => {
-                  const entry = hosts.find((host) => host.environmentId === envId);
-                  const label = entry ? settingsScopeEnvironmentLabel(entry, hosts) : envId;
-                  return (
-                    <SelectItem key={envId} value={envId}>
-                      {label}
-                    </SelectItem>
-                  );
-                })}
-              </SelectPopup>
-            </Select>
-          </div>
-        ) : hosts.length > 1 ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="inline-flex max-w-44 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
-                  <ServerIcon aria-hidden className="size-3 shrink-0" />
-                  <span className="truncate">{targetHostLabel}</span>
-                </span>
-              }
-            />
-            <TooltipPopup>{gt`Machine: ${{ machine: targetHostLabel }}`}</TooltipPopup>
-          </Tooltip>
-        ) : null}
-        <div className="w-44 shrink-0">
-          <Select
-            disabled={pending || targetProjects.length === 0}
-            value={projectId ?? ""}
-            onValueChange={(value) => {
-              setSelectedEnvironmentId(targetEnvironmentId);
-              setSelectedProjectId(targetProjects.find((entry) => entry.id === value)?.id ?? null);
-            }}
-          >
-            <SelectTrigger size="sm" aria-label={gt`Project`} className="w-full">
-              <FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-              <SelectValue>{selectedProject?.title ?? gt`No project`}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="start">
-              <SelectItem value="">{gt`No project`}</SelectItem>
-              {targetProjects.map((entry) => (
-                <SelectItem key={entry.id} value={entry.id}>
-                  {entry.title}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-        <div className="w-36 shrink-0">
-          <Input
-            size="sm"
-            type="date"
-            aria-label={gt`Due date`}
-            aria-invalid={dueDateInvalid}
-            value={dueDate}
-            readOnly={pending}
-            onChange={(event) => setDueDate(event.currentTarget.value)}
-          />
-        </div>
-        {supported ? (
-          <OpenItemCommitment
-            counterparty={person}
-            repeat={repeat}
-            canRepeat
-            disabled={pending}
-            onCounterparty={setPerson}
-            onRepeat={setRepeat}
-          />
-        ) : null}
-        {supported && repeat && !dueAt ? (
-          <span className="text-destructive">{gt`Choose a due date to repeat this item.`}</span>
-        ) : null}
-        <div className="ms-auto shrink-0">
-          <Button
-            type="submit"
-            size="sm"
-            disabled={pending || dueDateInvalid || !canWriteTarget || title.trim().length === 0}
-          >
-            <PlusIcon aria-hidden />
-            {gt`Add`}
-          </Button>
-        </div>
-      </div>
-      {threadId !== null ? (
-        <div className="flex min-w-0 items-center gap-1 text-muted-foreground text-xs">
-          <span className="truncate">
-            {gt`Linked to ${{ title: draftThread?.title ?? gt`thread` }}`}
-          </span>
-          <Button
-            type="button"
-            size="compact"
-            variant="ghost"
-            disabled={pending}
-            onClick={() => setThreadId(null)}
-          >
-            {gt`Unlink`}
-          </Button>
-        </div>
-      ) : null}
-    </form>
   );
 }

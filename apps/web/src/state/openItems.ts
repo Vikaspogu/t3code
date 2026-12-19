@@ -360,7 +360,11 @@ export function useOpenItemActions(
     canWrite,
     addEnvironmentIds,
     canWriteItem: (id: OpenItemId) => resolveItemEnvironmentId(id) !== null,
-    add: async (input: OpenItemAddInput, targetEnvironmentId?: EnvironmentId) => {
+    add: async (
+      input: OpenItemAddInput,
+      targetEnvironmentId?: EnvironmentId,
+      onSuccess?: (item: OpenItem) => void,
+    ) => {
       const target = targetEnvironmentId ?? environmentId;
       if (target === null || !canAddByEnvironment.get(target) || !isCurrent()) return false;
       const result = await addCommand({ environmentId: target, input });
@@ -375,6 +379,7 @@ export function useOpenItemActions(
             }),
           );
         }
+        onSuccess?.(result.value.item);
         return true;
       }
       if (!isAtomCommandInterrupted(result)) {

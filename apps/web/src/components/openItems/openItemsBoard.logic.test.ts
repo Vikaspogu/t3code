@@ -20,7 +20,9 @@ import {
   filterOpenItemsBySource,
   groupNeedsYouByPriority,
   groupOpenItemsBoard,
+  inboxSections,
   isOpenItemUnseen,
+  openItemPreview,
   matchOpenItemProject,
   OPEN_ITEM_SOURCE_NAMES,
   maxOpenItemArrivalMs,
@@ -224,6 +226,60 @@ describe("openItemsBoardBadge", () => {
     const checkBack = item("waiting", { attentionAt: iso(new Date(2026, 11, 2, 13)) });
     expect(maxOpenItemArrivalMs([...all, checkBack])).toBe(new Date(2026, 11, 2, 13).getTime());
     expect(openItemsBoardBadge([checkBack], 0, now, seenAt).unseenCount).toBe(1);
+  });
+});
+
+describe("inbox triage", () => {
+  it("shows each request once, with fresh replies ahead of older decisions and unread work", () => {
+    const reply = item("reply", { attentionAt: iso(now), dueAt: iso(now) });
+    const incoming = item("incoming", { createdAt: iso(new Date(2026, 11, 3, 9)) });
+    const decision = item("decision", { direction: "maybe" });
+    const review = item("ready for review");
+    const unread = item("unread");
+    const older = item("older");
+    const groups = groupNeedsYouByPriority(
+      [older, unread, decision, incoming, reply],
+      now,
+      {},
+      () => "work",
+    );
+    expect(
+      inboxSections(
+        groups,
+        [review],
+        (entry) => entry === incoming || entry === reply,
+        (entry) => entry !== older,
+      ),
+    ).toEqual([
+      { band: "recent", items: [reply, incoming] },
+      { band: "decisions", items: [review, decision] },
+      { band: "unread", items: [unread] },
+      { band: "earlier", items: [older] },
+    ]);
+  });
+
+  it("prefers the latest request and omits repeated titles and PDF receipt metadata", () => {
+    expect(openItemPreview(item("Review", { source: slack, attentionEvidence: " When? " }))).toBe(
+      "When?",
+    );
+    expect(openItemPreview(item(slack.excerpt, { source: slack }))).toBeNull();
+    const receipt = item("Review PDF", {
+      source: {
+        kind: "custom",
+        scheduledTaskId: slack.scheduledTaskId,
+        sourceId: "documents",
+        label: "Documents",
+        recordId: "42",
+        excerpt: "Gmail PDF received",
+        pdfReceipt: {
+          received: iso(now),
+          part: "1.2",
+          signature: "A".repeat(86),
+          verifiedBy: "A".repeat(43),
+        },
+      },
+    });
+    expect(openItemPreview(receipt)).toBeNull();
   });
 });
 

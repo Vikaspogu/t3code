@@ -172,9 +172,7 @@ export function markOpenItemsSeen(environmentId: EnvironmentId | null, atMs: num
 }
 
 /** Advances seen watermarks for multiple environments in a single storage write. */
-export function markOpenItemsSeenBatch(
-  watermarks: ReadonlyMap<EnvironmentId | null, number>,
-): void {
+function markOpenItemsSeenBatch(watermarks: ReadonlyMap<EnvironmentId | null, number>): void {
   if (watermarks.size === 0) return;
   const currentMap = readOpenItemsLastSeenMap();
   let changed = false;
@@ -343,5 +341,5 @@ export function useOpenItemReviews(
       return next;
     });
   };
-  return { changeOf, markReviewed };
+  return { baseline, changeOf, markReviewed };
 }
