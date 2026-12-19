@@ -45,16 +45,12 @@ function unscoped(rule: OpenItemPriorityRule) {
   return { scope, phrase, priority, enabled };
 }
 
-export function useOpenItemPreferences(
+export function useOpenItemPreferenceState(
   ids: readonly EnvironmentId[],
   items: readonly OpenItem[],
   ownerOf: (item: OpenItem) => EnvironmentId | null,
 ) {
-  const gt = useGT();
   const synced = useAtomValue(serverEnvironment.openItemsPreferencesAcross(JSON.stringify(ids)));
-  const update = useAtomCommand(serverEnvironment.updateOpenItemsPreferences, {
-    reportFailure: false,
-  });
   const [localReviews, setLocalReviews] = useLocalStorage(
     "t3code:open-items:reviews:v1",
     {},
@@ -71,6 +67,51 @@ export function useOpenItemPreferences(
     OpenItemPriorityRules,
   );
 
+  const rules = localRules.filter((rule) => !ids.some((id) => id === rule.environmentId));
+  const overrides: Record<string, OpenItemPriorityOverrideEntry> = { ...localPriorities };
+  for (const [environmentId, state] of synced) {
+    for (const rule of state.data?.rules ?? []) rules.push({ environmentId, ...rule });
+    for (const item of items) {
+      if (ownerOf(item) !== environmentId) continue;
+      const key = openItemSelectionKey(environmentId, item.id);
+      const value = state.priorities.get(item.id);
+      if (value) overrides[key] = value;
+      else delete overrides[key];
+    }
+  }
+  return {
+    synced,
+    localReviews,
+    setLocalReviews,
+    localPriorities,
+    setLocalPriorities,
+    localRules,
+    setLocalRules,
+    rules,
+    overrides,
+  };
+}
+
+export function useOpenItemPreferences(
+  ids: readonly EnvironmentId[],
+  items: readonly OpenItem[],
+  ownerOf: (item: OpenItem) => EnvironmentId | null,
+) {
+  const {
+    synced,
+    localReviews,
+    setLocalReviews,
+    localPriorities,
+    setLocalPriorities,
+    localRules,
+    setLocalRules,
+    rules,
+    overrides,
+  } = useOpenItemPreferenceState(ids, items, ownerOf);
+  const gt = useGT();
+  const update = useAtomCommand(serverEnvironment.updateOpenItemsPreferences, {
+    reportFailure: false,
+  });
   const save = useStableCallback(
     async (environmentId: EnvironmentId, input: OpenItemsPreferenceChange) => {
       if (!synced.get(environmentId)?.writable) return false;
@@ -121,18 +162,6 @@ export function useOpenItemPreferences(
     }
   }, [synced]);
 
-  const rules = localRules.filter((rule) => !ids.some((id) => id === rule.environmentId));
-  const overrides: Record<string, OpenItemPriorityOverrideEntry> = { ...localPriorities };
-  for (const [environmentId, state] of synced) {
-    for (const rule of state.data?.rules ?? []) rules.push({ environmentId, ...rule });
-    for (const item of items) {
-      if (ownerOf(item) !== environmentId) continue;
-      const key = openItemSelectionKey(environmentId, item.id);
-      const value = state.priorities.get(item.id);
-      if (value) overrides[key] = value;
-      else delete overrides[key];
-    }
-  }
   const canEdit = (id: EnvironmentId | null) => id !== null && (synced.get(id)?.writable ?? true);
   const setPriority = (item: OpenItem, priority: OpenItemPriority | null, now: number) => {
     const id = ownerOf(item);

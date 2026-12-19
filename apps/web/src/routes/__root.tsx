@@ -154,10 +154,11 @@ function RootRouteNotFoundView() {
 }
 
 function RootRouteView() {
+  const inInbox = useLocation({ select: (location) => location.pathname === "/open-items" });
   // Above every branch: app services raise toasts for the whole page, so the surface they write to
   // must not unmount when the root switches branches (for example /welcome to the app shell).
   return (
-    <ToastProvider>
+    <ToastProvider position={inInbox ? "bottom-right" : "top-right"}>
       <AnchoredToastProvider>
         {/* One tooltip for every trigger in the app: mounting a tooltip per trigger made opening a
             thread, panel or message pay for tooltips nobody hovers. */}

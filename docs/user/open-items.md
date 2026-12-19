@@ -4,13 +4,13 @@ Open items is a personal list of follow-ups across your T3 Code threads and conn
 
 ## Turn it on
 
-In **Settings → General**, turn on **Open items** for the environment you want to use. On mobile, tap the checkmark next to **Settings**. On web and desktop, open the list from the sidebar.
+In **Settings → General**, turn on **Open items** for the environment you want to use. On mobile, tap the checkmark next to **Settings**. On web and desktop, select **Open items** in the sidebar for a **Quick look**. Choose **Open full inbox** to see the full list over your current conversation.
 
 If you use several environments, choose **Open items on this device** in General settings or in **Settings → Environments** on mobile. Your list, badge and Open items notifications follow that choice. If the environment goes offline, reconnect or choose another. Existing combined lists stay combined until you choose an environment.
 
 Choose the same environment on your phone and computer to share one list. Changing this setting doesn’t pause schedules or remove access to other environments. For strict separation, pair only the environment you want on that device.
 
-T3 threads with agents waiting for an answer or approval appear automatically. You can also add your own item with **Add item**.
+T3 threads with agents waiting for an answer or approval appear automatically. On web and desktop, type in **Add a task** and press Enter to save it. Choose **+** to add details like a due date or project.
 
 ## Connect sources
 
@@ -42,14 +42,13 @@ Disable or delete the task to stop checking its sources. This keeps the items al
 
 ## Work through the list
 
-- **Needs you** contains your next actions.
-- **Waiting on others** contains replies, reviews, and approvals you are waiting for.
-- **Maybe** contains reports with incomplete source proof. Confirm their direction or dismiss them. Maybe items do not increase the badge count.
-- **Done** contains your closed-item history.
+On web and desktop, the sidebar badge, Quick look and the unfiltered **Inbox** count the same requests. New requests appear first. Agent approvals, finished work to review, items due now or today, uncertain reports and other unread requests also count. Select **Review findings** in Quick look to open the agent’s work.
+
+Expand **Earlier** to see older requests you’ve reviewed. This leaves the count unchanged. **All open** includes the backlog, work in progress, items waiting on others and snoozed items. **Done** shows closed items. Open **History & settings** for recent activity, daily reminders, inbox health and rules.
 
 When available, open the source link to read the original message or issue. You can change an item's direction, snooze it until a date, mark it done, reopen it, or dismiss it. Reopen an item when the conversation becomes active again.
 
-The badge counts needs-you items and waiting agents whose snooze has elapsed. It does not count waiting-on-others, Maybe, done, or currently snoozed items.
+On mobile, the badge counts items that need you and agents waiting for you once their snooze has elapsed. Reports with incomplete source proof appear under **Maybe**. Confirm their direction or dismiss them.
 
 ## Freshness and privacy
 

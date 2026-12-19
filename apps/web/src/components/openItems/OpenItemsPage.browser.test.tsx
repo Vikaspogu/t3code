@@ -520,9 +520,9 @@ describe("OpenItemsPage", () => {
       },
     ];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    await userEvent.click(screen.getByRole("button", { name: "Daily briefing" }));
-    const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
-    await expect.element(dialog.getByText(bill.title)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "History & settings" }));
+    const dialog = screen.getByRole("dialog", { name: "History & settings" });
+    await expect.element(dialog.getByText(bill.title)).not.toBeInTheDocument();
     await expect.element(dialog.getByText(recent.title)).not.toBeVisible();
     await userEvent.click(dialog.getByText("Recent changes"));
     await expect.element(dialog.getByText(recent.title)).toBeVisible();
@@ -545,8 +545,8 @@ describe("OpenItemsPage", () => {
     await userEvent.click(screen.getByRole("option", { name: "Office" }));
     await expect.element(dialog.getByText("Renew the rail pass")).not.toBeInTheDocument();
     await expect.element(dialog.getByText("Partial scan")).not.toBeInTheDocument();
-    await userEvent.click(dialog.getByRole("button", { name: "Today", exact: true }));
-    await expect.element(dialog.getByText(review.title)).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Activity", exact: true }));
+    await expect.element(dialog.getByText(recent.title)).not.toBeInTheDocument();
     await expect.element(dialog.getByText(bill.title)).not.toBeInTheDocument();
   });
 
@@ -3063,6 +3063,7 @@ describe("OpenItemsPage", () => {
       .element(screen.getByRole("button", { name: /Earlier 1/ }))
       .toHaveAttribute("aria-expanded", "false");
     await userEvent.click(screen.getByRole("button", { name: /Earlier 1/ }));
+    await expect.element(screen.getByRole("tab", { name: /Inbox 2/ })).toBeVisible();
     const freshRow = screen.getByRole("button", { name: /Fresh CVE advisory/ });
     await expect.element(freshRow.getByText("New")).toBeVisible();
     const olderRow = screen.getByRole("button", { name: /Older follow-up/ });
@@ -3655,8 +3656,8 @@ describe("OpenItemsPage", () => {
     const fare = makeItem("fare", { title: "Rail invoice" });
     state.items = [fare];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
-    await userEvent.click(screen.getByRole("button", { name: "Daily briefing" }));
-    const dialog = screen.getByRole("dialog", { name: "Daily briefing" });
+    await userEvent.click(screen.getByRole("button", { name: "History & settings" }));
+    const dialog = screen.getByRole("dialog", { name: "History & settings" });
     const click = (name: string) =>
       userEvent.click(dialog.getByRole("button", { name, exact: true }));
     const saved = () =>

@@ -249,6 +249,24 @@ export function resetOpenItemsLastSeenForTest(): void {
   cachedSnapshot = EMPTY_MAP;
 }
 
+export function openItemChangeLookup(
+  { synced, localReviews: reviews }: Pick<InboxPreferences, "synced" | "localReviews">,
+  baseline: OpenItemsLastSeenMap,
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+  now: Date,
+) {
+  return (item: OpenItem): "new" | "changed" | null => {
+    const id = resolveEnvironmentId(item);
+    if (id === null) return null;
+    const shared = synced.get(id);
+    if (shared)
+      return shared.data ? openItemReviewState(item, now, shared.reviewed.get(item.id)) : null;
+    const previous = reviews[id];
+    if (!previous) return isOpenItemUnseen(item, baseline[id] ?? null, now) ? "new" : null;
+    return openItemReviewState(item, now, previous[item.id]);
+  };
+}
+
 export function useOpenItemReviews(
   items: readonly OpenItem[],
   loadedEnvironmentIds: readonly EnvironmentId[],
@@ -294,16 +312,7 @@ export function useOpenItemReviews(
     };
   }, [items, loadedEnvironmentIds, ownerOnFocus, baseline, now, reviews, setReviews, synced]);
 
-  const changeOf = (item: OpenItem): "new" | "changed" | null => {
-    const id = resolveEnvironmentId(item);
-    if (id === null) return null;
-    const shared = synced.get(id);
-    if (shared)
-      return shared.data ? openItemReviewState(item, now, shared.reviewed.get(item.id)) : null;
-    const previous = reviews[id];
-    if (!previous) return isOpenItemUnseen(item, baseline[id] ?? null, now) ? "new" : null;
-    return openItemReviewState(item, now, previous[item.id]);
-  };
+  const changeOf = openItemChangeLookup(preferences, baseline, resolveEnvironmentId, now);
   const markReviewed = (entries: readonly OpenItem[]) => {
     for (const [id, state] of synced) {
       if (!state.writable) continue;

@@ -111,7 +111,7 @@ export function OpenItemAddForm({
   const selectedProject = targetProjects.find((entry) => entry.id === projectId) ?? null;
 
   const supported = inboxFeatureEnvironmentIds.includes(targetEnvironmentId);
-  const singleLine = onAdded && !expanded && !canPickEnvironment && hosts.length <= 1;
+  const showMachine = canPickEnvironment || hosts.length > 1;
   const suggestion = supported && typedTitle ? parseOpenItemCapture(typedTitle, now) : null;
   const dateOnly =
     suggestion?.dueDate &&
@@ -178,13 +178,13 @@ export function OpenItemAddForm({
       ref={form}
       onSubmit={(event) => void submit(event)}
       className={cn(
-        "grid max-h-[min(48dvh,24rem)] min-w-0 shrink-0 grid-cols-1 gap-1 overflow-y-auto rounded-2xl border bg-muted/30 p-2 text-sm focus-within:border-ring/60",
-        singleLine && "grid-cols-[auto_minmax(0,1fr)_auto] items-center rounded-xl p-1",
+        "@container/capture grid max-h-[min(48dvh,24rem)] min-w-0 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 overflow-y-auto rounded-xl border bg-muted/30 p-1 text-sm focus-within:border-ring/60",
+        showMachine && "grid-cols-[auto_minmax(0,1fr)_auto_auto]",
       )}
     >
       <Textarea
         unstyled
-        className={cn("min-w-0 [&_textarea]:resize-none", singleLine && "col-start-2 row-start-1")}
+        className="col-start-2 row-start-1 min-w-0 [&_textarea]:resize-none"
         autoFocus={draftThreadId !== null}
         size="sm"
         rows={1}
@@ -246,13 +246,7 @@ export function OpenItemAddForm({
           </span>
         </div>
       ) : null}
-      <div
-        className={
-          singleLine
-            ? "contents"
-            : "flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground text-xs"
-        }
-      >
+      <div className="contents">
         <div className="col-start-1 row-start-1">
           <Button
             type="button"
@@ -266,7 +260,7 @@ export function OpenItemAddForm({
           </Button>
         </div>
         {canPickEnvironment ? (
-          <div className="w-40 shrink-0">
+          <div className="col-start-3 row-start-1 w-[min(31cqi,11rem)]">
             <Select
               disabled={pending}
               value={targetEnvironmentId}
@@ -282,7 +276,12 @@ export function OpenItemAddForm({
                 }
               }}
             >
-              <SelectTrigger size="sm" aria-label={gt`Machine`} className="w-full">
+              <SelectTrigger
+                size="sm"
+                aria-label={gt`Machine`}
+                className="w-full"
+                title={targetHostLabel}
+              >
                 <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                 <SelectValue>{targetHostLabel}</SelectValue>
               </SelectTrigger>
@@ -303,7 +302,7 @@ export function OpenItemAddForm({
           <Tooltip>
             <TooltipTrigger
               render={
-                <span className="inline-flex max-w-44 items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
+                <span className="col-start-3 row-start-1 inline-flex max-w-[min(31cqi,11rem)] items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
                   <ServerIcon aria-hidden className="size-3 shrink-0" />
                   <span className="truncate">{targetHostLabel}</span>
                 </span>
@@ -312,7 +311,7 @@ export function OpenItemAddForm({
             <TooltipPopup>{gt`Machine: ${{ machine: targetHostLabel }}`}</TooltipPopup>
           </Tooltip>
         ) : null}
-        <div className="col-start-3 row-start-1 ms-auto shrink-0">
+        <div className="col-start-[-2] row-start-1 shrink-0">
           <Button
             type="submit"
             size="sm"
@@ -324,7 +323,7 @@ export function OpenItemAddForm({
         </div>
       </div>
       {expanded ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-t p-1 pt-2 text-muted-foreground text-xs">
+        <div className="col-span-full flex min-w-0 flex-wrap items-center gap-2 border-t p-1 pt-2 text-muted-foreground text-xs">
           <ToggleGroup
             aria-label={gt`Who owes the next step`}
             variant="segmented"
@@ -389,7 +388,7 @@ export function OpenItemAddForm({
         </div>
       ) : null}
       {threadId !== null ? (
-        <div className="flex min-w-0 items-center gap-1 text-muted-foreground text-xs">
+        <div className="col-span-full flex min-w-0 items-center gap-1 text-muted-foreground text-xs">
           <span className="truncate">
             {gt`Linked to ${{ title: draftThread?.title ?? gt`thread` }}`}
           </span>

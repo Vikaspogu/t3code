@@ -1,16 +1,18 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { agentsWaiting, openItemDueState } from "@t3tools/client-runtime/state/open-items";
+import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { ArrowUpRightIcon, BotIcon, ClockIcon, InboxIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { useThreadShells, useVisibleThreadShells } from "../../state/entities";
+import { useOpenItemPreferenceState } from "../../state/openItemsPreferences";
+import { useOpenItemThreadShells } from "../../state/entities";
 import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
 import {
   buildOpenItemsWatermarks,
+  openItemChangeLookup,
   lookupOpenItemsLastSeenAt,
   seedOpenItemsLastSeenBatchIfUnset,
   useOpenItemsLastSeenMap,
@@ -24,16 +26,19 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { OpenItemAddForm } from "./OpenItemAddForm";
-import { OpenItemSourceIcon, OpenItemDueBadge, OpenItemWorkStatusBadge } from "./OpenItemsShared";
 import {
-  isOpenItemUnseen,
+  OpenItemsOverview,
+  OpenItemSourceIcon,
+  OpenItemDueBadge,
+  OpenItemWorkStatusBadge,
+} from "./OpenItemsShared";
+import {
   groupOpenItemsBoard,
-  needsWorkReview,
+  inboxAttention,
   openItemWorkStatusLookup,
-  newestRequestFirst,
+  openItemDisplayTitle,
   openItemPreview,
   openItemSelectionKey,
-  openItemsBoardBadge,
   OPEN_ITEM_SOURCE_NAMES,
 } from "./openItemsBoard.logic";
 
@@ -53,14 +58,27 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     loadedEnvironmentIds,
   } = openItems;
   const scopeEnvironmentSet = new Set(environmentIds);
-  const threads = useVisibleThreadShells(enabled).filter((thread) =>
-    scopeEnvironmentSet.has(thread.environmentId),
-  );
-  const now = useOpenItemsClock(items, threads);
   const lastSeenMap = useOpenItemsLastSeenMap();
 
   const resolveEnvironmentId = (item: OpenItem): EnvironmentId | null =>
     itemEnvironmentByObject?.get(item) ?? itemEnvironmentById.get(item.id) ?? environmentId;
+
+  const { requests, linked } = useOpenItemThreadShells(
+    enabled,
+    items.flatMap((item) => {
+      const owner = resolveEnvironmentId(item);
+      return item.status === "open" && item.inProgressAt && item.workThreadId && owner
+        ? [scopeThreadRef(owner, item.workThreadId)]
+        : [];
+    }),
+  );
+  const threads = requests.filter((thread) => scopeEnvironmentSet.has(thread.environmentId));
+  const preferences = useOpenItemPreferenceState(
+    openItems.preferenceEnvironmentIds,
+    items,
+    resolveEnvironmentId,
+  );
+  const now = useOpenItemsClock(items, threads, preferences.overrides);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- seed per-environment localStorage seen baselines once after first snapshot so pre-existing items are not flagged new
   useEffect(() => {
@@ -89,9 +107,16 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
 
   if (!enabled && !unavailable) return null;
   const waiting = agentsWaiting(threads, now);
-  const badge = openItemsBoardBadge(items, waiting.length, now, (item) =>
-    lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
-  );
+  const workStatusOf = openItemWorkStatusLookup(linked, resolveEnvironmentId);
+  const badge = inboxAttention(groupOpenItemsBoard(items, now, { workStatusOf }), now, {
+    overrides: preferences.overrides,
+    rules: preferences.rules,
+    workStatusOf,
+    resolveEnvironmentId,
+    waiting,
+    lastSeen: (item) => lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
+    changeOf: openItemChangeLookup(preferences, lastSeenMap, resolveEnvironmentId, now),
+  });
   const badgeVariant = badge.urgent
     ? "destructive"
     : badge.unseenCount > 0
@@ -148,7 +173,14 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
           aria-label={gt`Quick look`}
         >
           <div className="mb-3 flex items-center gap-1">
-            <h2 className="me-auto font-medium text-sm">{gt`Quick look`}</h2>
+            <div className="me-auto flex items-center gap-2">
+              <h2 className="font-medium text-sm">{gt`Quick look`}</h2>
+              {badge.count > 0 && (
+                <Badge variant="secondary" size="sm">
+                  {badge.count}
+                </Badge>
+              )}
+            </div>
             <Button size="xs" variant="ghost-muted" onClick={() => openInbox()}>
               {gt`Open full inbox`} <ArrowUpRightIcon aria-hidden />
             </Button>
@@ -166,13 +198,8 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
             openItems={openItems}
             now={now}
             waiting={waiting}
-            isNew={(item) =>
-              isOpenItemUnseen(
-                item,
-                lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
-                now,
-              )
-            }
+            inbox={badge}
+            workStatusOf={workStatusOf}
             resolveEnvironmentId={resolveEnvironmentId}
             onReview={openInbox}
             onLeave={leave}
@@ -194,7 +221,8 @@ function QuickLook({
   openItems,
   now,
   waiting,
-  isNew,
+  inbox,
+  workStatusOf,
   resolveEnvironmentId,
   onReview,
   onLeave,
@@ -202,39 +230,34 @@ function QuickLook({
   readonly openItems: ReturnType<typeof useOpenItems>;
   readonly now: Date;
   readonly waiting: ReturnType<typeof agentsWaiting<EnvironmentThreadShell>>;
-  readonly isNew: (item: OpenItem) => boolean;
+  readonly inbox: ReturnType<typeof inboxAttention>;
+  readonly workStatusOf: ReturnType<typeof openItemWorkStatusLookup>;
   readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
   readonly onReview: (item: OpenItem, owner?: EnvironmentId) => void;
   readonly onLeave: () => void;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const { environmentId, environmentIds, itemEnvironmentById, items } = openItems;
+  const { environmentId, environmentIds, itemEnvironmentById } = openItems;
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, environmentIds);
   const [pending, setPending] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const workStatusOf = openItemWorkStatusLookup(useThreadShells(), resolveEnvironmentId);
-  const board = groupOpenItemsBoard(items, now);
-  const reviews = board.inProgress.filter((item) => {
-    if (!needsWorkReview(workStatusOf(item))) return false;
-    return !waiting.some(
-      ({ thread }) =>
-        thread.environmentId === resolveEnvironmentId(item) && thread.id === item.workThreadId,
-    );
-  });
-  const rank = (item: OpenItem) => {
-    const due = openItemDueState(item, now);
-    if (isNew(item)) return due === "overdue" || due === "due_soon" ? 0 : 1;
-    if (item.inProgressAt || due === "overdue") return 2;
-    return due === "due_soon" || item.direction === "maybe" ? 3 : 4;
-  };
-  const requests = [...reviews, ...board.needsYou].sort(
-    (a, b) => rank(a) - rank(b) || newestRequestFirst(a, b),
-  );
+  const requests = inbox.requests;
   const lead = waiting.length === 0 ? requests[0] : undefined;
   const rest = lead ? requests.slice(1) : requests;
   const context = lead && openItemPreview(lead);
-  const overflow = waiting.length + requests.length - 3;
+  const overflow = inbox.count - 3;
+  const finished = (item: OpenItem) => item.inProgressAt && workStatusOf(item) === "finished";
+  const review = (item: OpenItem) => {
+    const owner = resolveEnvironmentId(item);
+    if (owner && item.workThreadId && finished(item)) {
+      onLeave();
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(owner, item.workThreadId)),
+      });
+    } else onReview(item);
+  };
   const sourceName = (item: OpenItem) =>
     !item.source
       ? gt`T3 agent`
@@ -258,6 +281,7 @@ function QuickLook({
       {openItems.unavailable || openItems.error ? (
         <p role="alert">{openItems.error ?? gt`Open items is unavailable`}</p>
       ) : null}
+      {inbox.count > 0 && <OpenItemsOverview inbox={inbox} />}
       {waiting.slice(0, expanded ? undefined : 3).map(({ thread, reason }) => (
         <button
           type="button"
@@ -281,7 +305,7 @@ function QuickLook({
       {lead ? (
         <section className="grid min-w-0 grid-cols-1 gap-2">
           <div className="flex items-center gap-2 text-muted-foreground text-xs">
-            {isNew(lead) ? (
+            {inbox.newest === lead ? (
               <span className="me-auto shrink-0 font-medium text-primary">{gt`New request`}</span>
             ) : null}
             {lead.inProgressAt && <OpenItemWorkStatusBadge status={workStatusOf(lead)} />}
@@ -293,7 +317,7 @@ function QuickLook({
             {lead.dueAt && <OpenItemDueBadge item={lead} now={now} />}
           </div>
           <h3 className="line-clamp-2 font-semibold text-base leading-snug wrap-anywhere">
-            {lead.title}
+            {openItemDisplayTitle(lead)}
           </h3>
           {context ? (
             <p className="line-clamp-3 text-muted-foreground text-xs leading-relaxed wrap-anywhere">
@@ -301,7 +325,9 @@ function QuickLook({
             </p>
           ) : null}
           <div className="flex flex-wrap items-center gap-1">
-            <Button size="compact" onClick={() => onReview(lead)}>{gt`Review request`}</Button>
+            <Button size="compact" onClick={() => review(lead)}>
+              {finished(lead) ? gt`Review findings` : gt`Review request`}
+            </Button>
             {actions.canWriteItem(lead.id) && !lead.archivedAt ? (
               <Button
                 size="compact"
@@ -332,14 +358,14 @@ function QuickLook({
                 type="button"
                 key={openItemSelectionKey(resolveEnvironmentId(item), item.id)}
                 className="-mx-1.5 flex min-w-0 items-start gap-2 rounded-md p-1.5 text-start hover:bg-accent"
-                onClick={() => onReview(item)}
+                onClick={() => review(item)}
               >
                 <OpenItemSourceIcon
                   source={item.source?.kind ?? null}
                   className="mt-0.5 size-4 shrink-0"
                 />
                 <span className="grid min-w-0 flex-1 grid-cols-1 gap-0.5">
-                  <span className="truncate">{item.title}</span>
+                  <span className="truncate">{openItemDisplayTitle(item)}</span>
                   <span className="truncate text-muted-foreground text-xs">
                     {item.inProgressAt ? (
                       <OpenItemWorkStatusBadge status={workStatusOf(item)} />

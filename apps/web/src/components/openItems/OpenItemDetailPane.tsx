@@ -54,6 +54,8 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   type DoneItemEntry,
+  openItemDisplayTitle,
+  openItemDisplayExcerpt,
   OPEN_ITEM_SOURCE_NAMES,
   type OpenItemBand,
   type OpenItemPriority,
@@ -155,13 +157,17 @@ export function OpenItemDetailPane({
   const linkHost = openItemLinkHost(item);
   const pdf = sourceActions.pdfReceipt;
   const reminder = openItemReminder(pdf ? null : item.source);
+  const title = openItemDisplayTitle(item);
   const suggestedDueAt =
     reminder.deadline && !item.dueAt && !item.repeat
       ? openItemDueAtFromLocalDate(reminder.deadline)
       : null;
   const externalExcerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
-    : reminder.text;
+    : openItemDisplayExcerpt(item, reminder.text);
+  const originalTitle = title !== item.title ? item.title : null;
+  const originalExcerpt = pdf ? externalExcerpt : reminder.text;
+  const showOriginalExcerpt = doneMeta?.evidence || originalExcerpt !== externalExcerpt;
   const links = sourceActions.actions.flatMap((action) => {
     const url = openItemActionUrl(item, action);
     return url ? [{ label: action.label, url, id: `link:${action.id}` }] : [];
@@ -247,6 +253,9 @@ export function OpenItemDetailPane({
     <>
       <OpenItemSourceIcon source={item.source?.kind ?? null} className="size-3.5 shrink-0" />
       <span className="truncate">{sourceName ?? gt`T3 agent`}</span>
+      {item.source?.kind === "jira" && title !== item.title && (
+        <span className="max-w-1/3 truncate">{item.source.conversationKey}</span>
+      )}
       {linkHost !== null ? <span className="truncate">{linkHost}</span> : null}
     </>
   );
@@ -544,11 +553,11 @@ export function OpenItemDetailPane({
         <h2
           className={cn(
             "min-w-0 whitespace-pre-wrap break-words leading-snug",
-            item.title.length > 160 ? "font-medium text-base" : "font-semibold text-lg",
+            title.length > 160 ? "font-medium text-base" : "font-semibold text-lg",
             isDone ? "text-muted-foreground" : "text-foreground",
           )}
         >
-          {item.title}
+          {title}
         </h2>
       )}
 
@@ -560,20 +569,24 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {externalExcerpt !== null ? (
-        doneMeta?.evidence ? (
-          <details className="text-muted-foreground text-sm">
-            <summary className="cursor-pointer">{gt`Original details`}</summary>
-            <p className="wrap-anywhere mt-1 whitespace-pre-wrap leading-relaxed">
-              {externalExcerpt}
+      {externalExcerpt !== null && !doneMeta?.evidence && (
+        <p className="wrap-anywhere whitespace-pre-wrap text-foreground/85 text-sm leading-relaxed">
+          {externalExcerpt}
+        </p>
+      )}
+      {(originalTitle || (showOriginalExcerpt && originalExcerpt)) && (
+        <details className="text-muted-foreground text-sm">
+          <summary className="cursor-pointer">{gt`Original details`}</summary>
+          {originalTitle && (
+            <p className="mt-1 whitespace-pre-wrap wrap-anywhere">{originalTitle}</p>
+          )}
+          {showOriginalExcerpt && originalExcerpt && (
+            <p className="mt-1 whitespace-pre-wrap wrap-anywhere leading-relaxed">
+              {originalExcerpt}
             </p>
-          </details>
-        ) : (
-          <p className="wrap-anywhere whitespace-pre-wrap text-foreground/85 text-sm leading-relaxed">
-            {externalExcerpt}
-          </p>
-        )
-      ) : null}
+          )}
+        </details>
+      )}
 
       {item.dueAt !== null && !isDone ? (
         <div>

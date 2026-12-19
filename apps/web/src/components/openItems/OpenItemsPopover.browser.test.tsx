@@ -159,10 +159,26 @@ vi.mock(import("../../state/openItems"), async (original) => ({
   useOpenItemsSourceHealthClock: () => state.now,
 }));
 
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentThreadShells: {
+      ...actual.environmentThreadShells,
+      quietThreadShellsAtom: Atom.make(() => state.threads) as never,
+      quietThreadShellAtom: ({ environmentId, threadId }) =>
+        Atom.make(
+          () =>
+            state.threads.find(
+              (thread) => thread.id === threadId && thread.environmentId === environmentId,
+            ) ?? null,
+        ) as never,
+    },
+  };
+});
+
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
-  useVisibleThreadShells: (() => state.threads) as never,
-  useThreadShells: (() => state.threads) as never,
   useProjects: (() => []) as never,
   useQuietThreadShell: (() => null) as never,
 }));
@@ -290,7 +306,7 @@ describe("OpenItemsBoardButton", () => {
         </RegistryProvider>,
       );
 
-      const trigger = screen.getByRole("button", { name: "Open items, 2 need you, 1 new" });
+      const trigger = screen.getByRole("button", { name: "Open items, 1 need you, 1 new" });
       await expect.element(trigger).toBeVisible();
 
       await userEvent.click(trigger);
@@ -336,6 +352,7 @@ describe("OpenItemsBoardButton", () => {
   it("expands the preview, snoozes from click time and opens a captured task on the right machine", async () => {
     setup();
     state.writable = true;
+    markOpenItemsSeen(state.environmentId!, state.now.getTime() - 60 * 60_000);
     state.items = [1, 2, 3, 4].map((n) => ({
       id: OpenItemId.make("task-" + n),
       title: "Request " + n,
@@ -404,7 +421,16 @@ describe("OpenItemsBoardButton", () => {
     state.items = [
       {
         id: OpenItemId.make("review-result"),
-        title: "Review the rollout plan",
+        title: "OPS-482 assigned to you: Verify worker recovery",
+        source: {
+          kind: "jira",
+          scheduledTaskId: ScheduledTaskId.make("task-1"),
+          conversationKey: "OPS-482",
+          messageId: "issue",
+          url: "https://example.atlassian.net/browse/OPS-482",
+          excerpt:
+            "Assigned to Sam (To Do, created 2026-12-02T10:00:00Z): Check the latest heartbeat.",
+        },
         direction: "needs_me",
         status: "open",
         threadId: null,
@@ -412,11 +438,21 @@ describe("OpenItemsBoardButton", () => {
         inProgressAt: state.now.toISOString(),
         dueAt: null,
         snoozedUntil: null,
-        createdAt: state.now.toISOString(),
+        createdAt: new Date(2026, 11, 1).toISOString(),
         updatedAt: state.now.toISOString(),
         closedAt: null,
       },
     ];
+    state.items.push({
+      ...state.items[0]!,
+      id: OpenItemId.make("overdue"),
+      title: "Update the runbook",
+      source: null,
+      workThreadId: null,
+      inProgressAt: null,
+      createdAt: new Date(2026, 11, 2).toISOString(),
+      dueAt: new Date(2026, 11, 2).toISOString(),
+    });
     try {
       await using screen = await render(
         <RegistryProvider>
@@ -425,16 +461,24 @@ describe("OpenItemsBoardButton", () => {
           </SidebarProvider>
         </RegistryProvider>,
       );
-      await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Open items, 2 need you" }));
       await expect.element(screen.getByRole("heading", { name: "Quick look" })).toBeVisible();
-      expect(screen.getByText("Ready for review").elements()).toHaveLength(1);
-      await expect.element(screen.getByText("Review the rollout plan")).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Review findings" })).toBeVisible();
+      await expect
+        .element(screen.getByRole("heading", { name: /Verify worker recovery/ }))
+        .toBeVisible();
+      await expect.element(screen.getByText("Check the latest heartbeat.")).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Review findings" }));
+      expect(state.navigate).toHaveBeenCalledWith({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: state.environmentId, threadId },
+      });
     } finally {
       state.threads = [];
     }
   });
 
-  it("counts waiting agent threads in the sidebar badge", async () => {
+  it("counts a waiting agent and its linked task once in the sidebar and Quick look", async () => {
     setup();
     const envId = state.environmentId!;
     const stamp = state.now.toISOString();
@@ -463,6 +507,22 @@ describe("OpenItemsBoardButton", () => {
       },
     ];
     state.threads.push({ ...state.threads[0], environmentId: EnvironmentId.make("other") });
+    state.items = [
+      {
+        id: OpenItemId.make("linked"),
+        title: "Check the deployment",
+        direction: "needs_me",
+        status: "open",
+        threadId: null,
+        workThreadId: ThreadId.make("t-wait"),
+        inProgressAt: stamp,
+        dueAt: null,
+        snoozedUntil: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+        closedAt: null,
+      },
+    ];
     try {
       await using screen = await render(
         <RegistryProvider>
@@ -473,6 +533,7 @@ describe("OpenItemsBoardButton", () => {
       );
 
       await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
+      await expect.element(screen.getByText("Check the deployment")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: /Waiting thread/ }));
       expect(state.navigate).toHaveBeenCalledWith({
         to: "/$environmentId/$threadId",

@@ -1,4 +1,3 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   openItemDailyBriefing,
   type OpenItemWorkStatus,
@@ -43,7 +42,7 @@ import {
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { BriefingTime, briefingTimeKey } from "./openItemNotificationHours";
-import { OPEN_ITEM_SOURCE_NAMES } from "./openItemsBoard.logic";
+import { openItemDisplayTitle, OPEN_ITEM_SOURCE_NAMES } from "./openItemsBoard.logic";
 
 interface BriefingProps {
   readonly environmentIds: readonly EnvironmentId[];
@@ -56,8 +55,11 @@ interface BriefingProps {
   readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
   readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
   readonly priorityOf: (item: OpenItem) => string | null;
-  readonly waitingAgents: readonly EnvironmentThreadShell[];
-  readonly onOpenAgent: (thread: EnvironmentThreadShell) => void;
+  readonly renderOverview: (
+    id: EnvironmentId,
+    items: readonly OpenItem[],
+    close: () => void,
+  ) => ReactNode;
   readonly onOpenItem: (item: OpenItem) => void;
   readonly renderRules: (id: EnvironmentId, items: readonly OpenItem[]) => ReactNode;
 }
@@ -88,22 +90,17 @@ export function OpenItemBriefing(props: BriefingProps) {
           <Button
             size="compact"
             variant="ghost-muted"
-            aria-label={gt`Daily briefing`}
-            title={gt`Daily briefing`}
+            aria-label={gt`History & settings`}
+            title={gt`History & settings`}
           />
         }
       >
         <CalendarDaysIcon aria-hidden />
-        <span className="hidden @min-[52rem]/header:inline">{gt`Daily briefing`}</span>
+        <span className="hidden @min-[52rem]/header:inline">{gt`History & settings`}</span>
       </DialogTrigger>
       <DialogPopup className="h-[min(28rem,85dvh)] max-w-2xl">
         {target ? (
-          <BriefingContent
-            {...props}
-            target={target}
-            setTarget={setSelected}
-            close={() => setSelected(null)}
-          />
+          <BriefingContent {...props} target={target} setTarget={setSelected} close={close} />
         ) : null}
       </DialogPopup>
     </Dialog>
@@ -119,7 +116,7 @@ function BriefingContent(
 ) {
   const gt = useGT();
   const { target, environmentIds, setTarget, actions, now } = props;
-  const [tab, setTab] = useState("today");
+  const [tab, setTab] = useState("activity");
   const hosts = useEnvironmentIdentities().map((host) => ({ ...host, displayUrl: null }));
   const label = (id: EnvironmentId) => {
     const host = hosts.find((entry) => entry.environmentId === id);
@@ -130,7 +127,7 @@ function BriefingContent(
     <>
       <DialogHeader>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 pe-6">
-          <DialogTitle>{gt`Daily briefing`}</DialogTitle>
+          <DialogTitle>{props.briefing ? gt`Daily briefing` : gt`History & settings`}</DialogTitle>
           <div className="flex min-w-0 max-w-1/2 items-center gap-1.5 text-xs text-muted-foreground">
             {environmentIds.length > 1 ? (
               <Select
@@ -168,9 +165,9 @@ function BriefingContent(
             onValueChange={([next]) => {
               if (next) setTab(next);
             }}
-            aria-label={gt`Daily briefing`}
+            aria-label={gt`History & settings`}
           >
-            <Toggle value="today">{gt`Today`}</Toggle>
+            <Toggle value="activity">{gt`Activity`}</Toggle>
             <Toggle value="health">{gt`Inbox health`}</Toggle>
             <Toggle value="rules">{gt`Rules`}</Toggle>
           </ToggleGroup>
@@ -189,11 +186,14 @@ function BriefingContent(
               now={now}
             />
           ) : (
-            <BriefingToday {...props} items={items} />
+            <>
+              {props.briefing && props.renderOverview(target, items, props.close)}
+              <BriefingHistory {...props} items={items} />
+            </>
           )}
         </div>
       </DialogPanel>
-      {tab === "today" ? (
+      {tab === "activity" ? (
         <DialogFooter>
           <BriefingReminder key={target} owner={target} />
         </DialogFooter>
@@ -202,21 +202,12 @@ function BriefingContent(
   );
 }
 
-function BriefingToday(
-  props: BriefingProps & { readonly target: EnvironmentId; readonly close: () => void },
-) {
+function BriefingHistory(props: BriefingProps & { readonly close: () => void }) {
   const gt = useGT();
-  const { items, now, workStatusOf, target, close } = props;
+  const { items, now, workStatusOf, close } = props;
   const brief = openItemDailyBriefing(items, now, props);
-  const linked = new Set([...brief.priorities, ...brief.agents].map((item) => item.workThreadId));
-  const others = props.waitingAgents.filter(
-    (thread) => thread.environmentId === target && !linked.has(thread.id),
-  );
   const groups = [
-    ["priorities", gt`Today's priorities`],
-    ["agents", gt`Agent decisions`],
     ["commitments", gt`Upcoming and overdue`],
-    ["waiting", gt`Waiting on others`],
     ["changed", gt`Recent changes`],
     ["completed", gt`Completed yesterday`],
   ] as const;
@@ -225,22 +216,15 @@ function BriefingToday(
       key,
       title,
       rows: brief[key],
-      threads: key === "agents" ? others : [],
     }))
-    .filter(({ rows, threads }) => rows.length || threads.length);
+    .filter(({ rows }) => rows.length);
   return (
     <div className="grid gap-2">
       {sections.length === 0 ? (
-        <p className="text-muted-foreground">{gt`Nothing needs your attention today.`}</p>
+        <p className="text-muted-foreground">{gt`No recent activity.`}</p>
       ) : null}
-      {sections.map(({ key, title, rows, threads }) => (
-        <BriefingSection
-          key={key}
-          title={title}
-          count={rows.length + threads.length}
-          history={key === "changed" || key === "completed"}
-          active={key === "priorities"}
-        >
+      {sections.map(({ key, title, rows }) => (
+        <BriefingSection key={key} title={title} count={rows.length}>
           {rows.map((item) => (
             <Button
               variant="ghost"
@@ -254,7 +238,7 @@ function BriefingToday(
               }}
             >
               <OpenItemSourceIcon source={item.source?.kind ?? null} />
-              <span className="min-w-0 truncate">{item.title}</span>
+              <span className="min-w-0 truncate">{openItemDisplayTitle(item)}</span>
               {item.counterparty ? (
                 <span className="max-w-1/3 truncate text-xs text-muted-foreground">
                   {item.counterparty}
@@ -270,28 +254,6 @@ function BriefingToday(
               </span>
             </Button>
           ))}
-          {threads.map((thread) => (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="w-full justify-start"
-              key={thread.id}
-              title={thread.title}
-              onClick={() => {
-                close();
-                props.onOpenAgent(thread);
-              }}
-            >
-              <span className="min-w-0 truncate">{thread.title}</span>
-              <OpenItemWorkStatusBadge
-                status={
-                  thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval"
-                    ? "needs_approval"
-                    : "needs_input"
-                }
-              />
-            </Button>
-          ))}
         </BriefingSection>
       ))}
     </div>
@@ -301,24 +263,20 @@ function BriefingToday(
 function BriefingSection({
   title,
   count,
-  history,
-  active,
   children,
 }: {
   readonly title: string;
   readonly count: number;
-  readonly history: boolean;
-  readonly active: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <details open={!history} className="group min-w-0 space-y-1">
+    <details className="group min-w-0 space-y-1">
       <summary className="cursor-pointer list-none rounded-md py-1 hover:bg-accent/60">
         <OpenItemsSectionHeader
           heading="h3"
           title={title}
           count={count}
-          tone={active ? "active" : "neutral"}
+          tone="neutral"
           icon={<ChevronRightIcon className="group-open:rotate-90" aria-hidden />}
         />
       </summary>
