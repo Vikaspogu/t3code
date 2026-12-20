@@ -192,6 +192,7 @@ export function openItemDailyBriefing(
   items: readonly OpenItem[],
   now: Date,
   options: {
+    readonly historyOnly?: boolean;
     readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null;
     readonly priorityOf?: (item: OpenItem) => string | null;
     readonly changeOf?: (item: OpenItem) => "new" | "changed" | null;
@@ -211,7 +212,8 @@ export function openItemDailyBriefing(
     if (priority === "today" || due < tomorrow) return 1;
     return 2;
   };
-  // Give each item one place in both clients, ahead of the catch-all recent history.
+  // Only let sections shown by the client claim an item before the history sections.
+  const briefing = options.historyOnly ? [] : awake;
   const seen = new Set<OpenItem>();
   const take = (rows: readonly OpenItem[]) =>
     rows.filter((item) => {
@@ -221,12 +223,12 @@ export function openItemDailyBriefing(
     });
   return {
     priorities: take(
-      awake
+      briefing
         .filter((item) => item.direction === "needs_me" && !item.inProgressAt && rank(item) < 2)
         .sort((a, b) => rank(a) - rank(b) || compareOpen(a, b)),
     ),
     agents: take(
-      awake.filter((item) => {
+      briefing.filter((item) => {
         const status = options.workStatusOf?.(item) ?? null;
         return status === "finished" || openItemWorkNeedsAttention(status);
       }),
@@ -235,7 +237,7 @@ export function openItemDailyBriefing(
       awake.filter((item) => item.dueAt !== null && at(item.dueAt) < horizon).sort(compareOpen),
     ),
     waiting: take(
-      awake
+      briefing
         .filter((item) => item.direction === "waiting_on_other" && !item.inProgressAt)
         .sort(compareOpen),
     ),

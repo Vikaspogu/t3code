@@ -488,7 +488,10 @@ describe("OpenItemsPage", () => {
       { environmentId: primary, label: "Home", isPrimary: true },
       { environmentId: work, label: "Office", isPrimary: false },
     ];
-    const bill = makeItem("bill", { title: "Pay the power bill", dueAt: state.now.toISOString() });
+    const bill = makeItem("bill", {
+      title: "Pay the power bill",
+      dueAt: new Date(state.now.getTime() - 86400000).toISOString(),
+    });
     const review = makeItem("review", {
       title: "Review the rollout",
       dueAt: state.now.toISOString(),
@@ -500,7 +503,11 @@ describe("OpenItemsPage", () => {
       updatedAt: state.now.toISOString(),
     });
     state.itemOwners.set(recent, primary);
-    state.items = [bill, review, recent];
+    const upcoming = makeItem("Renew access", {
+      dueAt: new Date(state.now.getTime() + 2 * 86_400_000).toISOString(),
+    });
+    state.itemOwners.set(upcoming, primary);
+    state.items = [bill, review, recent, upcoming];
     state.sourceHealth = [
       {
         scheduledTaskId: ScheduledTaskId.make("mail"),
@@ -522,9 +529,9 @@ describe("OpenItemsPage", () => {
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
     await userEvent.click(screen.getByRole("button", { name: "History & settings" }));
     const dialog = screen.getByRole("dialog", { name: "History & settings" });
-    await expect.element(dialog.getByText(bill.title)).not.toBeInTheDocument();
-    await expect.element(dialog.getByText(recent.title)).not.toBeVisible();
-    await userEvent.click(dialog.getByText("Recent changes"));
+    await expect.element(dialog.getByText(bill.title)).toBeVisible();
+    await expect.element(dialog.getByText(upcoming.title)).toBeVisible();
+    await expect.element(dialog.getByText(/^Overdue /)).toBeVisible();
     await expect.element(dialog.getByText(recent.title)).toBeVisible();
     await expect.element(dialog.getByText(review.title)).not.toBeInTheDocument();
     await userEvent.click(dialog.getByRole("button", { name: "Inbox health" }));
@@ -777,6 +784,56 @@ describe("OpenItemsPage", () => {
       .toBeVisible();
   });
 
+  it("groups boot and health alerts by worker while keeping each Jira ticket selectable", async () => {
+    await using _env = await openTestEnv();
+    const alert = (key: string, worker: string, condition: string) =>
+      makeItem(key, {
+        title:
+          key + " assigned to you: " + worker + " " + condition + " (bootstrap_invalid HTTP 302)",
+        source: {
+          kind: "jira",
+          scheduledTaskId: ScheduledTaskId.make("alerts"),
+          conversationKey: key,
+          messageId: "issue",
+          url: "https://example.atlassian.net/browse/" + key,
+          excerpt: "Check " + key,
+        },
+      });
+    const worker = "vteam-worker-012abc";
+    state.items = [
+      ...Array.from({ length: 9 }, (_, index) => makeItem("Request " + index)),
+      alert("OPS-101", worker, "hgx boot failed"),
+      alert("OPS-102", "vteam-worker-034def", "hgx boot failed"),
+      alert("OPS-103", worker, "HGX worker node unhealthy"),
+    ];
+    await using screen = await render(<OpenItemsPage draftThreadId={null} />);
+    await userEvent.click(screen.getByRole("tab", { name: /All open/ }));
+    const group = screen.getByRole("group", { name: /vteam-worker-012abc/ });
+    await expect.element(group).toBeVisible();
+    await expect.element(screen.getByText("Showing 1–11 of 12")).toBeVisible();
+    expect(group.getByRole("button", { name: /OPS-/ }).elements()).toHaveLength(2);
+    await userEvent.click(group.getByRole("button", { name: /OPS-103/ }).first());
+    await expect
+      .element(screen.getByRole("heading", { name: /HGX worker node unhealthy/ }))
+      .toBeVisible();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(screen.getByText("Showing 12–12 of 12")).toBeVisible();
+    await userEvent.keyboard("{ArrowUp}{ArrowUp}");
+    await expect
+      .element(screen.getByRole("heading", { name: /012abc hgx boot failed/ }))
+      .toBeVisible();
+    await userEvent.click(
+      screen.getByRole("complementary", { name: "Item details" }).getByRole("button", {
+        name: "Done",
+        exact: true,
+      }),
+    );
+    await expect.element(screen.getByText("Showing 11–11 of 11")).toBeVisible();
+    await expect
+      .element(screen.getByRole("heading", { name: /012abc HGX worker node unhealthy/ }))
+      .toBeVisible();
+  });
+
   it("sums up the last 7 days and copies them as Markdown byte-for-byte", async () => {
     await using _env = await openTestEnv();
     state.items = [
@@ -801,15 +858,19 @@ describe("OpenItemsPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "1 closed in 7 days" }));
     const week = screen.getByRole("region", { name: "Last 7 days" });
     await expect.element(week.getByRole("definition").first()).toHaveTextContent("1");
+    await expect.element(week.getByText("All open", { exact: true })).toBeVisible();
+    await expect.element(week.getByText("Inbox", { exact: true })).toBeVisible();
     await userEvent.click(week.getByRole("button", { name: "Copy as Markdown" }));
     expect(state.copy).toHaveBeenCalledWith(
       [
         "## Last 7 days",
         "",
+        "All open (2)",
+        "",
         "### Closed (1)",
         "- Ship relay fix",
         "",
-        "### Still need you (1)",
+        "### Earlier (1)",
         "- Reply to Ana",
         "",
         "### Waiting on others (1)",
@@ -3469,6 +3530,9 @@ describe("OpenItemsPage", () => {
       for (const listener of state.listeners) listener();
     });
     await expect.element(detail.getByText("Ready for review")).toBeVisible();
+    await expect
+      .element(detail.getByText("Open the work thread to review the agent’s response."))
+      .toBeVisible();
     expect(state.items[1]?.status).toBe("open");
     await act(() => {
       state.threads = [];

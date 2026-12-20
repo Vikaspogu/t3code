@@ -7,6 +7,7 @@ import { useGT } from "gt-react";
 import { ArrowUpRightIcon, BotIcon, ClockIcon, InboxIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { getFormattingLocale } from "../../i18n/runtime";
 import { useOpenItemPreferenceState } from "../../state/openItemsPreferences";
 import { useOpenItemThreadShells } from "../../state/entities";
 import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state/openItems";
@@ -30,6 +31,7 @@ import {
   OpenItemsOverview,
   OpenItemSourceIcon,
   OpenItemDueBadge,
+  OpenItemWorkFindings,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import {
@@ -39,6 +41,7 @@ import {
   openItemDisplayTitle,
   openItemPreview,
   openItemSelectionKey,
+  openItemRows,
   OPEN_ITEM_SOURCE_NAMES,
 } from "./openItemsBoard.logic";
 
@@ -242,11 +245,17 @@ function QuickLook({
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, environmentIds);
   const [pending, setPending] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const requests = inbox.requests;
+  const groups = openItemRows(inbox.requests, now, resolveEnvironmentId);
+  const requests = expanded ? inbox.requests : groups.map(({ items }) => items[0]);
   const lead = waiting.length === 0 ? requests[0] : undefined;
   const rest = lead ? requests.slice(1) : requests;
-  const context = lead && openItemPreview(lead);
-  const overflow = inbox.count - 3;
+  const context = lead && openItemPreview(lead, getFormattingLocale());
+  const overflow = inbox.count - Math.min(3, waiting.length + groups.length);
+  const relatedAlerts = (item: OpenItem) => {
+    if (expanded || item.source?.kind !== "jira") return null;
+    const count = groups.find((group) => group.items[0] === item)?.items.length ?? 0;
+    return count > 1 ? gt`${{ count }} alerts` : null;
+  };
   const finished = (item: OpenItem) => item.inProgressAt && workStatusOf(item) === "finished";
   const review = (item: OpenItem) => {
     const owner = resolveEnvironmentId(item);
@@ -304,13 +313,14 @@ function QuickLook({
       ))}
       {lead ? (
         <section className="grid min-w-0 grid-cols-1 gap-2">
-          <div className="flex items-center gap-2 text-muted-foreground text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground text-xs">
             {inbox.newest === lead ? (
               <span className="me-auto shrink-0 font-medium text-primary">{gt`New request`}</span>
             ) : null}
             {lead.inProgressAt && <OpenItemWorkStatusBadge status={workStatusOf(lead)} />}
             <OpenItemSourceIcon source={lead.source?.kind ?? null} className="size-4 shrink-0" />
             <span className="truncate">{sourceName(lead)}</span>
+            {relatedAlerts(lead)}
             <span className="me-auto shrink-0">
               {formatRelativeTimeLabel(lead.attentionAt ?? lead.createdAt, now.getTime())}
             </span>
@@ -319,7 +329,9 @@ function QuickLook({
           <h3 className="line-clamp-2 font-semibold text-base leading-snug wrap-anywhere">
             {openItemDisplayTitle(lead)}
           </h3>
-          {context ? (
+          {finished(lead) ? (
+            <OpenItemWorkFindings compact item={lead} environmentId={resolveEnvironmentId(lead)} />
+          ) : context ? (
             <p className="line-clamp-3 text-muted-foreground text-xs leading-relaxed wrap-anywhere">
               {context}
             </p>
@@ -370,7 +382,9 @@ function QuickLook({
                     {item.inProgressAt ? (
                       <OpenItemWorkStatusBadge status={workStatusOf(item)} />
                     ) : (
-                      (openItemPreview(item) ?? sourceName(item))
+                      (relatedAlerts(item) ??
+                      openItemPreview(item, getFormattingLocale()) ??
+                      sourceName(item))
                     )}
                   </span>
                 </span>
@@ -393,6 +407,7 @@ function QuickLook({
       ) : null}
       {actions.canWrite && environmentId && (
         <OpenItemAddForm
+          quickLook
           environmentId={environmentId}
           inboxFeatureEnvironmentIds={openItems.inboxFeatureEnvironmentIds}
           draftThreadId={null}

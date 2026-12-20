@@ -35,6 +35,7 @@ export function OpenItemAddForm({
   inboxFeatureEnvironmentIds,
   environmentId,
   draftThreadId,
+  quickLook = false,
   onAdded,
   actions,
 }: {
@@ -43,6 +44,7 @@ export function OpenItemAddForm({
   readonly environmentId: EnvironmentId;
   readonly draftThreadId: ThreadId | null;
   readonly actions: OpenItemActions;
+  readonly quickLook?: boolean;
   readonly onAdded?: (item: OpenItem, owner: EnvironmentId) => void;
 }) {
   const gt = useGT();
@@ -111,7 +113,7 @@ export function OpenItemAddForm({
   const selectedProject = targetProjects.find((entry) => entry.id === projectId) ?? null;
 
   const supported = inboxFeatureEnvironmentIds.includes(targetEnvironmentId);
-  const showMachine = canPickEnvironment || hosts.length > 1;
+  const showMachine = (canPickEnvironment || hosts.length > 1) && (!quickLook || expanded);
   const suggestion = supported && typedTitle ? parseOpenItemCapture(typedTitle, now) : null;
   const dateOnly =
     suggestion?.dueDate &&
@@ -179,7 +181,7 @@ export function OpenItemAddForm({
       onSubmit={(event) => void submit(event)}
       className={cn(
         "@container/capture grid max-h-[min(48dvh,24rem)] min-w-0 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 overflow-y-auto rounded-xl border bg-muted/30 p-1 text-sm focus-within:border-ring/60",
-        showMachine && "grid-cols-[auto_minmax(0,1fr)_auto_auto]",
+        showMachine && !quickLook && "grid-cols-[auto_minmax(0,1fr)_auto_auto]",
       )}
     >
       <Textarea
@@ -253,14 +255,21 @@ export function OpenItemAddForm({
             variant="ghost"
             size="icon-sm"
             aria-label={gt`Task options`}
+            title={quickLook ? gt`Machine: ${{ machine: targetHostLabel }}` : undefined}
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
           >
             {expanded ? <XIcon aria-hidden /> : <PlusIcon aria-hidden />}
           </Button>
         </div>
-        {canPickEnvironment ? (
-          <div className="col-start-3 row-start-1 w-[min(31cqi,11rem)]">
+        {showMachine && canPickEnvironment ? (
+          <div
+            className={
+              quickLook
+                ? "col-span-full min-w-0 px-1 pt-1"
+                : "col-start-3 row-start-1 w-[min(31cqi,11rem)]"
+            }
+          >
             <Select
               disabled={pending}
               value={targetEnvironmentId}
@@ -279,7 +288,7 @@ export function OpenItemAddForm({
               <SelectTrigger
                 size="sm"
                 aria-label={gt`Machine`}
-                className="w-full"
+                className="w-full min-w-0"
                 title={targetHostLabel}
               >
                 <ServerIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -298,11 +307,18 @@ export function OpenItemAddForm({
               </SelectPopup>
             </Select>
           </div>
-        ) : hosts.length > 1 ? (
+        ) : showMachine ? (
           <Tooltip>
             <TooltipTrigger
               render={
-                <span className="col-start-3 row-start-1 inline-flex max-w-[min(31cqi,11rem)] items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2 py-1 text-xs text-muted-foreground",
+                    quickLook
+                      ? "col-span-full min-w-0"
+                      : "col-start-3 row-start-1 max-w-[min(31cqi,11rem)]",
+                  )}
+                >
                   <ServerIcon aria-hidden className="size-3 shrink-0" />
                   <span className="truncate">{targetHostLabel}</span>
                 </span>

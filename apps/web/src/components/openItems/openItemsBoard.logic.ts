@@ -10,6 +10,7 @@ import {
   isOpenItemSnoozed,
   openItemCountsTowardBadge,
   openItemReminder,
+  openItemLinkHost,
   openItemDueState,
   openItemWorkStatus,
   openItemWorkNeedsAttention,
@@ -574,19 +575,98 @@ export function openItemDisplayTitle(item: OpenItem) {
   return item.title;
 }
 
-export function openItemDisplayExcerpt(item: OpenItem, text: string | null) {
-  if (item.source?.kind !== "jira" || !text) return text;
-  return text.replace(
+export type OpenItemRow = {
+  readonly worker: string | null;
+  readonly items: readonly [OpenItem, ...OpenItem[]];
+  readonly band?: InboxBand;
+};
+
+export function openItemRows(
+  items: readonly OpenItem[],
+  now: Date,
+  ownerOf: (item: OpenItem) => EnvironmentId | null,
+  band?: InboxBand,
+): OpenItemRow[] {
+  const rows: OpenItemRow[] = [];
+  const workers = new Map<string, [OpenItem, ...OpenItem[]]>();
+  for (const item of items) {
+    const source = item.source;
+    if (
+      source?.kind === "jira" &&
+      !source.titleEdited &&
+      item.direction === "needs_me" &&
+      item.status === "open" &&
+      !item.inProgressAt &&
+      !isOpenItemSnoozed(item, now)
+    ) {
+      const worker = /^([\w-]+-worker-[\w-]+)\s+hgx (?:boot failed|worker node unhealthy)\b/i.exec(
+        openItemDisplayTitle(item),
+      )?.[1];
+      const project = /^([A-Z][A-Z0-9_]*)-\d+$/i.exec(source.conversationKey)?.[1];
+      const host = openItemLinkHost(item);
+      const owner = ownerOf(item);
+      if (worker && project && owner && host) {
+        const key = JSON.stringify([
+          owner,
+          host,
+          source.scheduledTaskId,
+          project,
+          worker.toLowerCase(),
+        ]);
+        const group = workers.get(key);
+        if (group && Math.abs(at(group[0].createdAt) - at(item.createdAt)) < 86_400_000) {
+          group.push(item);
+          continue;
+        }
+        const members: [OpenItem, ...OpenItem[]] = [item];
+        workers.set(key, members);
+        rows.push({ worker, items: members, ...(band && { band }) });
+        continue;
+      }
+    }
+    rows.push({ worker: null, items: [item], ...(band && { band }) });
+  }
+  return rows;
+}
+
+const timestamp = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\b/g;
+
+export function openItemDeadline(item: OpenItem, locale?: string) {
+  if (!item.dueAt) return "";
+  const due = Date.parse(item.dueAt);
+  const hasTime = [item.source?.excerpt, item.attentionEvidence].some((text) =>
+    text?.match(timestamp)?.some((value) => Date.parse(value) === due),
+  );
+  return new Intl.DateTimeFormat(locale, {
+    month: "short",
+    day: "numeric",
+    ...(hasTime ? { hour: "numeric", minute: "2-digit" } : {}),
+  }).format(due);
+}
+
+export function openItemDisplayExcerpt(item: OpenItem, text: string | null, locale?: string) {
+  if (!text) return text;
+  const due = item.dueAt ? Date.parse(item.dueAt) : null;
+  const local =
+    due === null
+      ? text
+      : text.replace(timestamp, (value) =>
+          Date.parse(value) === due ? openItemDeadline(item, locale) : value,
+        );
+  if (item.source?.kind !== "jira") return local;
+  return local.replace(
     /^(?:Assigned to [^()\n]+ \([^()\n]+, created \d{4}-\d{2}-\d{2}T[\d:.+-]+Z?\):|Status: [^.\n]+\. Assigned to [^()\n]+ \(reported by [^()\n]+\)\.|To Do task assigned to [^:\n]+:)\s+(?=\S)/i,
     "",
   );
 }
 
-export function openItemPreview(item: OpenItem) {
+export function openItemPreview(item: OpenItem, locale?: string) {
   if (item.source?.kind === "custom" && item.source.pdfReceipt) return null;
-  const text =
-    item.attentionEvidence?.trim() ||
-    openItemDisplayExcerpt(item, openItemReminder(item.source).text)?.trim();
+  const text = openItemDisplayExcerpt(
+    item,
+    item.attentionEvidence?.trim() || openItemReminder(item.source).text,
+    locale,
+  )?.trim();
   return text && text !== item.title.trim() && text !== openItemDisplayTitle(item).trim()
     ? text
     : null;
@@ -673,6 +753,7 @@ export function inboxAttention(
     overdue,
     decisions: count - recent.length - stillUnread.length - ready - overdue,
     unread: stillUnread.length,
+    earlier,
     earlierInPriorityBands: showPriorityBands ? earlier.length : 0,
   };
 }
