@@ -54,6 +54,8 @@ import {
   OPEN_ITEMS_PAGE_SIZE,
   inboxAttention,
   openItemWorkStatusLookup,
+  openItemRows,
+  type OpenItemRow,
   newestRequestFirst,
   sourceLabels,
   type InboxBand,
@@ -280,9 +282,7 @@ function OpenItemsBoard({
     : tabState.explicitTab;
   const [selectedKey, setSelectedKey] = useState<string | null>(focusItem ?? null);
   const [detailOpen, setDetailOpen] = useState(focusItem !== undefined);
-  const [collapsedBands, setCollapsedBands] = useState<ReadonlySet<InboxBand>>(
-    () => new Set(focusItem ? [] : ["earlier"]),
-  );
+  const [collapsedOverride, setCollapsedBands] = useState<ReadonlySet<InboxBand>>();
   const [snoozeMenuTarget, setSnoozeMenuTarget] = useState<OpenItemSnoozeMenuTarget | null>(null);
   const [edit, setEdit] = useState<OpenItemTitleEdit | null>(null);
   const [removalIntent, setRemovalIntent] = useState<RemovalIntent | null>(null);
@@ -370,7 +370,17 @@ function OpenItemsBoard({
       changeOf,
     });
   const inbox = getInbox();
-  const sections = inbox.sections;
+  const collapsedBands =
+    collapsedOverride ??
+    new Set<InboxBand>(focusedItem && inbox.earlier.includes(focusedItem) ? [] : ["earlier"]);
+  const sections =
+    activeTab !== "needs-you"
+      ? []
+      : inbox.sections.map(({ band, items }) => ({
+          band,
+          count: items.length,
+          rows: openItemRows(items, now, resolveEnvironmentId, band),
+        }));
   const doneProjection = buildDoneItemsProjection({
     items: viewItems,
     transitions:
@@ -386,16 +396,6 @@ function OpenItemsBoard({
   });
   const failingSources = summarizeFailingSources(sourceHealth, sourceHealthNow);
 
-  // Collapse before paging so hidden items never consume a row.
-  const visibleNeedsYouEntries = sections.flatMap(({ band, items }) =>
-    collapsedBands.has(band) ? [] : items.map((item) => ({ band, item })),
-  );
-  const needsYouPage = paginateOpenItems(visibleNeedsYouEntries, page);
-  const pagedSections = sections.map(({ band, items }) => ({
-    band,
-    count: items.length,
-    items: needsYouPage.items.filter((entry) => entry.band === band).map((entry) => entry.item),
-  }));
   const flatItems =
     activeTab === "in-progress"
       ? board.inProgress
@@ -408,31 +408,40 @@ function OpenItemsBoard({
                 newestRequestFirst,
               )
             : [];
-  const flatPage = paginateOpenItems(flatItems, page);
-  const donePage = paginateOpenItems(doneProjection.entries, page);
+  // Page by row so a worker and all its tickets stay together. Selection and counts use tickets.
+  const rows: readonly OpenItemRow[] =
+    activeTab === "needs-you"
+      ? sections.flatMap(({ band, rows }) => (collapsedBands.has(band) ? [] : rows))
+      : activeTab === "done"
+        ? doneProjection.entries.map(({ item }) => ({ worker: null, items: [item] }))
+        : openItemRows(flatItems, now, resolveEnvironmentId);
+  const rowPage = paginateOpenItems(rows, page);
+  const visibleItems = rowPage.items.flatMap((row) => row.items);
+  const pagedSections = sections.map(({ band, count }) => ({
+    band,
+    count,
+    rows: rowPage.items.filter((row) => row.band === band),
+  }));
   const pagedDoneProjection = {
     ...doneProjection,
-    entries: donePage.items,
+    entries: doneProjection.entries.slice(rowPage.startIndex, rowPage.endIndex),
   };
-  const activePagination: OpenItemsPageSlice<unknown> =
-    activeTab === "needs-you" ? needsYouPage : activeTab === "done" ? donePage : flatPage;
-  const allVisibleItems =
-    activeTab === "needs-you"
-      ? visibleNeedsYouEntries.map((entry) => entry.item)
-      : activeTab === "done"
-        ? doneProjection.entries.map((entry) => entry.item)
-        : flatItems;
-  const allVisibleKeys = allVisibleItems.map((item) =>
-    openItemSelectionKey(resolveEnvironmentId(item), item.id),
+  const rowKeys = rows.map((row) =>
+    row.items.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
   );
+  const allVisibleKeys = rowKeys.flat();
   const allVisibleKeySet = new Set(allVisibleKeys);
-
-  const visibleItems =
-    activeTab === "needs-you"
-      ? needsYouPage.items.map((entry) => entry.item)
-      : activeTab === "done"
-        ? donePage.items.map((entry) => entry.item)
-        : flatPage.items;
+  const startIndex = rowKeys.slice(0, rowPage.startIndex).reduce((n, keys) => n + keys.length, 0);
+  const activePagination: OpenItemsPageSlice<unknown> = {
+    ...rowPage,
+    startIndex,
+    endIndex: startIndex + visibleItems.length,
+    totalItems: allVisibleKeys.length,
+  };
+  const pageOfKey = (key: string) => {
+    const index = rowKeys.findIndex((row) => row.includes(key));
+    return index === -1 ? null : Math.floor(index / OPEN_ITEMS_PAGE_SIZE) + 1;
+  };
   const visibleInProgressThreadKeys = new Set(
     visibleItems.flatMap((item) =>
       isOpenItemInProgress(item, now) && item.workThreadId
@@ -456,9 +465,11 @@ function OpenItemsBoard({
     openItemSelectionKey(resolveEnvironmentId(item), item.id),
   );
   const visibleKeySet = new Set(visibleKeys);
-  if (selectedKey === focusItem && removalIntent === null && !visibleKeySet.has(selectedKey)) {
-    const index = allVisibleKeys.indexOf(selectedKey);
-    if (index >= 0) setPage(Math.floor(index / OPEN_ITEMS_PAGE_SIZE) + 1);
+  // Closing the first alert can move its sibling to another page when the group dissolves.
+  const followSelection = removalIntent ? removalIntent.confirmed : selectedKey === focusItem;
+  if (followSelection && selectedKey !== null && !visibleKeySet.has(selectedKey)) {
+    const targetPage = pageOfKey(selectedKey);
+    if (targetPage !== null) setPage(targetPage);
   }
 
   const allInspectableByKey = new Map<string, OpenItem>();
@@ -576,15 +587,15 @@ function OpenItemsBoard({
 
   const handleJumpToBand = (band: InboxBand) => {
     let offset = 0;
-    for (const { band: candidate, items } of sections) {
+    for (const { band: candidate, rows } of sections) {
       if (candidate === band) break;
       if (!collapsedBands.has(candidate)) {
-        offset += items.length;
+        offset += rows.length;
       }
     }
     const targetPage = Math.floor(offset / OPEN_ITEMS_PAGE_SIZE) + 1;
     handleExpandBand(band);
-    if (targetPage !== needsYouPage.page) {
+    if (targetPage !== rowPage.page) {
       handlePageChange(targetPage);
     }
   };
@@ -655,7 +666,7 @@ function OpenItemsBoard({
     const inUnread =
       target &&
       activeTab === "needs-you" &&
-      pagedSections.some(({ band, items }) => band === "unread" && items.includes(target));
+      inbox.sections.some(({ band, items }) => band === "unread" && items.includes(target));
     if (target && openDetail && !inUnread && filters.changes === "all" && changeOf(target))
       markReviewed([target]);
     pendingRemovalsRef.current.clear();
@@ -731,12 +742,6 @@ function OpenItemsBoard({
     }
     const remainingAllKeys = allVisibleKeys.filter((entry) => entry !== key);
     const nextKey = pickNextSelectionKey(allVisibleKeys, key, remainingAllKeys);
-    const nextTotalPages = Math.max(1, Math.ceil(remainingAllKeys.length / OPEN_ITEMS_PAGE_SIZE));
-    const nextKeyIndex = nextKey === null ? -1 : remainingAllKeys.indexOf(nextKey);
-    const nextPage =
-      nextKeyIndex >= 0
-        ? Math.floor(nextKeyIndex / OPEN_ITEMS_PAGE_SIZE) + 1
-        : Math.min(activePagination.page, nextTotalPages);
     const staleNavigation =
       record === null || record.key !== key || navigationVersionRef.current !== record.navVersion;
     if (staleNavigation) {
@@ -759,9 +764,9 @@ function OpenItemsBoard({
       previousOrder: current?.key === key ? current.previousOrder : allVisibleKeys,
       confirmed: true,
     }));
-    setPage(nextPage);
-    setSelectedKey((current) => (current === key ? nextKey : current));
+    setSelectedKey((current) => (current === null || current === key ? nextKey : current));
     if (nextKey === null) {
+      setPage(1);
       setDetailOpen(false);
     }
     focusVisibleAfterRemoval(nextKey, record.navVersion, focusElement, focusInDetail);
@@ -784,18 +789,13 @@ function OpenItemsBoard({
       const nextGrouped = getInbox(nextOverrides).sections;
       const destination = nextGrouped.find(({ items }) => items.includes(targetItem));
       if (destination) handleExpandBand(destination.band);
-      const nextKeys = nextGrouped.flatMap(({ band, items }) =>
+      const nextRows = nextGrouped.flatMap(({ band, items }) =>
         band !== destination?.band && collapsedBands.has(band)
           ? []
-          : items.map((item) => openItemSelectionKey(resolveEnvironmentId(item), item.id)),
+          : openItemRows(items, now, resolveEnvironmentId),
       );
-      const nextIndex = nextKeys.indexOf(key);
-      if (nextIndex >= 0) {
-        const targetPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
-        if (targetPage !== needsYouPage.page) {
-          setPage(targetPage);
-        }
-      }
+      const nextIndex = nextRows.findIndex((row) => row.items.includes(targetItem));
+      if (nextIndex >= 0) setPage(Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1);
     }
     focusRow(key);
   };
@@ -811,7 +811,7 @@ function OpenItemsBoard({
     setCollapsedBands(nextCollapsed);
     if (activeTab === "needs-you") {
       const remainingCount = sections.reduce(
-        (sum, { band, items }) => sum + (nextCollapsed.has(band) ? 0 : items.length),
+        (sum, { band, rows }) => sum + (nextCollapsed.has(band) ? 0 : rows.length),
         0,
       );
       const maxPage = Math.max(1, Math.ceil(remainingCount / OPEN_ITEMS_PAGE_SIZE));
@@ -820,12 +820,10 @@ function OpenItemsBoard({
   };
 
   const handleExpandBand = (band: InboxBand) => {
-    setCollapsedBands((current) => {
-      if (!current.has(band)) return current;
-      const next = new Set(current);
-      next.delete(band);
-      return next;
-    });
+    if (!collapsedBands.has(band)) return;
+    const next = new Set(collapsedBands);
+    next.delete(band);
+    setCollapsedBands(next);
   };
 
   const handleListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -876,7 +874,7 @@ function OpenItemsBoard({
       const nextIndex = Math.min(allVisibleKeys.length - 1, currentIndex + 1);
       const nextKey = allVisibleKeys[nextIndex] ?? null;
       if (nextKey !== null) {
-        const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
+        const nextPage = pageOfKey(nextKey) ?? 1;
         if (nextPage !== activePagination.page) {
           bulk.cancel();
           clearUrlTab();
@@ -907,7 +905,7 @@ function OpenItemsBoard({
       const nextIndex = Math.max(0, currentIndex - 1);
       const nextKey = allVisibleKeys[nextIndex] ?? null;
       if (nextKey !== null) {
-        const nextPage = Math.floor(nextIndex / OPEN_ITEMS_PAGE_SIZE) + 1;
+        const nextPage = pageOfKey(nextKey) ?? 1;
         if (nextPage !== activePagination.page) {
           bulk.cancel();
           clearUrlTab();
@@ -1222,7 +1220,6 @@ function OpenItemsBoard({
                   actions={actions}
                   workStatusOf={workStatusOf}
                   changeOf={changeOf}
-                  priorityOf={(item) => priorityFor(item).priority}
                   renderOverview={(owner, hostItems, close) => (
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3">
                       <OpenItemsOverview
@@ -1270,7 +1267,14 @@ function OpenItemsBoard({
                 />
                 {items.length > 0 || transitions.length > 0 ? (
                   <OpenItemsWeekSummary
-                    items={items}
+                    items={filteredItems}
+                    attention={[
+                      ...inbox.requests,
+                      ...rawWaitingThreads.map(({ thread }) => thread),
+                    ]}
+                    earlier={inbox.earlier}
+                    waiting={board.waiting}
+                    allOpen={tabLabels["all-open"].count}
                     now={now}
                     onViewDone={() => {
                       setSourceFilter("all");
@@ -1529,7 +1533,7 @@ function OpenItemsBoard({
                     viewFiltered={hasItemFilters || filters.environmentId !== null}
                     detailHidden={detailHidden}
                     sections={pagedSections}
-                    flatItems={flatPage.items}
+                    flatRows={rowPage.items}
                     workStatusOf={workStatusOf}
                     doneProjection={pagedDoneProjection}
                     pagination={activePagination}
@@ -1627,10 +1631,18 @@ function OpenItemsBoard({
 
 function OpenItemsWeekSummary({
   items,
+  attention,
+  earlier,
+  waiting,
+  allOpen,
   now,
   onViewDone,
 }: {
   readonly items: ReadonlyArray<OpenItem>;
+  readonly attention: ReadonlyArray<Pick<OpenItem, "title">>;
+  readonly earlier: readonly OpenItem[];
+  readonly waiting: readonly OpenItem[];
+  readonly allOpen: number;
   readonly now: Date;
   readonly onViewDone: () => void;
 }) {
@@ -1642,12 +1654,15 @@ function OpenItemsWeekSummary({
   });
   const tiles = [
     { key: "closed", label: gt`Closed`, items: week.closed },
-    { key: "needs-me", label: gt`Still need you`, items: week.needsMe },
-    { key: "waiting", label: gt`Waiting on others`, items: week.waitingOnOther },
+    { key: "inbox", label: gt`Inbox`, items: attention },
+    { key: "earlier", label: gt`Earlier`, items: earlier },
+    { key: "waiting", label: gt`Waiting on others`, items: waiting },
   ];
   if (tiles.every((tile) => tile.items.length === 0) && week.openLongest.length === 0) return null;
   const markdown = [
     `## ${gt`Last 7 days`}`,
+    "",
+    `${gt`All open`} (${allOpen})`,
     ...[...tiles, { key: "longest", label: gt`Open the longest`, items: week.openLongest }].flatMap(
       (tile) =>
         tile.items.length === 0
@@ -1690,10 +1705,17 @@ function OpenItemsWeekSummary({
           <dl className="divide-y divide-border/50 rounded-lg border border-border/60 bg-card/30 text-sm">
             {tiles.map((tile) => (
               <div key={tile.key} className="flex items-center justify-between gap-3 px-3 py-2">
-                <dt className="text-muted-foreground">{tile.label}</dt>
+                <dt className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
+                  <span>{tile.label}</span>
+                  {tile.key === "inbox" && <span className="text-xs">{gt`Needs attention`}</span>}
+                </dt>
                 <dd className="font-medium tabular-nums">{tile.items.length}</dd>
               </div>
             ))}
+            <div className="flex items-center justify-between gap-3 px-3 py-2 font-medium">
+              <dt>{gt`All open`}</dt>
+              <dd className="tabular-nums">{allOpen}</dd>
+            </div>
           </dl>
           {week.openLongest.length > 0 ? (
             <Tooltip>

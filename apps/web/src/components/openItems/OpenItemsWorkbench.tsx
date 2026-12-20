@@ -34,6 +34,7 @@ import {
 
 import { cn } from "~/lib/utils";
 
+import { getFormattingLocale } from "../../i18n/runtime";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
@@ -41,7 +42,7 @@ import {
   type DoneItemEntry,
   type DoneItemsProjection,
   type InboxBand,
-  type InboxSection,
+  type OpenItemRow,
   openItemPreview,
   openItemDisplayTitle,
   OPEN_ITEM_SOURCE_NAMES,
@@ -108,7 +109,7 @@ export function OpenItemsWorkbench({
   pagination,
   onPageChange,
   onJumpToBand,
-  flatItems,
+  flatRows,
   workStatusOf,
   doneProjection,
   monitoringFeatureEnvironmentIds,
@@ -156,11 +157,15 @@ export function OpenItemsWorkbench({
   readonly viewFiltered: boolean;
   readonly capture: ReactNode;
   readonly emptyState: ReactNode;
-  readonly sections: readonly (InboxSection & { readonly count: number })[];
+  readonly sections: readonly {
+    readonly band: InboxBand;
+    readonly rows: readonly OpenItemRow[];
+    readonly count: number;
+  }[];
   readonly pagination: OpenItemsPageSlice<unknown>;
   readonly onPageChange: (page: number) => void;
   readonly onJumpToBand: (band: InboxBand) => void;
-  readonly flatItems: ReadonlyArray<OpenItem>;
+  readonly flatRows: readonly OpenItemRow[];
   readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
   readonly doneProjection: DoneItemsProjection;
   readonly monitoringFeatureEnvironmentIds: readonly EnvironmentId[];
@@ -243,7 +248,7 @@ export function OpenItemsWorkbench({
   };
 
   const nonEmptyBands = sections.filter(
-    ({ band, items }) => items.length > 0 || collapsedBands.has(band),
+    ({ band, rows }) => rows.length > 0 || collapsedBands.has(band),
   );
 
   const jumpToBand = (band: InboxBand) => {
@@ -269,7 +274,7 @@ export function OpenItemsWorkbench({
     tab === "needs-you"
       ? nonEmptyBands.length > 0
       : tab !== "done"
-        ? flatItems.length > 0
+        ? flatRows.length > 0
         : doneProjection.entries.length > 0 ||
           doneProjection.activity.length > 0 ||
           doneProjection.filteredOutUnattributedActivityCount > 0;
@@ -290,16 +295,19 @@ export function OpenItemsWorkbench({
                 ? gt`Nothing open right now.`
                 : gt`Nothing completed in the last 7 days.`;
 
-  const renderOpenCompactRow = (item: OpenItem, doneEntry?: DoneItemEntry) => {
+  const renderOpenCompactRow = (item: OpenItem, doneEntry?: DoneItemEntry, worker?: string) => {
     const itemEnvId = resolveEnvironmentId(item);
-    const title = openItemDisplayTitle(item);
+    const subject = openItemDisplayTitle(item);
+    const title = worker ? subject.slice(worker.length).trim() : subject;
     const key = openItemSelectionKey(itemEnvId, item.id);
     const isSelected = key === selectedKey;
     const isDone = item.status === "done";
     const change = changeOf(item);
     const snoozed = isOpenItemSnoozed(item, now);
     const preview =
-      !isDone && !item.checklist && !item.inProgressAt && !snoozed ? openItemPreview(item) : null;
+      !worker && !isDone && !item.checklist && !item.inProgressAt && !snoozed
+        ? openItemPreview(item, getFormattingLocale())
+        : null;
     const inProgress = isOpenItemInProgress(item, now);
     const rowWorkStatus = inProgress ? workStatusOf(item) : null;
     const canWrite = actions.canWriteItem ? actions.canWriteItem(item.id) : actions.canWrite;
@@ -348,16 +356,31 @@ export function OpenItemsWorkbench({
           data-open-item-row=""
           aria-current={isSelected ? "true" : undefined}
           onClick={() => onSelect(key, true)}
-          className="col-start-2 col-end-5 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid items-start gap-x-2.5 gap-y-0.5 rounded-md py-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          className={cn(
+            "col-start-2 col-end-5 row-start-1 grid min-w-0 cursor-pointer grid-cols-subgrid items-start gap-x-2.5 gap-y-0.5 rounded-md text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+            worker ? "py-1.5" : "py-2.5",
+          )}
         >
-          <OpenItemSourceIcon
-            source={sourceKind}
-            className={cn(
-              "row-span-2 mt-0.5 size-4",
-              isSelected ? "text-foreground" : "text-muted-foreground",
-            )}
-          />
+          {worker && item.source?.kind === "jira" ? (
+            <span className="row-span-2 self-center text-xs text-muted-foreground tabular-nums">
+              {item.source?.conversationKey}
+            </span>
+          ) : (
+            <OpenItemSourceIcon
+              source={sourceKind}
+              className={cn(
+                "row-span-2 mt-0.5 size-4",
+                isSelected ? "text-foreground" : "text-muted-foreground",
+              )}
+            />
+          )}
           <span className="flex min-w-0 items-center gap-1.5">
+            {worker && <span className="sr-only">{worker}</span>}
+            {worker && change && (
+              <span className="size-1.5 shrink-0 rounded-full bg-primary">
+                <span className="sr-only">{change === "new" ? gt`New` : gt`Changed`}</span>
+              </span>
+            )}
             {isDone ? (
               <CheckIcon aria-hidden className="size-3.5 shrink-0 text-success-foreground" />
             ) : null}
@@ -375,13 +398,13 @@ export function OpenItemsWorkbench({
             </span>
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            {change !== null ? (
+            {!worker && change !== null ? (
               <span className="size-1.5 shrink-0 rounded-full bg-primary">
                 <span className="sr-only">{change === "new" ? gt`New` : gt`Changed`}</span>
               </span>
             ) : null}
-            <span className="max-w-[50%] shrink-0 truncate">{sourceLabel}</span>
-            {item.source?.kind === "jira" && title !== item.title && (
+            {!worker && <span className="max-w-[50%] shrink-0 truncate">{sourceLabel}</span>}
+            {!worker && item.source?.kind === "jira" && title !== item.title && (
               <span className="max-w-1/3 shrink-0 truncate">{item.source.conversationKey}</span>
             )}
             {item.dueAt !== null && !isDone ? <OpenItemDueBadge item={item} now={now} /> : null}
@@ -493,6 +516,25 @@ export function OpenItemsWorkbench({
     );
   };
 
+  const renderRow = ({ worker, items }: OpenItemRow) => {
+    const first = items[0];
+    if (!worker || items.length === 1) return renderOpenCompactRow(first);
+    return (
+      <li key={openItemSelectionKey(resolveEnvironmentId(first), first.id)} className="py-1.5">
+        <div role="group" aria-label={worker}>
+          <div className="flex min-w-0 items-center gap-2 px-2.5 py-1 text-sm font-medium">
+            <OpenItemSourceIcon source="jira" className="size-4 shrink-0" />
+            <span className="truncate">{worker}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{gt`${{ count: items.length }} alerts`}</span>
+          </div>
+          <ul className="ms-4 border-s border-border/60 ps-1">
+            {items.map((item) => renderOpenCompactRow(item, undefined, worker))}
+          </ul>
+        </div>
+      </li>
+    );
+  };
+
   const kindLabels: Record<OpenItemTransition["kind"], string> = {
     closed: gt`Done`,
     reopened: gt`Reopened`,
@@ -556,7 +598,7 @@ export function OpenItemsWorkbench({
               </div>
             ) : tab === "needs-you" ? (
               <div className="space-y-3">
-                {nonEmptyBands.map(({ band, items, count }) => {
+                {nonEmptyBands.map(({ band, rows, count }) => {
                   const collapsed = collapsedBands.has(band);
                   return (
                     <section
@@ -584,18 +626,14 @@ export function OpenItemsWorkbench({
                         <span className="tabular-nums">{count}</span>
                       </button>
                       {!collapsed ? (
-                        <ul className="divide-y divide-border/45">
-                          {items.map((item) => renderOpenCompactRow(item))}
-                        </ul>
+                        <ul className="divide-y divide-border/45">{rows.map(renderRow)}</ul>
                       ) : null}
                     </section>
                   );
                 })}
               </div>
             ) : tab !== "done" ? (
-              <ul className="divide-y divide-border/45">
-                {flatItems.map((item) => renderOpenCompactRow(item))}
-              </ul>
+              <ul className="divide-y divide-border/45">{flatRows.map(renderRow)}</ul>
             ) : (
               <div className="grid grid-cols-1 gap-3">
                 {doneProjection.entries.length > 0 ? (

@@ -60,9 +60,10 @@ import {
 import { GitHubIcon, GitLabIcon, JiraIcon, OutlookIcon, SlackIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
 
+import { markdownPlainText } from "../chat/timelineMinimapItems";
 import { getFormattingLocale } from "../../i18n/runtime";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useQuietThreadShell } from "../../state/entities";
+import { useQuietThreadShell, useThreadVisibleTurnItems } from "../../state/entities";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironmentIdentities } from "../../state/environments";
 import {
@@ -91,6 +92,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   describeOpenItemSourceHealth,
   type inboxAttention,
+  openItemDeadline,
   OPEN_ITEM_SOURCE_NAMES,
   retryDurationParts,
 } from "./openItemsBoard.logic";
@@ -243,6 +245,56 @@ export function OpenItemsSectionHeader({
   );
 }
 
+export function OpenItemWorkFindings({
+  item,
+  environmentId,
+  compact = false,
+}: {
+  readonly item: OpenItem;
+  readonly environmentId: EnvironmentId | null;
+  readonly compact?: boolean;
+}) {
+  const gt = useGT();
+  const ref =
+    environmentId &&
+    item.workThreadId &&
+    !(item.source?.kind === "custom" && item.source.pdfReceipt)
+      ? scopeThreadRef(environmentId, item.workThreadId)
+      : null;
+  const run = useQuietThreadShell(ref)?.latestRun;
+  const turns = useThreadVisibleTurnItems(run?.status === "completed" ? ref : null);
+  const reply = turns.findLast(
+    ({ item: entry, visibility }) =>
+      visibility === "local" &&
+      entry.threadId === item.workThreadId &&
+      entry.runId === run?.runId &&
+      entry.type === "assistant_message" &&
+      entry.status === "completed" &&
+      !entry.streaming &&
+      !entry.parentItemId &&
+      entry.phase !== "commentary" &&
+      !entry.delivery,
+  )?.item;
+  const text = reply?.type === "assistant_message" ? reply.text.trim() : "";
+  const last = text.slice(text.lastIndexOf("\n") + 1).trim();
+  const action =
+    last !== text &&
+    /[?？]$|^(?:\*\*)?(?:decision needed|next steps?|action required|recommendation):/i.test(last)
+      ? last
+      : "";
+  const summary = markdownPlainText((action ? text.slice(0, -action.length) : text).slice(0, 1500));
+  return (
+    <div className={cn("space-y-1 leading-relaxed wrap-anywhere", compact ? "text-xs" : "text-sm")}>
+      <p className={cn("text-muted-foreground", compact ? "line-clamp-3" : "line-clamp-6")}>
+        {summary || gt`Open the work thread to review the agent’s response.`}
+      </p>
+      {action && (
+        <p className="line-clamp-3 font-medium">{markdownPlainText(action.slice(0, 500))}</p>
+      )}
+    </div>
+  );
+}
+
 export function OpenItemWorkStatusBadge({
   status,
 }: {
@@ -301,7 +353,7 @@ export function OpenItemWorkStatusBadge({
 export function OpenItemDueBadge({ item, now }: { readonly item: OpenItem; readonly now: Date }) {
   const gt = useGT();
   const state = openItemDueState(item, now);
-  const date = item.dueAt === null ? "" : formatDueDate(item.dueAt);
+  const date = openItemDeadline(item, getFormattingLocale());
   return (
     <Badge
       size="sm"
@@ -1295,12 +1347,6 @@ function OpenItemSourceRow({
         </p>
       ) : null}
     </li>
-  );
-}
-
-function formatDueDate(iso: string): string {
-  return new Intl.DateTimeFormat(getFormattingLocale(), { month: "short", day: "numeric" }).format(
-    new Date(iso),
   );
 }
 

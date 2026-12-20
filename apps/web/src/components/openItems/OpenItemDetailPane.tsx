@@ -41,6 +41,7 @@ import { type Dispatch, type ReactNode, type SetStateAction, useRef, useState } 
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cn } from "~/lib/utils";
 
+import { getFormattingLocale } from "../../i18n/runtime";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
@@ -71,6 +72,7 @@ import {
   OpenItemThreadLink,
   type OpenItemTitleEdit,
   OpenItemTitleEditor,
+  OpenItemWorkFindings,
   OpenItemWorkStatusBadge,
 } from "./OpenItemsShared";
 import { useRepeatLabels } from "./OpenItemCommitment";
@@ -164,10 +166,13 @@ export function OpenItemDetailPane({
       : null;
   const externalExcerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatDateTimeTimestamp(pdf.received, "locale") }} (part ${{ part: pdf.part }}).`
-    : openItemDisplayExcerpt(item, reminder.text);
+    : openItemDisplayExcerpt(item, reminder.text, getFormattingLocale());
   const originalTitle = title !== item.title ? item.title : null;
   const originalExcerpt = pdf ? externalExcerpt : reminder.text;
-  const showOriginalExcerpt = doneMeta?.evidence || originalExcerpt !== externalExcerpt;
+  const inProgress = isOpenItemInProgress(item, now);
+  const showFindings = workStatus === "finished" && inProgress;
+  const showOriginalExcerpt =
+    showFindings || doneMeta?.evidence || originalExcerpt !== externalExcerpt;
   const links = sourceActions.actions.flatMap((action) => {
     const url = openItemActionUrl(item, action);
     return url ? [{ label: action.label, url, id: `link:${action.id}` }] : [];
@@ -184,7 +189,6 @@ export function OpenItemDetailPane({
   }
   const isDone = item.status === "done";
   const snoozed = item.snoozedUntil !== null && Date.parse(item.snoozedUntil) > now.getTime();
-  const inProgress = isOpenItemInProgress(item, now);
   const isNeedsYouOpen =
     !isDone &&
     !snoozed &&
@@ -569,10 +573,15 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
-      {externalExcerpt !== null && !doneMeta?.evidence && (
-        <p className="wrap-anywhere whitespace-pre-wrap text-foreground/85 text-sm leading-relaxed">
-          {externalExcerpt}
-        </p>
+      {showFindings ? (
+        <OpenItemWorkFindings item={item} environmentId={environmentId} />
+      ) : (
+        externalExcerpt !== null &&
+        !doneMeta?.evidence && (
+          <p className="wrap-anywhere whitespace-pre-wrap text-foreground/85 text-sm leading-relaxed">
+            {externalExcerpt}
+          </p>
+        )
       )}
       {(originalTitle || (showOriginalExcerpt && originalExcerpt)) && (
         <details className="text-muted-foreground text-sm">

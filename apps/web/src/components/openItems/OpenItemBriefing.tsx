@@ -54,7 +54,6 @@ interface BriefingProps {
   readonly actions: OpenItemActions;
   readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
   readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
-  readonly priorityOf: (item: OpenItem) => string | null;
   readonly renderOverview: (
     id: EnvironmentId,
     items: readonly OpenItem[],
@@ -98,7 +97,7 @@ export function OpenItemBriefing(props: BriefingProps) {
         <CalendarDaysIcon aria-hidden />
         <span className="hidden @min-[52rem]/header:inline">{gt`History & settings`}</span>
       </DialogTrigger>
-      <DialogPopup className="h-[min(28rem,85dvh)] max-w-2xl">
+      <DialogPopup className="max-h-[min(34rem,85dvh)] max-w-2xl">
         {target ? (
           <BriefingContent {...props} target={target} setTarget={setSelected} close={close} />
         ) : null}
@@ -205,7 +204,7 @@ function BriefingContent(
 function BriefingHistory(props: BriefingProps & { readonly close: () => void }) {
   const gt = useGT();
   const { items, now, workStatusOf, close } = props;
-  const brief = openItemDailyBriefing(items, now, props);
+  const brief = openItemDailyBriefing(items, now, { historyOnly: true, changeOf: props.changeOf });
   const groups = [
     ["commitments", gt`Upcoming and overdue`],
     ["changed", gt`Recent changes`],
@@ -270,7 +269,7 @@ function BriefingSection({
   readonly children: ReactNode;
 }) {
   return (
-    <details className="group min-w-0 space-y-1">
+    <details open className="group min-w-0 space-y-1">
       <summary className="cursor-pointer list-none rounded-md py-1 hover:bg-accent/60">
         <OpenItemsSectionHeader
           heading="h3"

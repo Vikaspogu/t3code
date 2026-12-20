@@ -1,3 +1,4 @@
+import "~/index.css";
 import {
   EnvironmentId,
   type OpenItem,
@@ -117,7 +118,7 @@ vi.mock(import("../../state/openItems"), async (original) => ({
   useOpenItemActions: (() => ({
     canWrite: state.writable,
     canWriteItem: () => state.writable,
-    addEnvironmentIds: state.writable ? [state.environmentId] : [],
+    addEnvironmentIds: state.writable ? (state.environmentIds ?? [state.environmentId]) : [],
     add: state.add,
     update: state.update,
   })) as never,
@@ -180,7 +181,26 @@ vi.mock(import("../../state/threads"), async (original) => {
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   useProjects: (() => []) as never,
-  useQuietThreadShell: (() => null) as never,
+  useThreadVisibleTurnItems: ((ref: { threadId: ThreadId } | null) => {
+    if (!ref) return [];
+    const reply = (text: string, runId = "active", phase = "final_answer") => ({
+      visibility: "local",
+      item: {
+        type: "assistant_message",
+        runId,
+        threadId: ref.threadId,
+        status: "completed",
+        streaming: false,
+        phase,
+        text,
+      },
+    });
+    return [
+      reply("The worker recovered.\n\nShould we close this incident?"),
+      reply("Stale run", "previous"),
+      reply("Checking logs", "active", "commentary"),
+    ];
+  }) as never,
 }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
@@ -270,6 +290,7 @@ describe("OpenItemsBoardButton", () => {
     resetOpenItemsLastSeenForTest();
     const remoteId = EnvironmentId.make("remote-pending");
     state.environmentIds = [state.environmentId!, remoteId];
+    state.writable = true;
     markOpenItemsSeen(state.environmentId!, seenAt);
     state.items = [
       {
@@ -312,6 +333,14 @@ describe("OpenItemsBoardButton", () => {
       await userEvent.click(trigger);
 
       await expect.element(screen.getByText("Urgent CVE alert")).toBeVisible();
+      const picker = screen.getByRole("combobox", { name: "Machine" });
+      await expect.element(picker).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Task options" }));
+      await expect.element(picker).toBeVisible();
+      const add = screen.getByRole("button", { name: "Add", exact: true });
+      expect(picker.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        add.element().getBoundingClientRect().bottom,
+      );
       expect(readOpenItemsLastSeenAt(state.environmentId!)).toBe(seenAt);
       expect(state.navigate).not.toHaveBeenCalled();
       await userEvent.click(screen.getByRole("button", { name: "Review request" }));
@@ -355,7 +384,23 @@ describe("OpenItemsBoardButton", () => {
     markOpenItemsSeen(state.environmentId!, state.now.getTime() - 60 * 60_000);
     state.items = [1, 2, 3, 4].map((n) => ({
       id: OpenItemId.make("task-" + n),
-      title: "Request " + n,
+      title:
+        n === 2
+          ? "lab-worker-1 HGX boot failed"
+          : n === 3
+            ? "lab-worker-1 HGX worker node unhealthy"
+            : "Request " + n,
+      source:
+        n === 2 || n === 3
+          ? {
+              kind: "jira" as const,
+              scheduledTaskId: ScheduledTaskId.make("task-1"),
+              conversationKey: "OPS-" + n,
+              messageId: "issue",
+              url: "https://example.atlassian.net/browse/OPS-" + n,
+              excerpt: "Check worker health",
+            }
+          : null,
       direction: "needs_me",
       status: "open",
       threadId: null,
@@ -382,9 +427,12 @@ describe("OpenItemsBoardButton", () => {
     await userEvent.click(screen.getByRole("button", { name: /Open items/ }));
     const more = screen.getByRole("button", { name: "Show 1 more" });
     await expect.element(more).toBeVisible();
-    expect(screen.getByText("Request 4").elements()).toHaveLength(0);
-    await userEvent.click(more);
+    await expect.element(screen.getByText("2 alerts")).toBeVisible();
     await expect.element(screen.getByText("Request 4")).toBeVisible();
+    const secondAlert = screen.getByText("lab-worker-1 HGX worker node unhealthy");
+    expect(secondAlert.elements()).toHaveLength(0);
+    await userEvent.click(more);
+    await expect.element(secondAlert).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Show less" }));
     const clickedAt = state.now.getTime() + 3 * 60_000;
     using _clock = vi.spyOn(Date, "now").mockReturnValue(clickedAt);
@@ -415,7 +463,7 @@ describe("OpenItemsBoardButton", () => {
         environmentId: state.environmentId,
         archivedAt: null,
         deletedAt: null,
-        latestRun: { status: "completed" },
+        latestRun: { status: "completed", runId: "active" },
       },
     ];
     state.items = [
@@ -467,7 +515,11 @@ describe("OpenItemsBoardButton", () => {
       await expect
         .element(screen.getByRole("heading", { name: /Verify worker recovery/ }))
         .toBeVisible();
-      await expect.element(screen.getByText("Check the latest heartbeat.")).toBeVisible();
+      await expect.element(screen.getByText(/The worker recovered/)).toBeVisible();
+      await expect.element(screen.getByText(/Should we close this incident/)).toBeVisible();
+      expect(
+        screen.getByText(/Check the latest heartbeat|Stale run|Checking logs/).elements(),
+      ).toHaveLength(0);
       await userEvent.click(screen.getByRole("button", { name: "Review findings" }));
       expect(state.navigate).toHaveBeenCalledWith({
         to: "/$environmentId/$threadId",

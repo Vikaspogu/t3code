@@ -25,6 +25,7 @@ import {
   inboxAttention,
   isOpenItemUnseen,
   openItemPreview,
+  openItemRows,
   openItemDisplayTitle,
   matchOpenItemProject,
   OPEN_ITEM_SOURCE_NAMES,
@@ -321,6 +322,59 @@ describe("inbox attention", () => {
     expect(
       openItemDisplayTitle(item("Can you add an open item to work on tomorrow on the GPU report")),
     ).toBe("GPU report");
+  });
+
+  it("keeps worker alerts separate across Jira sites, machines, projects and incidents", () => {
+    const source = {
+      kind: "jira",
+      scheduledTaskId: slack.scheduledTaskId,
+      conversationKey: "OPS-1",
+      messageId: "issue",
+      url: "https://one.atlassian.net/browse/OPS-1",
+      excerpt: "Boot failure",
+    } as const;
+    const first = item("OPS-1", { title: "vteam-worker-node-1 HGX boot failed", source });
+    const second = item("OPS-2", {
+      title: "vteam-worker-node-1 HGX worker node unhealthy",
+      source: { ...source, conversationKey: "OPS-2" },
+    });
+    const otherHost = {
+      ...second,
+      source: { ...source, url: "https://two.atlassian.net/browse/OPS-2" },
+    };
+    const remote = { ...second };
+    const rows = openItemRows(
+      [
+        first,
+        otherHost,
+        remote,
+        { ...second, source: { ...source, conversationKey: "DEV-2" } },
+        { ...second, source: { ...source, titleEdited: true } },
+        { ...second, inProgressAt: iso(now) },
+        { ...second, title: "vteam-worker-node-1 upgrade HGX drivers" },
+        second,
+        { ...second, createdAt: iso(new Date(Date.parse(first.createdAt) - 48 * 3_600_000)) },
+      ],
+      now,
+      (entry) => EnvironmentId.make(entry === remote ? "home" : "work"),
+    );
+    expect(rows.map((row) => row.items.length)).toEqual([2, 1, 1, 1, 1, 1, 1, 1]);
+    expect(rows[0]?.items).toEqual([first, second]);
+  });
+
+  it("shows a source deadline in local time without changing unrelated evidence", () => {
+    const dueAt = "2026-12-27T00:00:00.000Z";
+    const excerpt = "Expires 2026-12-27T00:00:00Z. Created 2026-12-01T00:00:00Z.";
+    const task = item("Renew", { source: { ...slack, excerpt }, dueAt });
+    const deadline = new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(dueAt));
+    expect(openItemPreview(task)).toBe("Expires " + deadline + ". Created 2026-12-01T00:00:00Z.");
+    expect(openItemPreview({ ...task, attentionEvidence: excerpt })).toBe(openItemPreview(task));
+    expect(openItemPreview({ ...task, dueAt: null })).toBe(excerpt);
   });
 
   it("prefers the latest request and omits repeated titles and PDF receipt metadata", () => {
