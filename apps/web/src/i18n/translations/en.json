@@ -22153,6 +22153,66 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Added an Open item ", ["count"], " time"],
+        "other": ["Added Open items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to add an Open item ", ["count"], " time"],
+        "other": ["Tried to add Open items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listed Open items ", ["count"], " time"],
+        "other": ["Listed Open items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to list Open items ", ["count"], " time"],
+        "other": ["Tried to list Open items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Reported Open items ", ["count"], " time"],
+        "other": ["Reported Open items ", ["count"], " times"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to report Open items ", ["count"], " time"],
+        "other": ["Tried to report Open items ", ["count"], " times"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "Weekdays at 09:30",
   "e8077c880effb48e": "Click to hide account",
   "e80ac53c256085a3": "Files",

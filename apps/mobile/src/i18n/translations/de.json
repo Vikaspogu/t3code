@@ -13663,6 +13663,66 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open item ", ["count"], "-mal hinzugefügt"],
+        "other": ["Open items ", ["count"], "-mal hinzugefügt"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], "-mal ein Open item hinzuzufügen"],
+        "other": ["Versucht, ", ["count"], "-mal Open items hinzuzufügen"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open items ", ["count"], "-mal aufgelistet"],
+        "other": ["Open items ", ["count"], "-mal aufgelistet"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Open items ", ["count"], "-mal aufzulisten"],
+        "other": ["Versucht, Open items ", ["count"], "-mal aufzulisten"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open items ", ["count"], "-mal gemeldet"],
+        "other": ["Open items ", ["count"], "-mal gemeldet"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Open items ", ["count"], "-mal zu melden"],
+        "other": ["Versucht, Open items ", ["count"], "-mal zu melden"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Einige Anhänge konnten nicht kopiert werden. Verbinde dich erneut mit der Quellumgebung und kopiere sie noch einmal.",
   "e8026bc1ecebaeb9": "Werktags um 09:30",
   "e80ac53c256085a3": "Dateien",

@@ -72,6 +72,7 @@ import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import { OpenItemsToolkit } from "./toolkits/openItems/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
@@ -1467,6 +1468,193 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
       }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "offers t3_open_items_add and t3_open_items_list only to non-subagent clients while Open items is enabled",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registryContext = yield* Layer.build(layerSessionRegistry);
+        const registry = Context.get(registryContext, McpSessionRegistry.McpSessionRegistry);
+        const parentIssued = yield* registry.issue({
+          threadId: ThreadId.make("thread-open-items-parent"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+          subagent: false,
+        });
+        const childIssued = yield* registry.issue({
+          threadId: ThreadId.make("thread-open-items-child"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          capabilities: new Set(["orchestration"]),
+          subagent: true,
+        });
+        const parentToken = parentIssued.config.authorizationHeader.slice("Bearer ".length);
+        const childToken = childIssued.config.authorizationHeader.slice("Bearer ".length);
+        const cliScope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "openItemsCliToken",
+          thread: undefined,
+          client: { sessionId: "cli", label: "t3 open-items cli", access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const linkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "openItemsLinkedToken",
+          thread: undefined,
+          client: {
+            sessionId: "linked",
+            label: "linked peer",
+            access: "full-access",
+            linked: true,
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const settingsContext = yield* Layer.build(ServerSettings.layerTest());
+        const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
+        const openItemsTool = <Name extends keyof typeof OpenItemsToolkit.tools>(name: Name) => {
+          const predicate = Context.getOrUndefined(
+            OpenItemsToolkit.tools[name].annotations,
+            McpSchema.EnabledWhen,
+          );
+          const tool = Tool.make(name, {
+            parameters: Schema.Struct({ title: Schema.optionalKey(Schema.String) }),
+            success: Schema.Struct({ ok: Schema.Boolean }),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+            dependencies: [
+              McpInvocationContext.McpInvocationContext,
+              ThreadManagementService.ThreadManagementService,
+            ],
+          });
+          return predicate ? tool.annotate(McpSchema.EnabledWhen, predicate) : tool;
+        };
+        const OpenItemsVisibilityToolkit = Toolkit.make(
+          openItemsTool("t3_open_items_report"),
+          openItemsTool("t3_open_items_add"),
+          openItemsTool("t3_open_items_list"),
+        );
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              OpenItemsVisibilityToolkit,
+              McpToolAccess.toLayer(OpenItemsVisibilityToolkit, {
+                t3_open_items_report: McpToolAccess.actsAsCaller(() =>
+                  Effect.succeed({ ok: true }),
+                ),
+                t3_open_items_add: McpToolAccess.writes(() => Effect.succeed({ ok: true })),
+                t3_open_items_list: McpToolAccess.reads(() => Effect.succeed({ ok: true })),
+              }),
+            ),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(Layer.succeedContext(settingsContext)),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(Layer.succeedContext(registryContext)),
+          Layer.provide(
+            Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+              authenticate: (request) =>
+                Effect.succeed(
+                  request.headers.authorization === "Bearer openItemsCliToken"
+                    ? cliScope
+                    : request.headers.authorization === "Bearer openItemsLinkedToken"
+                      ? linkedScope
+                      : undefined,
+                ),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (token: string, method: string, params: object) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* response.text;
+            const messages = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return messages.find((message) => message.id === 2) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly structuredContent?: {
+                  readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                };
+              };
+              readonly error?: unknown;
+            };
+          });
+        const listed = (token: string) =>
+          rpc(token, "tools/list", {}).pipe(
+            Effect.map((body) => body.result?.tools?.map((tool) => tool.name)),
+          );
+        const addCall = (token: string) =>
+          rpc(token, "tools/call", {
+            name: "t3_open_items_add",
+            arguments: { title: "Follow up" },
+          });
+
+        expect((yield* settings.getSettings).openItemsEnabled).toBe(false);
+        for (const token of [parentToken, childToken]) {
+          expect(yield* listed(token)).toEqual(["t3_open_items_report"]);
+          expect(yield* addCall(token)).toMatchObject({
+            error: { code: -32602, message: "Tool 't3_open_items_add' not found" },
+          });
+        }
+        expect(yield* listed("openItemsCliToken")).toEqual([]);
+        expect(yield* addCall("openItemsCliToken")).toMatchObject({
+          error: { code: -32602, message: "Tool 't3_open_items_add' not found" },
+        });
+
+        yield* settings.updateSettings({ openItemsEnabled: true });
+        expect(yield* listed(parentToken)).toEqual(
+          expect.arrayContaining([
+            "t3_open_items_add",
+            "t3_open_items_list",
+            "t3_open_items_report",
+          ]),
+        );
+        expect(yield* listed("openItemsCliToken")).toEqual(
+          expect.arrayContaining(["t3_open_items_add", "t3_open_items_list"]),
+        );
+        expect(yield* listed("openItemsCliToken")).not.toContain("t3_open_items_report");
+        expect(yield* listed(childToken)).toEqual(["t3_open_items_report"]);
+        expect(yield* addCall(childToken)).toMatchObject({
+          error: { code: -32602, message: "Tool 't3_open_items_add' not found" },
+        });
+        expect(yield* listed("openItemsLinkedToken")).toEqual([]);
+        expect(yield* addCall("openItemsLinkedToken")).toMatchObject({
+          error: { code: -32602, message: "Tool 't3_open_items_add' not found" },
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect(

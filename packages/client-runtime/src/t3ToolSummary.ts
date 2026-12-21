@@ -1666,6 +1666,75 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "open-items-add": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Added an Open item ${{ count }} time`,
+                other: part`Added Open items ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to add an Open item ${{ count }} time`,
+                other: part`Tried to add Open items ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "open-items-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Listed Open items ${{ count }} time`,
+                other: part`Listed Open items ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to list Open items ${{ count }} time`,
+                other: part`Tried to list Open items ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "open-items-report": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Reported Open items ${{ count }} time`,
+                other: part`Reported Open items ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to report Open items ${{ count }} time`,
+                other: part`Tried to report Open items ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "theme-set": {
       const count = selected.length;
       label = done

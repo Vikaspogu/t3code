@@ -13678,6 +13678,66 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open item ajouté ", ["count"], " fois"],
+        "other": ["Open items ajoutés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d’ajout d’un Open item ", ["count"], " fois"],
+        "other": ["Tentative d’ajout d’Open items ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open items listés ", ["count"], " fois"],
+        "other": ["Open items listés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de listage des Open items ", ["count"], " fois"],
+        "other": ["Tentative de listage des Open items ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Open items signalés ", ["count"], " fois"],
+        "other": ["Open items signalés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de signalement des Open items ", ["count"], " fois"],
+        "other": ["Tentative de signalement des Open items ", ["count"], " fois"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Certaines pièces jointes n’ont pas pu être copiées. Reconnectez-vous à l’environnement source et copiez-les à nouveau.",
   "e8026bc1ecebaeb9": "En semaine à 09:30",
   "e80ac53c256085a3": "Fichiers",

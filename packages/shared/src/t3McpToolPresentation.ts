@@ -60,6 +60,9 @@ export type T3McpToolSummaryAction =
   | "widget-set"
   | "widget-list"
   | "widget-delete"
+  | "open-items-add"
+  | "open-items-list"
+  | "open-items-report"
   | "mcp-server-list"
   | "mcp-server-update"
   | "mcp-server-remove"
@@ -457,6 +460,12 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_widget_delete: tool(
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
+  ),
+  t3_open_items_add: tool(["Add", "Adding", "Added", "an Open item"], "open-items-add"),
+  t3_open_items_list: tool(["List", "Listing", "Listed", "Open items"], "open-items-list"),
+  t3_open_items_report: tool(
+    ["Report", "Reporting", "Reported", "Open items"],
+    "open-items-report",
   ),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
