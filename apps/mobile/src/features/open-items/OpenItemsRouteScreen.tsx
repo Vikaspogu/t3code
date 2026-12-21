@@ -1,6 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
+import { parseInlineMarkdown } from "@t3tools/client-runtime/composer-editor/rich-text";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  openItemWorkEvidence,
+  openItemWorkRef,
+} from "@t3tools/client-runtime/state/open-item-evidence";
 import {
   agentsWaiting,
   OPEN_ITEM_PRIORITY_ORDER,
@@ -13,7 +19,9 @@ import {
   openItemDueAtFromLocalDate,
   openItemLinkHost,
   openItemWatchSources,
+  openItemWorkNeedsAttention,
   openItemWorkStatus,
+  openItemWorkStatusLabel,
   type OpenItemWorkStatus,
   openItemSourceKey,
 } from "@t3tools/client-runtime/state/open-items";
@@ -22,6 +30,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { canExpandAgentRequest } from "@t3tools/client-runtime/state/thread-requests";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
@@ -47,6 +56,7 @@ import {
   type OpenItemSourceHealth,
   type OpenItemTransition,
   type OpenItemUpdateInput,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { use, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -75,7 +85,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { environmentThreadShells } from "../../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -98,6 +108,7 @@ import {
   openItemsSourceTasksAtom,
 } from "./open-items-state";
 import { OpenItemSourceMark } from "./OpenItemSourceMark";
+import { OpenItemAgentReply } from "./OpenItemAgentReply";
 import { OpenItemScanDetails } from "./OpenItemScanDetails";
 import { ChecklistEditor, ItemChecklist } from "./OpenItemChecklist";
 import { OpenItemMonitoring } from "./OpenItemMonitoring";
@@ -241,32 +252,150 @@ function CompactRow({
 }
 
 function WorkStatusLabel({ status }: { readonly status: OpenItemWorkStatus | null }) {
-  const gt = useGT();
+  const m = useMessages();
   if (status === null) return null;
-  const label =
-    status === "needs_approval"
-      ? gt`Needs approval`
-      : status === "needs_input"
-        ? gt`Needs answer`
-        : status === "failed"
-          ? gt`Agent failed`
-          : status === "working"
-            ? gt`Agent working`
-            : status === "needs_check"
-              ? gt`Check progress`
-              : gt`Ready for review`;
   const tone =
-    status === "needs_approval" || status === "needs_input" || status === "needs_check"
-      ? "text-warning-foreground"
-      : status === "failed"
-        ? "text-danger-foreground"
+    status === "failed"
+      ? "text-danger-foreground"
+      : openItemWorkNeedsAttention(status)
+        ? "text-warning-foreground"
         : status === "working"
           ? "text-adaptive-sky-800-300"
           : "text-primary-text";
   return (
     <Text textRole="caption" className={tone}>
-      {label}
+      {openItemWorkStatusLabel(status, m)}
     </Text>
+  );
+}
+
+function AgentRequestRow({
+  thread,
+  status,
+  sourceLabel,
+  isCurrent,
+  onOpen,
+}: {
+  readonly thread: EnvironmentThreadShell;
+  readonly status: OpenItemWorkStatus;
+  readonly sourceLabel: string;
+  readonly isCurrent: () => boolean;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const [sending, setSending] = useState(false);
+  const canExpand = canExpandAgentRequest(thread);
+  return (
+    <>
+      <CompactRow
+        title={thread.title}
+        sourceLabel={sourceLabel}
+        time={
+          <RelativeTime
+            timestamp={thread.pendingUserInputAt ?? thread.pendingApprovalAt ?? thread.updatedAt}
+          />
+        }
+        status={<WorkStatusLabel status={status} />}
+        onPress={canExpand ? () => setExpanded(true) : onOpen}
+      />
+      {expanded && canExpand ? (
+        <Sheet
+          title={thread.title}
+          expandedOnly
+          onClose={() => setExpanded(false)}
+          dismissDisabled={sending}
+        >
+          <SheetScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-4 px-5 pt-4"
+          >
+            <WorkStatusLabel status={status} />
+            <OpenItemAgentReply thread={thread} isCurrent={isCurrent} onSending={setSending} />
+            <Button
+              label={gt`Open thread`}
+              icon="text.bubble"
+              fullWidth
+              disabled={sending}
+              onPress={() => {
+                setExpanded(false);
+                onOpen();
+              }}
+            />
+          </SheetScrollView>
+        </Sheet>
+      ) : null}
+    </>
+  );
+}
+
+function reviewLineText(line: string) {
+  return parseInlineMarkdown(line)
+    .map((span) => span.text)
+    .join("");
+}
+
+function WorkReview({
+  item,
+  target,
+  thread,
+  excerpt,
+  onOpen,
+}: {
+  readonly item: OpenItem;
+  readonly target: ScopedThreadRef;
+  readonly thread: EnvironmentThreadShell;
+  readonly excerpt: string | null;
+  readonly onOpen: (url: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const turns = useAtomValue(environmentThreadDetails.visibleTurnItemsAtom(target));
+  const { headline, action, findings, links } = openItemWorkEvidence(
+    item,
+    target,
+    thread,
+    turns,
+    m,
+  );
+  return (
+    <View className="w-full gap-2">
+      <Text selectable textRole="headline">
+        {reviewLineText(headline) || gt`Open the work thread to review the agent’s response.`}
+      </Text>
+      {action ? (
+        <Text selectable textRole="body">
+          {reviewLineText(action)}
+        </Text>
+      ) : null}
+      {links.length > 0 ? (
+        <ListSection>
+          {links.map((link) => (
+            <ListActionRow
+              key={link.url}
+              icon="arrow.up.right"
+              label={link.label}
+              description={[link.status, new URL(link.url).host].filter(Boolean).join(" / ")}
+              onPress={() => onOpen(link.url)}
+            />
+          ))}
+        </ListSection>
+      ) : null}
+      {findings && findings !== headline ? (
+        <ItemSection title={gt`Full findings`} initiallyCollapsed>
+          <Text selectable textRole="body">
+            {findings}
+          </Text>
+        </ItemSection>
+      ) : null}
+      {excerpt ? (
+        <ItemSection title={gt`Original details`} initiallyCollapsed>
+          <Text selectable textRole="footnote" className="text-foreground-secondary">
+            {excerpt}
+          </Text>
+        </ItemSection>
+      ) : null}
+    </View>
   );
 }
 
@@ -432,6 +561,7 @@ function OpenItemRow({
   onStartAction,
   inProgress,
   workStatus,
+  workThread,
   needsReview,
   reviewLabel,
   priority,
@@ -442,7 +572,7 @@ function OpenItemRow({
   overdue,
   dueLabel,
   snoozedUntilLabel,
-  busy,
+  busy: updating,
   onUpdate,
   onDismiss,
   isCurrent,
@@ -459,6 +589,7 @@ function OpenItemRow({
   readonly onStartAction: (request: OpenItemActionRequest) => Promise<void>;
   readonly inProgress: boolean;
   readonly workStatus: OpenItemWorkStatus | null;
+  readonly workThread: EnvironmentThreadShell | undefined;
   readonly needsReview: boolean;
   readonly reviewLabel: string | null;
   readonly priority: ReturnType<ReturnType<typeof useInboxFilters>["priorityFor"]> | undefined;
@@ -478,6 +609,8 @@ function OpenItemRow({
   readonly workDescription: string | undefined;
 }) {
   const gt = useGT();
+  const [sending, setSending] = useState(false);
+  const busy = updating || sending;
   const canStart = useAtomValue(serverEnvironment.startOpenItemWork.permissionAtom(environmentId));
   const canUpdate = useAtomValue(serverEnvironment.updateOpenItem.permissionAtom(environmentId));
   const canDismiss = useAtomValue(serverEnvironment.deleteOpenItem.permissionAtom(environmentId));
@@ -501,6 +634,7 @@ function OpenItemRow({
   const [showMore, setShowMore] = useState(false);
   const [snooze, setSnooze] = useState<"presets" | "custom" | null>(null);
   const [showDetails, setShowDetails] = useState(false);
+  const review = workStatus === "finished" ? openItemWorkRef(item, environmentId) : null;
   const [editingChecklist, setEditingChecklist] = useState<{
     item: OpenItem;
     steps: readonly string[];
@@ -559,7 +693,11 @@ function OpenItemRow({
   const excerpt = pdf
     ? gt`Gmail PDF received ${{ time: formatTime(pdf.received) }} (part ${{ part: pdf.part }}).`
     : reminder.text;
-  const doneLabel = done ? gt`Reopen` : gt({ context: "button, mark an open item as done" })`Done`;
+  const doneLabel = done
+    ? gt`Reopen`
+    : review
+      ? gt`Done in T3`
+      : gt({ context: "button, mark an open item as done" })`Done`;
   const toggleDone = () => onUpdate({ status: done ? "open" : "done" });
   const openSource = (url: string) => {
     void Linking.openURL(url).catch(() => {
@@ -616,7 +754,8 @@ function OpenItemRow({
     if (workThreadId != null) {
       actions.push({
         id: "work-thread",
-        label: gt`Open work thread`,
+        label:
+          workThread && canExpandAgentRequest(workThread) ? gt`Open thread` : gt`Open work thread`,
         icon: "text.bubble",
         description:
           workStatus === "finished"
@@ -657,6 +796,7 @@ function OpenItemRow({
       actions.push({
         id: "completion",
         label: doneLabel,
+        ...(review && !done ? { description: gt`Done only closes this item in T3.` } : {}),
         icon: done ? "arrow.uturn.backward" : "checkmark.circle",
         onPress: toggleDone,
       });
@@ -844,7 +984,7 @@ function OpenItemRow({
           title={item.title}
           expandedOnly
           onClose={closeDetails}
-          dismissDisabled={!!editingChecklist && canEditChecklist}
+          dismissDisabled={sending || (!!editingChecklist && canEditChecklist)}
         >
           <SheetScrollView
             keyboardShouldPersistTaps="handled"
@@ -880,7 +1020,17 @@ function OpenItemRow({
                   {item.attentionEvidence ?? gt`Check-back due`}
                 </Text>
               ) : null}
-              {excerpt ? (
+              {review && workThread ? (
+                <WorkReview
+                  item={item}
+                  target={review}
+                  thread={workThread}
+                  excerpt={excerpt}
+                  onOpen={(url) => {
+                    if (!busy && isCurrent()) openSource(url);
+                  }}
+                />
+              ) : excerpt ? (
                 <Text selectable textRole="footnote" className="w-full text-foreground-secondary">
                   {excerpt}
                 </Text>
@@ -903,6 +1053,13 @@ function OpenItemRow({
                 />
               ) : null}
             </View>
+            {!snooze && !editingChecklist && workThread && canExpandAgentRequest(workThread) ? (
+              <OpenItemAgentReply
+                thread={workThread}
+                isCurrent={isCurrent}
+                onSending={setSending}
+              />
+            ) : null}
             {onPriority && priority && !snooze && !editingChecklist ? (
               <View className="gap-2">
                 <Text textRole="footnote" className="text-foreground-muted">{gt`Priority`}</Text>
@@ -1518,25 +1675,17 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         </View>
       ) : null}
       {waiting.length > 0 ? (
-        <ItemSection title={gt`Agents waiting`} count={waiting.length}>
-          {waiting.map(({ thread, reason }) => (
-            <CompactRow
+        <ItemSection title={gt`Agent requests`} count={waiting.length}>
+          {waiting.map(({ thread, status }) => (
+            <AgentRequestRow
               key={scopedThreadKey(thread.environmentId, thread.id)}
-              title={thread.title}
-              sourceLabel={SOURCE_LABEL.t3}
-              time={
-                <RelativeTime
-                  timestamp={
-                    thread.pendingUserInputAt ?? thread.pendingApprovalAt ?? thread.updatedAt
-                  }
-                />
+              thread={thread}
+              status={status}
+              sourceLabel={
+                selected === null ? inbox.hostName(thread.environmentId) : SOURCE_LABEL.t3
               }
-              status={
-                <Text textRole="caption" className="text-warning-foreground">
-                  {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
-                </Text>
-              }
-              onPress={() =>
+              isCurrent={isCurrent}
+              onOpen={() =>
                 openThread({ environmentId: thread.environmentId, threadId: thread.id })
               }
             />
@@ -1591,6 +1740,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
                   isCurrent={isCurrent}
                   inProgress={isOpenItemInProgress(item, now)}
                   workStatus={workStatusOf(item)}
+                  workThread={workThread}
                   needsReview={groups.needsReview.has(item)}
                   reviewLabel={inbox.reviewLabel(item)}
                   priority={preferences.has(environmentId) ? priorities.get(item) : undefined}

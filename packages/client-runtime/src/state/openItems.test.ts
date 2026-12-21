@@ -1,8 +1,20 @@
 // oxlint-disable effecttsgo/global-date -- Assert against the runtime’s local calendar and time zone.
-import { EnvironmentId, OpenItemId, ScheduledTaskId, type OpenItem } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  OpenItemId,
+  RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  ThreadId,
+  type OpenItem,
+} from "@t3tools/contracts";
 import { mSource } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { presentThreadShell } from "./models.ts";
+import { v2MessageRow, v2Now, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { openItemEvidenceUrl, openItemWorkEvidence, openItemWorkRef } from "./openItemEvidence.ts";
+import { threadListStatusMessage } from "./threadStatus.ts";
 import {
   agentsWaiting,
   getOpenItemRelationships,
@@ -335,6 +347,142 @@ describe("open items", () => {
     );
   });
 
+  it("labels completed Open Items work for review without relabeling ordinary completions", () => {
+    const work = presentThreadShell(EnvironmentId.make("work"), {
+      ...v2ThreadShell,
+      id: ThreadId.make("open-item-work:agent"),
+      status: "completed",
+      latestRunId: RunId.make("review"),
+    });
+    expect(threadListStatusMessage("ready", work)).toBe("Ready for review");
+    expect(threadListStatusMessage("ready", { ...work, id: v2ThreadShell.id })).toBeUndefined();
+    expect(threadListStatusMessage("ready", { ...work, latestRun: null })).toBeUndefined();
+  });
+
+  it("keeps a local final result and matching check snapshot while excluding unsafe links", () => {
+    for (const url of [
+      "http://example.org",
+      "https://u:p@example.org",
+      "https://example.org/\n",
+      "https://example.org\\@host",
+    ]) {
+      expect(openItemEvidenceUrl(url)).toBeNull();
+    }
+    const runId = RunId.make("result");
+    const environmentId = EnvironmentId.make("work");
+    const url = "https://github.com/acme/worker/pull/42";
+    const stamp = now.toISOString();
+    const thread = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      status: "completed",
+      latestRunId: runId,
+      pullRequests: [
+        {
+          host: "github.com",
+          repository: "acme/worker",
+          number: 42,
+          url,
+          linkedAt: stamp,
+          source: "manual",
+          stack: null,
+          snapshot: {
+            state: "open",
+            title: "Fix",
+            headBranch: "fix",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: stamp,
+            syncedAt: stamp,
+            checksState: "passing",
+            reviewDecision: "approved",
+          },
+        },
+      ],
+    });
+    const task = item("check", { workThreadId: thread.id });
+    const ref = openItemWorkRef(task, environmentId);
+    const row = v2MessageRow("Report", 1);
+    if (row.item.type !== "user_message") throw new Error("Expected a message");
+    const answer = {
+      ...row.item,
+      type: "assistant_message" as const,
+      runId,
+      streaming: false,
+      phase: "final_answer" as const,
+      text: "Recovered.\n\nClose the incident?",
+    };
+    const turns = [
+      { ...row, item: answer },
+      { ...row, item: { ...answer, text: "Old", runId: RunId.make("prior") } },
+      { ...row, item: { ...answer, text: "Transient", phase: "commentary" as const } },
+    ];
+    expect(openItemWorkEvidence(task, ref, thread, turns, mSource)).toMatchObject({
+      headline: "Recovered.",
+      action: "Close the incident?",
+      findings: answer.text,
+      links: [{ url, status: "Open / Checks passing / Approved" }],
+    });
+    const repeated = { ...answer, text: "Proceed?\nChecks passed.\nProceed?" };
+    expect(
+      openItemWorkEvidence(task, ref, thread, [{ ...row, item: repeated }], mSource),
+    ).toMatchObject({ headline: "Proceed?", action: "", findings: repeated.text });
+    expect(
+      openItemWorkEvidence(
+        task,
+        ref,
+        { ...thread, environmentId: EnvironmentId.make("another") },
+        turns,
+        mSource,
+      ),
+    ).toMatchObject({
+      findings: "",
+      links: [],
+    });
+  });
+
+  it("distinguishes blocked questions, async replies and waits on other agents", () => {
+    const environment = EnvironmentId.make("questions");
+    const run = RunId.make("active");
+    const running = {
+      ...v2ThreadShell,
+      status: "running" as const,
+      latestRunId: run,
+      activeRunId: run,
+    };
+    const waiting = openItemWorkStatus(
+      presentThreadShell(environment, {
+        ...running,
+        blockedOnThreadWait: true,
+      }),
+    );
+    expect(waiting).toBe("waiting_on_other");
+    expect(openItemWorkNeedsAttention(waiting)).toBe(false);
+
+    for (const [blocking, expected] of [
+      [true, "blocked"],
+      [false, "reply_requested"],
+      [undefined, "needs_input"],
+    ] as const) {
+      const thread = presentThreadShell(environment, {
+        ...running,
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("question"),
+          kind: "user_input",
+          createdAt: v2Now,
+          blocking,
+          userOnly: true,
+        },
+      });
+      const requests = agentsWaiting([thread], now);
+      expect(requests.map((request) => request.status)).toEqual([expected]);
+      expect(openItemWorkStatus(thread, true)).toBe(expected);
+      expect(openItemWorkNeedsAttention(expected)).toBe(true);
+      expect(openItemWorkStatus({ ...thread, pendingSubagentRequest: "approval" })).toBe(
+        "needs_approval",
+      );
+    }
+  });
+
   it("lists threads waiting on an approval or an answer, longest wait first", () => {
     const now = local(2026, 3, 10, 12);
     const thread = (
@@ -386,18 +534,18 @@ describe("open items", () => {
       now,
     );
 
-    expect(waiting.map(({ thread, reason }) => [thread.title, reason])).toEqual([
-      ["approval", "approval"],
-      ["answer", "input"],
-      ["woke", "input"],
-      ["subagent", "input"],
-      ["asked again", "input"],
+    expect(waiting.map(({ thread, status }) => [thread.title, status])).toEqual([
+      ["approval", "needs_approval"],
+      ["answer", "needs_input"],
+      ["woke", "needs_input"],
+      ["subagent", "needs_input"],
+      ["asked again", "needs_input"],
     ]);
     expect(
       agentsWaiting([thread("subagent approval", { pendingSubagentRequest: "approval" })], now).map(
-        ({ reason }) => reason,
+        ({ status }) => status,
       ),
-    ).toEqual(["approval"]);
+    ).toEqual(["needs_approval"]);
     // A rename bumps `updatedAt`; the wait order still follows when the question was asked.
     expect(
       agentsWaiting(

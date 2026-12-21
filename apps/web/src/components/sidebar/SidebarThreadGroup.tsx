@@ -105,7 +105,7 @@ function resolveHeadingStatus(
   members: readonly Thread[],
   localLastVisitedAtById: Readonly<Record<string, string>>,
 ) {
-  let best: { status: ThreadListStatus; unread: boolean; goal: boolean; rank: number } | null =
+  let best: { status: ThreadListStatus; unread: boolean; thread: Thread; rank: number } | null =
     null;
   for (const thread of members) {
     const lastVisitedAt = resolveThreadLastVisitedAt(
@@ -118,7 +118,7 @@ function resolveHeadingStatus(
     const rank =
       status === "ready" ? (unread ? UNREAD_DONE_RANK : undefined) : HEADING_STATUS_RANK[status];
     if (rank !== undefined && (best === null || rank < best.rank)) {
-      best = { status, unread, goal: thread.goal?.status === "active", rank };
+      best = { status, unread, thread, rank };
     }
   }
   return best;
@@ -317,7 +317,7 @@ export function SidebarThreadGroup(props: {
     ? resolveHeadingStatus(members, localLastVisitedAtById)
     : null;
   const status = headingStatus
-    ? resolveThreadStatusPresentation(gt, { ...headingStatus, woke: false })
+    ? resolveThreadStatusPresentation(gt, m, { ...headingStatus, woke: false })
     : null;
   const pullRequestCount = threadGroupPullRequestCount(members);
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;

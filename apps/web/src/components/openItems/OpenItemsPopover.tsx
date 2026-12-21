@@ -4,7 +4,7 @@ import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpRightIcon, BotIcon, ClockIcon, InboxIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, ClockIcon, InboxIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { getFormattingLocale } from "../../i18n/runtime";
@@ -26,6 +26,7 @@ import { Badge } from "../ui/badge";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
+import { OpenItemAgentRequest } from "./OpenItemAgentRequest";
 import { OpenItemAddForm } from "./OpenItemAddForm";
 import {
   OpenItemsOverview,
@@ -292,25 +293,14 @@ function QuickLook({
         <p role="alert">{openItems.error ?? gt`Open items is unavailable`}</p>
       ) : null}
       {inbox.count > 0 && <OpenItemsOverview inbox={inbox} />}
-      {waiting.slice(0, expanded ? undefined : 3).map(({ thread, reason }) => (
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-2 rounded-lg py-1 text-start hover:bg-accent"
+      {waiting.slice(0, expanded ? undefined : 3).map(({ thread, status }) => (
+        <OpenItemAgentRequest
           key={JSON.stringify([thread.environmentId, thread.id])}
-          onClick={() => {
-            onLeave();
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
-            });
-          }}
-        >
-          <BotIcon aria-hidden className="size-4 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{thread.title}</span>
-          <Badge size="sm" variant="warning">
-            {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
-          </Badge>
-        </button>
+          thread={thread}
+          status={status}
+          now={now}
+          onLeave={onLeave}
+        />
       ))}
       {lead ? (
         <section className="grid min-w-0 grid-cols-1 gap-2">

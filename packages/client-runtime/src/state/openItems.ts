@@ -18,6 +18,13 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { effectiveSnoozed, type ThreadSnoozeShell } from "./threadSettled.ts";
+import {
+  type AgentRequestInput,
+  type AgentRequestStatus,
+  resolveAgentRequestStatus,
+  THREAD_WORK_MESSAGES,
+  waitsOnAnotherThread,
+} from "./threadStatus.ts";
 
 // Only a loaded, unpinned preference (null) may include more than one environment.
 export function openItemsEnvironmentIds(
@@ -81,26 +88,32 @@ export function openItemWatchSources(
 export type OpenItemDueState = "overdue" | "due_soon" | "later" | "none";
 
 export type OpenItemWorkStatus =
+  | AgentRequestStatus
   | "needs_check"
-  | "needs_approval"
-  | "needs_input"
   | "failed"
   | "working"
+  | "waiting_on_other"
   | "finished";
 
-export type OpenItemWorkThreadInput = Pick<
-  EnvironmentThreadShell,
-  | "archivedAt"
-  | "deletedAt"
-  | "hasPendingApprovals"
-  | "hasPendingUserInput"
-  | "pendingSubagentRequest"
-  | "latestRun"
-  | "runtime"
-  | "remoteWorking"
-> & {
-  readonly pendingBackgroundTasks?: EnvironmentThreadShell["pendingBackgroundTasks"] | undefined;
-};
+const WORK_STATUS_MESSAGES = {
+  ...THREAD_WORK_MESSAGES,
+  needs_approval: msg("Needs approval"),
+  needs_input: msg("Needs an answer"),
+  needs_action: msg("Needs you"),
+  needs_check: msg("Check progress"),
+  failed: msg("Agent failed"),
+  working: msg("Working"),
+} satisfies Record<OpenItemWorkStatus, string>;
+
+export function openItemWorkStatusLabel(status: OpenItemWorkStatus, m: M) {
+  return m(WORK_STATUS_MESSAGES[status]);
+}
+
+export type OpenItemWorkThreadInput = AgentRequestInput &
+  Pick<
+    EnvironmentThreadShell,
+    "archivedAt" | "deletedAt" | "latestRun" | "runtime" | "remoteWorking" | "blockedOnThreadWait"
+  >;
 
 export interface OpenItemGroups {
   readonly needsMe: ReadonlyArray<OpenItem>;
@@ -139,12 +152,8 @@ export function openItemWorkStatus(
   if (thread == null || thread.archivedAt !== null || thread.deletedAt !== null) {
     return linked ? "needs_check" : null;
   }
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-    return "needs_approval";
-  }
-  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return "needs_input";
-  }
+  const request = resolveAgentRequestStatus(thread);
+  if (request !== null) return request;
   const active = threadRuntimeIsActive(thread.runtime);
   const holdingBackgroundWork =
     thread.runtime?.status === "idle" &&
@@ -155,6 +164,7 @@ export function openItemWorkStatus(
   ) {
     return "failed";
   }
+  if (waitsOnAnotherThread(thread)) return "waiting_on_other";
   if (active || holdingBackgroundWork || thread.remoteWorking === true) {
     return "working";
   }
@@ -166,10 +176,10 @@ export function openItemWorkStatus(
 
 export function openItemWorkNeedsAttention(status: OpenItemWorkStatus | null): boolean {
   return (
-    status === "needs_approval" ||
-    status === "needs_input" ||
-    status === "failed" ||
-    status === "needs_check"
+    status !== null &&
+    status !== "working" &&
+    status !== "waiting_on_other" &&
+    status !== "finished"
   );
 }
 
@@ -430,28 +440,29 @@ export function nextOpenItemsBoundary(items: ReadonlyArray<OpenItem>, now: Date)
   return new Date(next);
 }
 
-export type AgentWaitingReason = "approval" | "input";
-
 type AgentWaitingInput = ThreadSnoozeShell &
+  AgentRequestInput &
   Pick<
     EnvironmentThreadShell,
     "archivedAt" | "deletedAt" | "updatedAt" | "pendingUserInputAt" | "pendingApprovalAt"
   >;
 
-/** Threads whose agent waits on an approval or an answer, longest wait first. Never stored. */
+interface WaitingAgent<T> {
+  readonly thread: T;
+  readonly status: AgentRequestStatus;
+}
+
+/** Outstanding agent requests, oldest first. Never stored. */
 export function agentsWaiting<T extends AgentWaitingInput>(
   threads: ReadonlyArray<T>,
   now: Date,
-): ReadonlyArray<{ readonly thread: T; readonly reason: AgentWaitingReason }> {
-  const waiting: Array<{ readonly thread: T; readonly reason: AgentWaitingReason }> = [];
+): ReadonlyArray<WaitingAgent<T>> {
+  const waiting: Array<WaitingAgent<T>> = [];
+  const clock = { now: now.toISOString() };
   for (const thread of threads) {
     if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
-    if (effectiveSnoozed(thread, { now: now.toISOString() })) continue;
-    if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-      waiting.push({ thread, reason: "approval" });
-    } else if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-      waiting.push({ thread, reason: "input" });
-    }
+    const status = resolveAgentRequestStatus(thread);
+    if (status !== null && !effectiveSnoozed(thread, clock)) waiting.push({ thread, status });
   }
   // Sort by when the wait began, not the last update: a rename must not reorder the list.
   const waitingSince = (thread: AgentWaitingInput) =>

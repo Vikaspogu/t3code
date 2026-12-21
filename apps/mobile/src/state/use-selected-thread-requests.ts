@@ -68,6 +68,26 @@ const userInputDraftsByRequestKeyAtom = Atom.make<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
 
+// Resolving a question from another screen would discard its chat edits and attachments.
+export function hasUserInputDraft(
+  get: Atom.AtomContext,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: RuntimeRequestId,
+  questionId: string,
+) {
+  const key = userInputDraftKey(environmentId, threadId, requestId);
+  const attachmentKey = questionAttachmentDraftKey(environmentId, threadId, requestId, questionId);
+  const drafts = questionAttachmentDraftsAtom(
+    questionAttachmentDraftPrefix(environmentId, threadId),
+  );
+  return (
+    !!get(userInputDraftsByRequestKeyAtom)[key] ||
+    (get(questionAttachmentPreparationAtom)[attachmentKey] ?? 0) > 0 ||
+    (get(drafts)[attachmentKey]?.attachments.length ?? 0) > 0
+  );
+}
+
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(
   drafts: Record<string, PendingUserInputDraftAnswer> | undefined,

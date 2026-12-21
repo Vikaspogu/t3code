@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ThreadId, type OpenItemWorkState } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { act, use, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -56,6 +57,12 @@ const checklistsEnabled = Atom.make(false).pipe(Atom.keepAlive);
 const agentStatus = Atom.make<"failed" | "completed" | "approval" | null>(null).pipe(
   Atom.keepAlive,
 );
+const questionId = Atom.make<string | null>(null).pipe(Atom.keepAlive);
+const mayAnswer = Atom.make(true).pipe(Atom.keepAlive);
+const reviewerInstalled = Atom.make(true);
+const hasChatDraft = Atom.make(false).pipe(Atom.keepAlive);
+const detailError = Atom.make<string | null>(null).pipe(Atom.keepAlive);
+const detailStatus = Atom.make("live").pipe(Atom.keepAlive);
 const sourceTasksStale = Atom.make(false).pipe(Atom.keepAlive);
 const mayAdd = Atom.make(true).pipe(Atom.keepAlive);
 const withWork = Atom.make(false).pipe(Atom.keepAlive);
@@ -77,6 +84,7 @@ const { filesId, giteaId } = vi.hoisted(() => ({
   giteaId: "19bf367a-79f9-434a-b302-bd8c941dad7f",
 }));
 const openThread = vi.hoisted(() => vi.fn());
+const reply = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
 const saveInbox = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
 const scan = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
 const removeItem = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
@@ -233,6 +241,7 @@ vi.mock("../../state/preferences", async () => {
   return {
     mobilePreferencesAtom: Atom.make((get) => AsyncResult.success(get(preferences))),
     saveMobilePreferences: { preferences: true },
+    sidebarPinnedStatusEnabledAtom: Atom.make(true),
   };
 });
 vi.mock("../../state/presentation", async () => {
@@ -244,11 +253,96 @@ vi.mock("../../state/presentation", async () => {
     ]),
   };
 });
+vi.mock("../../state/session", () => ({
+  environmentSession: { sessionStateAtom: () => mayAnswer },
+  sessionHasScope: (allowed: boolean) => allowed,
+}));
+vi.mock("../../state/shell", () => ({
+  environmentShell: { statusAtom: () => Atom.make("live") },
+}));
+vi.mock("../../state/use-selected-thread-requests", () => ({
+  hasUserInputDraft: (get: Atom.AtomContext) => get(hasChatDraft),
+}));
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
+  const questionThread = Atom.make((get) => {
+    const id = get(questionId);
+    return id === null
+      ? null
+      : {
+          id: "same",
+          title: "Choose version",
+          environmentId: "home",
+          hasPendingUserInput: true,
+          source: { pendingRuntimeRequest: { id, kind: "user_input", blocking: false } },
+          archivedAt: null,
+          deletedAt: null,
+          updatedAt: new Date(0).toISOString(),
+        };
+  });
+  const detail = Atom.make((get) => {
+    const id = get(questionId);
+    return {
+      environmentId: "home",
+      projection: {
+        thread: { id: "same", providerInstanceId: "reviewer", archivedAt: null, deletedAt: null },
+        providerThreads: [],
+        providerSessions: [],
+        runtimeRequests: [
+          {
+            id,
+            kind: "user_input",
+            status: "pending",
+            responseCapability: { type: "message" },
+            createdAt: DateTime.makeUnsafe(0),
+          },
+        ],
+        turnItems: [
+          {
+            type: "user_input_request",
+            requestId: id,
+            responseMode: "message",
+            questions: [
+              {
+                id: "version",
+                question: "Which version?",
+                header: "Version",
+                options: [{ label: "Latest", value: "v2", description: "Stable" }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+  });
+  const turns = Atom.family((environmentId: string) =>
+    Atom.make([
+      {
+        visibility: "local",
+        item: {
+          threadId: "same",
+          runId: "finished",
+          type: "assistant_message",
+          status: "completed",
+          text: "**" + environmentId + " findings**\nFull analysis\nProceed with `app__test`?",
+        },
+      },
+    ]),
+  );
   return {
+    threadEnvironment: { respondToUserInput: { run: reply } },
+    environmentThreadDetails: {
+      quietThreadAtom: () => detail,
+      errorAtom: () => detailError,
+      statusAtom: () => detailStatus,
+      visibleTurnItemsAtom: ({ environmentId }: { environmentId: string }) => turns(environmentId),
+    },
     environmentThreadShells: {
+      threadShellAtom: () => questionThread,
+      quietThreadShellAtom: () => questionThread,
       threadShellsAtom: Atom.make((get) => {
+        const thread = get(questionThread);
+        if (thread) return [thread];
         const status = get(agentStatus);
         return status
           ? ["work", "home"].map((environmentId) => ({
@@ -259,29 +353,39 @@ vi.mock("../../state/threads", async () => {
               deletedAt: null,
               updatedAt: new Date(0).toISOString(),
               hasPendingApprovals: environmentId === "home" && status === "approval",
-              latestRun: { status: environmentId === "home" ? status : "completed" },
+              latestRun: {
+                runId: "finished",
+                status: environmentId === "home" ? status : "completed",
+              },
+              issues: [
+                { displayKey: "ABC-42", url: "https://" + environmentId + ".example.org/ABC-42" },
+              ],
               runtime: null,
             }))
           : [];
       }),
-      visibleThreadShellsAtom: Atom.make((get) =>
-        Array.from({ length: get(counts).agents }, (_, id) => ({
-          id: String(id),
-          title: "Review approval",
-          environmentId: "home",
-          hasPendingApprovals: true,
-          archivedAt: null,
-          deletedAt: null,
-          updatedAt: new Date(0).toISOString(),
-        })),
-      ),
+      visibleThreadShellsAtom: Atom.make((get) => {
+        const thread = get(questionThread);
+        return thread
+          ? [thread]
+          : Array.from({ length: get(counts).agents }, (_, id) => ({
+              id: String(id),
+              title: "Review approval",
+              environmentId: "home",
+              hasPendingApprovals: true,
+              source: { pendingRuntimeRequest: null },
+              archivedAt: null,
+              deletedAt: null,
+              updatedAt: new Date(0).toISOString(),
+            }));
+      }),
     },
   };
 });
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const { DEFAULT_SERVER_SETTINGS } = await import("@t3tools/contracts");
-  const config = Atom.make({
+  const config = Atom.make((get) => ({
     settings: {
       ...DEFAULT_SERVER_SETTINGS,
       providerInstances: { reviewer: { driver: "hermes", enabled: true } },
@@ -291,13 +395,13 @@ vi.mock("../../state/server", async () => {
         instanceId: "reviewer",
         driver: "hermes",
         enabled: true,
-        installed: true,
+        installed: get(reviewerInstalled),
         auth: { status: "authenticated" },
         status: "ready",
         models: [{ slug: "review-model", name: "Review", isDefault: true }],
       },
     ],
-  });
+  }));
   const allowed = Atom.make(true);
   const history = Atom.make(
     AsyncResult.success({
@@ -701,6 +805,81 @@ function mountInbox(initialStatus: "online" | "loading" = "online") {
     },
   };
 }
+
+it("retries a scoped answer only on explicit send and drops edits when the agent asks again", async () => {
+  using screen = mountInbox();
+  const { registry, container, press, button, input, type } = screen;
+  act(() => {
+    registry.set(withWork, true);
+    registry.set(questionId, "first");
+  });
+  expect(container.textContent).not.toContain("Which version?");
+  await press("Choose version");
+  expect(container.textContent).toContain("Which version?");
+  expect(button("Send reply").disabled).toBe(true);
+  await press("Latest");
+  act(() => registry.set(reviewerInstalled, false));
+  expect(container.textContent).toContain("Provider unavailable");
+  expect(container.textContent).not.toContain("Send reply");
+  act(() => registry.set(reviewerInstalled, true));
+  expect(reply).not.toHaveBeenCalled();
+  reply.mockResolvedValueOnce({ _tag: "Failure" });
+  await press("Send reply");
+  expect(reply).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { threadId: "same", requestId: "first", answers: { version: "v2" } },
+  });
+  expect(button("Send reply").disabled).toBe(false);
+  type("Your answer", "Older release");
+  act(() => registry.set(questionId, "second"));
+  expect(input("Your answer").value).toBe("");
+  expect(button("Send reply").disabled).toBe(true);
+  type("Your answer", "Use the beta");
+  act(() => registry.set(hasChatDraft, true));
+  expect(container.textContent).not.toContain("Send reply");
+  act(() => {
+    registry.set(hasChatDraft, false);
+    registry.set(detailError, "disconnected");
+  });
+  expect(container.textContent).toContain("Open the thread to respond.");
+  act(() => registry.set(detailError, null));
+  act(() => registry.set(detailStatus, "cached"));
+  expect(container.textContent).not.toContain("Send reply");
+  act(() => {
+    registry.set(detailStatus, "live");
+    registry.set(mayAnswer, false);
+  });
+  expect(container.textContent).not.toContain("Send reply");
+  expect(reply).toHaveBeenCalledOnce();
+  act(() => registry.set(mayAnswer, true));
+  const result = Promise.withResolvers<{ _tag: string }>();
+  reply.mockReturnValueOnce(result.promise);
+  const send = button("Send reply");
+  act(() => {
+    send.click();
+    send.click();
+  });
+  expect(reply).toHaveBeenCalledTimes(2);
+  expect(reply).toHaveBeenLastCalledWith({
+    environmentId: "home",
+    input: { threadId: "same", requestId: "second", answers: { version: "Use the beta" } },
+  });
+  expect(button("Send reply").disabled).toBe(true);
+  await act(async () => result.resolve({ _tag: "Success" }));
+  expect(container.textContent).not.toContain("Send reply");
+  await press("Open thread");
+  expect(openThread).toHaveBeenLastCalledWith({ environmentId: "home", threadId: "same" });
+  openThread.mockClear();
+  const now = new Date(0).toISOString();
+  act(() => {
+    registry.set(questionId, "linked");
+    registry.set(trip, { updatedAt: now, inProgressAt: now, workThreadId: "same" });
+  });
+  expect(container.textContent).not.toContain("Choose version");
+  await press("Check reservation");
+  expect(container.querySelector("section")?.textContent).toContain("Which version?");
+  expect(button("Send reply").disabled).toBe(true);
+});
 
 it("keeps item history separate from explicit, single-environment lookups and confirmed capture", async () => {
   using screen = mountInbox();
@@ -1344,6 +1523,24 @@ it("opens the owning work thread even with a partial shell and never resubmits w
   expect(container.textContent).toContain("Agent failed");
   act(() => registry.set(agentStatus, "completed"));
   expect(container.textContent).toContain("Ready for review");
+  act(() => registry.set(inboxEnabled, true));
+  await press("Check reservation");
+  const detail = () => container.querySelector("section")?.textContent;
+  expect(detail()).toContain("home findings");
+  expect(detail()).toContain("Proceed with app__test?");
+  expect(detail()).not.toContain("**");
+  expect(detail()).not.toContain("work findings");
+  expect(detail()).not.toContain("Full analysis");
+  await press("Full findings");
+  expect(detail()).toContain("Full analysis");
+  await press("ABC-42");
+  expect(openURL).toHaveBeenLastCalledWith("https://home.example.org/ABC-42");
+  await press("Done in T3");
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "home",
+    input: { id: "trip", status: "done" },
+  });
+  update.mockClear();
   act(() => {
     registry.set(trip, { updatedAt, workRevision: "pending" });
     registry.set(recoveredWork, true);

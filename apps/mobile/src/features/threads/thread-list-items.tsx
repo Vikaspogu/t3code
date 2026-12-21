@@ -42,7 +42,10 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  threadListStatusMessage,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -323,13 +326,18 @@ function ThreadListDuration(props: {
 /** The status a row with `status` shows, or undefined when it shows none. */
 export function threadRowStatusLabel(
   status: ThreadListStatus,
-  options: { readonly goalActive: boolean; readonly unread: boolean },
+  options: {
+    readonly goalActive: boolean;
+    readonly unread: boolean;
+    readonly message?: string | undefined;
+  },
 ): StatusLabel | undefined {
-  const label = STATUS_LABEL_BY_STATUS[status];
+  const label = STATUS_LABEL_BY_STATUS[status] ?? (options.unread ? DONE_STATUS_LABEL : undefined);
+  if (label && options.message) return { ...label, label: options.message };
   if (label && status === "working" && options.goalActive) {
     return { ...label, label: msg({ context: "thread status, working toward a goal" })`Goal` };
   }
-  return label ?? (options.unread ? DONE_STATUS_LABEL : undefined);
+  return label;
 }
 
 export type ThreadRowStatusValue =
@@ -1805,8 +1813,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
+  const statusMessage = threadListStatusMessage(status, thread);
   const statusEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
+    message: statusMessage,
     // A completion read from rows that are still checking in can be old news.
     unread: isUnread && !syncing,
   });
@@ -1814,17 +1824,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
-  const compactPinnedReason = !props.compactPinnedPreview
-    ? null
-    : status === "failed"
-      ? gt`agent stopped`
-      : status === "approval"
-        ? gt`approval needed`
-        : status === "input" || status === "request" || status === "limited"
-          ? gt`input needed`
-          : isUnread
-            ? gt`new result`
-            : null;
+  const compactPinnedReason =
+    !props.compactPinnedPreview || statusMessage
+      ? null
+      : status === "failed"
+        ? gt`agent stopped`
+        : status === "approval"
+          ? gt`approval needed`
+          : status === "input" || status === "request" || status === "limited"
+            ? gt`input needed`
+            : isUnread
+              ? gt`new result`
+              : null;
   const recede = shouldRecedeThreadListRow({
     status,
     isUnread,

@@ -1,4 +1,8 @@
 import {
+  openItemEvidenceUrl,
+  openItemWorkRef,
+} from "@t3tools/client-runtime/state/open-item-evidence";
+import {
   isOpenItemInProgress,
   openItemReminder,
   openItemDueAtFromLocalDate,
@@ -42,7 +46,7 @@ import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
 import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
-import { useProjects } from "../../state/entities";
+import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { formatDateTimeTimestamp } from "../../timestampFormat";
@@ -74,9 +78,10 @@ import {
   type OpenItemTitleEdit,
   OpenItemTitleEditor,
   OpenItemWorkFindings,
-  OpenItemWorkStatusBadge,
+  OpenItemWorkStatusLabel,
 } from "./OpenItemsShared";
 import { useRepeatLabels } from "./OpenItemCommitment";
+import { LinkedAgentReply } from "./OpenItemAgentRequest";
 import { OpenItemChecklistPanel } from "./OpenItemChecklistPanel";
 import { OpenItemFollowUp } from "./OpenItemFollowUp";
 import { OpenItemRelationships } from "./OpenItemRelationships";
@@ -138,6 +143,9 @@ export function OpenItemDetailPane({
     () => new Set(),
   );
   const sourceActions = useOpenItemSourceActions(item, environmentId);
+  const requestThread = useQuietThreadShell(
+    workStatus && workStatus !== "finished" ? openItemWorkRef(item, environmentId) : null,
+  );
   const moreRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const [panel, setPanel] = useState<"link" | "follow-up" | null>(null);
@@ -157,7 +165,7 @@ export function OpenItemDetailPane({
       : item.source
         ? OPEN_ITEM_SOURCE_NAMES[item.source.kind]
         : null;
-  const externalUrl = item.source?.url ?? null;
+  const externalUrl = openItemEvidenceUrl(item.source?.url);
   const linkHost = openItemLinkHost(item);
   const pdf = sourceActions.pdfReceipt;
   const reminder = openItemReminder(pdf ? null : item.source);
@@ -259,7 +267,7 @@ export function OpenItemDetailPane({
     <>
       <OpenItemSourceIcon source={item.source?.kind ?? null} className="size-3.5 shrink-0" />
       <span className="truncate">{sourceName ?? gt`T3 agent`}</span>
-      {item.source?.kind === "jira" && title !== item.title && (
+      {item.source?.kind === "jira" && title !== item.title && !showFindings && (
         <span className="max-w-1/3 truncate">{item.source.conversationKey}</span>
       )}
       {linkHost !== null ? <span className="truncate">{linkHost}</span> : null}
@@ -311,7 +319,7 @@ export function OpenItemDetailPane({
                 }
               >
                 <CheckIcon aria-hidden />
-                {gt`Done`}
+                {showFindings ? gt`Done in T3` : gt`Done`}
               </Button>
               {item.archivedAt ? (
                 monitoringHealth ? (
@@ -480,7 +488,6 @@ export function OpenItemDetailPane({
             <TooltipPopup>{gt`Machine: ${{ machine: hostLabel }}`}</TooltipPopup>
           </Tooltip>
         ) : null}
-        {inProgress && workStatus != null ? <OpenItemWorkStatusBadge status={workStatus} /> : null}
         {pdf && !snoozed ? <Badge size="sm" variant="info">{gt`Pending import`}</Badge> : null}
         {snoozed ? <OpenItemDeferralBadge item={item} /> : null}
         {doneMeta?.closedBy === "agent" ? (
@@ -493,7 +500,9 @@ export function OpenItemDetailPane({
           {!isDone ? (
             <Menu>
               <MenuTrigger render={<Button size="xs" variant="outline" disabled={!canWrite} />}>
-                {inProgress ? (
+                {inProgress && workStatus ? (
+                  <OpenItemWorkStatusLabel status={workStatus} />
+                ) : inProgress ? (
                   <>
                     <PlayIcon aria-hidden />
                     {gt`In progress`}
@@ -576,7 +585,7 @@ export function OpenItemDetailPane({
       ) : null}
 
       {showFindings ? (
-        <OpenItemWorkFindings item={item} environmentId={environmentId} />
+        <OpenItemWorkFindings item={item} environmentId={environmentId} onOpenLink={openLink} />
       ) : (
         externalExcerpt !== null &&
         !doneMeta?.evidence && (
@@ -662,6 +671,7 @@ export function OpenItemDetailPane({
         </div>
       ) : null}
 
+      {requestThread && <LinkedAgentReply thread={requestThread} />}
       {environmentId !== null && !isDone ? (
         <OpenItemWorkAction
           item={item}
@@ -674,6 +684,9 @@ export function OpenItemDetailPane({
         </OpenItemWorkAction>
       ) : (
         renderActions(null, null)
+      )}
+      {showFindings && canWrite && (
+        <p className="text-muted-foreground text-xs">{gt`Done only closes this item in T3.`}</p>
       )}
       {onReview ? (
         <div className="text-xs">

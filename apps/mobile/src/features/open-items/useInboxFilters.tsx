@@ -377,6 +377,7 @@ export function useInboxFilters(
       .filter(Boolean)
       .join(" / "),
     viewName: activeView?.name,
+    hostName,
     hostLabel: selected === null ? null : hostName(selected),
     clearHost: () => {
       reset();

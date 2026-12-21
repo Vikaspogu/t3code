@@ -252,7 +252,9 @@ describe("resolveThreadStatusPill", () => {
       blockedOnThreadWait: true,
     };
     expect(resolveThreadListStatus(blocked)).toBe("waiting");
-    expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({ label: "Waiting" });
+    expect(resolveThreadStatusPill({ thread: blocked })).toMatchObject({
+      label: "Waiting on others",
+    });
   });
 });
 

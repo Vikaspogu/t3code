@@ -42,7 +42,10 @@ import {
 } from "@t3tools/client-runtime/state/thread-provider-instance";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  threadListStatusMessage,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   isDefaultSidebarRowLayout,
@@ -580,6 +583,9 @@ function threadCardStatus(
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null;
   const busy = status === "preparing" || status === "working" || status === "waiting";
+  // A completion read from rows that are still checking in can be old news.
+  const entry = STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined);
+  const message = threadListStatusMessage(status, thread);
   const recede = shouldRecedeThreadListRow({
     status,
     isUnread,
@@ -593,8 +599,9 @@ function threadCardStatus(
     entry:
       status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
-        : // A completion read from rows that are still checking in can be old news.
-          (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
+        : entry && message
+          ? { ...entry, label: message }
+          : entry,
     /** When the timer after the label started, or null for no timer. */
     timerStartedAt: !busy
       ? null

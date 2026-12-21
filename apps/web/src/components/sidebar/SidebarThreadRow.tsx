@@ -113,6 +113,7 @@ import {
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   shouldRecedeThreadListRow,
+  threadListStatusMessage,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
@@ -737,20 +738,21 @@ export function TopStatusIcon(props: {
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
 export function resolveThreadStatusPresentation(
   gt: ReturnType<typeof useGT>,
+  m: MessageResolver,
   input: {
     readonly status: ThreadListStatus;
-    /** The thread works on an active goal. */
-    readonly goal: boolean;
+    readonly thread: SidebarThreadSummary;
     readonly woke: boolean;
     readonly unread: boolean;
   },
 ) {
+  const message = threadListStatusMessage(input.status, input.thread);
   return input.status === "preparing" || input.status === "working"
     ? {
         label:
           input.status === "preparing"
             ? gt`Setting up`
-            : input.goal
+            : input.thread.goal?.status === "active"
               ? gt({ context: "thread status: working on a goal" })`Goal`
               : gt({ context: "thread status" })`Working`,
         icon: "working" as const,
@@ -758,7 +760,7 @@ export function resolveThreadStatusPresentation(
       }
     : input.status === "waiting"
       ? {
-          label: gt({ context: "thread status" })`Waiting`,
+          label: message ? m(message) : gt({ context: "thread status" })`Waiting`,
           icon: "waiting" as const,
           className: "text-muted-foreground",
         }
@@ -770,7 +772,9 @@ export function resolveThreadStatusPresentation(
           }
         : input.status === "input"
           ? {
-              label: gt({ context: "thread status: needs user input" })`Input`,
+              label: message
+                ? m(message)
+                : gt({ context: "thread status: needs user input" })`Input`,
               icon: "input" as const,
               className: "text-indigo-600 dark:text-indigo-300",
             }
@@ -809,7 +813,7 @@ export function resolveThreadStatusPresentation(
                       }
                     : input.unread
                       ? {
-                          label: gt({ context: "thread status" })`Done`,
+                          label: message ? m(message) : gt({ context: "thread status" })`Done`,
                           icon: "done" as const,
                           className: "text-success-foreground",
                         }
@@ -822,6 +826,7 @@ export function resolveSidebarThreadStatus(
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  m: MessageResolver,
   preserveFailedStatus = false,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
@@ -847,9 +852,9 @@ export function resolveSidebarThreadStatus(
           icon: "connection" as const,
           className: "text-muted-foreground",
         }
-      : resolveThreadStatusPresentation(gt, {
+      : resolveThreadStatusPresentation(gt, m, {
           status,
-          goal: thread.goal?.status === "active",
+          thread,
           woke: isWoke,
           unread: isUnread,
         });
@@ -1134,6 +1139,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     lastVisitedAt,
     props.wokeAt,
     gt,
+    messages,
     props.preserveFailedStatus,
   );
   const shouldRecede = shouldRecedeThreadListRow({
@@ -1145,17 +1151,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   });
   const isWokeStatus = topStatus?.icon === "woke";
   const OrganizationStatusIcon = topStatus === null ? null : TOP_STATUS_ICONS[topStatus.icon];
-  const compactPinnedReason = !props.compactPinnedPreview
-    ? null
-    : status === "failed"
-      ? gt`agent stopped`
-      : status === "approval"
-        ? gt`approval needed`
-        : status === "input" || status === "request" || status === "limited"
-          ? gt`input needed`
-          : isUnread
-            ? gt`new result`
-            : null;
+  const compactPinnedReason =
+    !props.compactPinnedPreview || threadListStatusMessage(status, thread)
+      ? null
+      : status === "failed"
+        ? gt`agent stopped`
+        : status === "approval"
+          ? gt`approval needed`
+          : status === "input" || status === "request" || status === "limited"
+            ? gt`input needed`
+            : isUnread
+              ? gt`new result`
+              : null;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -2198,6 +2205,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const outline = variant === "outline";
     const multiline = variant === "folder-multiline" || outline;
     const inFolder = variant === "folder" || multiline;
+    const statusBelowTitle =
+      variant === "folder" &&
+      !isRenaming &&
+      !pendingSync &&
+      !isWokeStatus &&
+      variantAction !== "unsnooze" &&
+      threadListStatusMessage(status, thread) &&
+      topStatus;
     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
     // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
     // sizes the content box, so the surface's hint leaves out its own block padding.
@@ -2323,7 +2338,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {outline ? projectFavicon : null}
             {draftIndicator}
-            {title}
+            {statusBelowTitle ? (
+              <span className="grid min-w-0 flex-1 grid-cols-1">
+                {title}
+                <span
+                  className={cn(
+                    "flex items-center gap-1 text-2xs leading-3",
+                    statusBelowTitle.className,
+                  )}
+                >
+                  <TopStatusIcon icon={statusBelowTitle.icon} className="size-3 shrink-0" />
+                  <span className="truncate">{statusBelowTitle.label}</span>
+                </span>
+              </span>
+            ) : (
+              title
+            )}
             {props.organizationEnabled && organizationDisplayName ? (
               <span className="max-w-24 shrink-0 truncate text-2xs text-secondary-label">
                 {organizationDisplayName}
@@ -2403,7 +2433,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </>
                       }
                     />
-                  ) : (inFolder || props.organizationEnabled) && topStatus ? (
+                  ) : statusBelowTitle ? null : (inFolder || props.organizationEnabled) &&
+                    topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span

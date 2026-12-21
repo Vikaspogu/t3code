@@ -1,8 +1,14 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  openItemWorkEvidence,
+  openItemWorkRef,
+} from "@t3tools/client-runtime/state/open-item-evidence";
+import {
   openItemDueAtFromLocalDate,
   openItemDueState,
+  openItemWorkNeedsAttention,
+  openItemWorkStatusLabel,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
 import {
@@ -38,7 +44,9 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
+  ExternalLinkIcon,
   EyeIcon,
+  HourglassIcon,
   HelpCircleIcon,
   PlugIcon,
   RadioIcon,
@@ -60,6 +68,7 @@ import {
 import { GitHubIcon, GitLabIcon, JiraIcon, OutlookIcon, SlackIcon } from "~/components/Icons";
 import { cn } from "~/lib/utils";
 
+import { createMarkdownRenderer } from "../chat/markdownRenderer";
 import { markdownPlainText } from "../chat/timelineMinimapItems";
 import { getFormattingLocale } from "../../i18n/runtime";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -246,53 +255,110 @@ export function OpenItemsSectionHeader({
   );
 }
 
+const findingsRenderer = createMarkdownRenderer({
+  markdown: {
+    math: false,
+    breaks: true,
+    escapeHtml: true,
+    insights: false,
+    extensions: { inert: true },
+  },
+  components: {},
+  urlTransform: () => "",
+});
+
 export function OpenItemWorkFindings({
   item,
   environmentId,
   compact = false,
+  onOpenLink,
 }: {
   readonly item: OpenItem;
   readonly environmentId: EnvironmentId | null;
   readonly compact?: boolean;
+  readonly onOpenLink?: (url: string) => void;
 }) {
   const gt = useGT();
-  const ref =
-    environmentId &&
-    item.workThreadId &&
-    !(item.source?.kind === "custom" && item.source.pdfReceipt)
-      ? scopeThreadRef(environmentId, item.workThreadId)
-      : null;
-  const run = useQuietThreadShell(ref)?.latestRun;
-  const turns = useThreadVisibleTurnItems(run?.status === "completed" ? ref : null);
-  const reply = turns.findLast(
-    ({ item: entry, visibility }) =>
-      visibility === "local" &&
-      entry.threadId === item.workThreadId &&
-      entry.runId === run?.runId &&
-      entry.type === "assistant_message" &&
-      entry.status === "completed" &&
-      !entry.streaming &&
-      !entry.parentItemId &&
-      entry.phase !== "commentary" &&
-      !entry.delivery,
-  )?.item;
-  const text = reply?.type === "assistant_message" ? reply.text.trim() : "";
-  const last = text.slice(text.lastIndexOf("\n") + 1).trim();
-  const action =
-    last !== text &&
-    /[?？]$|^(?:\*\*)?(?:decision needed|next steps?|action required|recommendation):/i.test(last)
-      ? last
-      : "";
-  const summary = markdownPlainText((action ? text.slice(0, -action.length) : text).slice(0, 1500));
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const ref = openItemWorkRef(item, environmentId);
+  const thread = useQuietThreadShell(ref);
+  const turns = useThreadVisibleTurnItems(thread?.latestRun?.status === "completed" ? ref : null);
+  const { headline, action, findings, links } = openItemWorkEvidence(item, ref, thread, turns, m);
+  const summary = markdownPlainText(headline);
+  const question = markdownPlainText(action);
   return (
-    <div className={cn("space-y-1 leading-relaxed wrap-anywhere", compact ? "text-xs" : "text-sm")}>
-      <p className={cn("text-muted-foreground", compact ? "line-clamp-3" : "line-clamp-6")}>
+    <div
+      className={cn(
+        "grid min-w-0 grid-cols-1 gap-1.5 leading-relaxed wrap-anywhere",
+        compact ? "text-xs" : "text-sm",
+      )}
+    >
+      {question && <p className={cn("font-medium", compact && "line-clamp-3")}>{question}</p>}
+      <p
+        className={cn(
+          question || !summary ? "text-muted-foreground" : "font-medium",
+          compact && "line-clamp-3",
+        )}
+      >
         {summary || gt`Open the work thread to review the agent’s response.`}
       </p>
-      {action && (
-        <p className="line-clamp-3 font-medium">{markdownPlainText(action.slice(0, 500))}</p>
+      {compact ? (
+        links.length > 0 && (
+          <p className="line-clamp-2 text-muted-foreground">
+            {links
+              .map(({ label, status }) => [label, status].filter(Boolean).join(" "))
+              .join("  /  ")}
+          </p>
+        )
+      ) : (
+        <>
+          {links.map(({ label, url, status }) => (
+            <div key={url} className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs">
+              <InlineButton className="max-w-full" onClick={() => onOpenLink?.(url)} title={url}>
+                <span className="truncate">{label}</span>
+                <ExternalLinkIcon className="size-3 shrink-0" aria-hidden />
+              </InlineButton>
+              {status && <span className="text-muted-foreground">{status}</span>}
+            </div>
+          ))}
+          {findings && findings !== headline && (
+            <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
+              <summary className="cursor-pointer text-muted-foreground">{gt`Full findings`}</summary>
+              {expanded && (
+                <div className="chat-markdown mt-2 min-w-0 overflow-x-auto">
+                  {findingsRenderer.element(findingsRenderer.parse(findings))}
+                </div>
+              )}
+            </details>
+          )}
+        </>
       )}
     </div>
+  );
+}
+
+const workStatusIcons = {
+  needs_approval: ShieldAlertIcon,
+  needs_input: HelpCircleIcon,
+  needs_action: AlertCircleIcon,
+  blocked: HelpCircleIcon,
+  reply_requested: HelpCircleIcon,
+  failed: AlertCircleIcon,
+  working: ActivityIcon,
+  waiting_on_other: HourglassIcon,
+  needs_check: AlertCircleIcon,
+  finished: EyeIcon,
+};
+
+export function OpenItemWorkStatusLabel({ status }: { readonly status: OpenItemWorkStatus }) {
+  const m = useMessages();
+  const Icon = workStatusIcons[status];
+  return (
+    <>
+      <Icon aria-hidden />
+      {openItemWorkStatusLabel(status, m)}
+    </>
   );
 }
 
@@ -301,52 +367,15 @@ export function OpenItemWorkStatusBadge({
 }: {
   readonly status: OpenItemWorkStatus | null | undefined;
 }) {
-  const gt = useGT();
   if (status == null) return null;
-  if (status === "needs_approval") {
-    return (
-      <Badge size="sm" variant="warning" className="shrink-0">
-        <ShieldAlertIcon aria-hidden />
-        {gt`Needs approval`}
-      </Badge>
-    );
-  }
-  if (status === "needs_input") {
-    return (
-      <Badge size="sm" variant="warning" className="shrink-0">
-        <HelpCircleIcon aria-hidden />
-        {gt`Needs answer`}
-      </Badge>
-    );
-  }
-  if (status === "failed") {
-    return (
-      <Badge size="sm" variant="error" className="shrink-0">
-        <AlertCircleIcon aria-hidden />
-        {gt`Agent failed`}
-      </Badge>
-    );
-  }
-  if (status === "working") {
-    return (
-      <Badge size="sm" variant="info" className="shrink-0">
-        <ActivityIcon aria-hidden />
-        {gt`Agent working`}
-      </Badge>
-    );
-  }
-  if (status === "needs_check") {
-    return (
-      <Badge size="sm" variant="warning" className="shrink-0">
-        <AlertCircleIcon aria-hidden />
-        {gt`Check progress`}
-      </Badge>
-    );
-  }
   return (
-    <Badge size="sm" variant="info" className="shrink-0">
-      <EyeIcon aria-hidden />
-      {gt`Ready for review`}
+    <Badge
+      size="sm"
+      variant={
+        status === "failed" ? "error" : openItemWorkNeedsAttention(status) ? "warning" : "info"
+      }
+    >
+      <OpenItemWorkStatusLabel status={status} />
     </Badge>
   );
 }

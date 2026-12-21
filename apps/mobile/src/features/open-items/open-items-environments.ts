@@ -1,3 +1,4 @@
+import { openItemEvidenceUrl } from "@t3tools/client-runtime/state/open-item-evidence";
 import {
   compareOpen,
   groupOpenItems,
@@ -113,13 +114,7 @@ export function openItemsSourceTasks(
 }
 
 export function openItemSourceUrl(item: OpenItem): string | null {
-  const url = item.source?.url;
-  if (url === undefined) return null;
-  try {
-    return new URL(url).protocol === "https:" ? url : null;
-  } catch {
-    return null;
-  }
+  return openItemEvidenceUrl(item.source?.url);
 }
 
 /** Needs you, Waiting on others, and Later. Unrecognized directions need the user's review. */

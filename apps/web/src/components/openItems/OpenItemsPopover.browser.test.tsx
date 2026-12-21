@@ -1,5 +1,6 @@
 import "~/index.css";
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   type OpenItem,
   type OpenItemChecklistTemplate,
@@ -7,17 +8,22 @@ import {
   OpenItemId,
   type OpenItemSourceHealth,
   type OpenItemsSlackSocketStatus,
+  ProviderDriverKind,
+  ProviderInstanceId,
   type ScheduledTask,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
 import { RegistryProvider } from "@effect/atom-react";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { openItemSelectionKey } from "./openItemsBoard.logic";
-import { render } from "../../../test/render";
+import { CODEX_PROVIDER } from "../../../test/fakeEnvironment";
+import { act, render } from "../../../test/render";
+import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { SidebarProvider } from "../ui/sidebar";
 import {
   markOpenItemsSeen,
@@ -53,6 +59,8 @@ const state = vi.hoisted(() => ({
   runCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   retryCommand: vi.fn(async () => ({ _tag: "Success" as const, value: undefined })),
   threads: [] as Array<Record<string, unknown>>,
+  settingsAtom: vi.fn(),
+  providersAtom: vi.fn(),
   navigate: vi.fn(),
   tasksAtom: Symbol("tasks"),
   runCmd: Symbol("runCmd"),
@@ -87,6 +95,8 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      settingsValueAtom: state.settingsAtom,
+      providersValueAtom: state.providersAtom,
       upsertScheduledTask: {
         permissionAtom: (id: EnvironmentId) => Atom.make(() => id !== state.readOnlyEnvironmentId),
       },
@@ -112,6 +122,22 @@ vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((command: { __cmd?: symbol }) =>
     command.__cmd === state.retryCmd ? state.retryCommand : state.runCommand) as never,
 }));
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (id) => id !== state.readOnlyEnvironmentId,
+  readEnvironmentScope: (id) => id !== state.readOnlyEnvironmentId,
+}));
+
+vi.mock(import("../../state/shell"), async (original) => {
+  const actual = await original();
+  const live = Atom.make("live" as const);
+  return {
+    ...actual,
+    environmentShell: { ...actual.environmentShell, statusAtom: () => live },
+    useEnvironmentShellStatus: () => "live" as const,
+  };
+});
 
 vi.mock(import("../../state/openItems"), async (original) => ({
   ...(await original()),
@@ -162,8 +188,40 @@ vi.mock(import("../../state/openItems"), async (original) => ({
 
 vi.mock(import("../../state/threads"), async (original) => {
   const actual = await original();
+  const live = Atom.make("live" as const);
+  const noError = Atom.make(null);
+  const detail = Atom.make(() => ({
+    environmentId: "remote",
+    projection: {
+      thread: { id: "shared", providerInstanceId: "reviewer", worktreePath: null, projectId: null },
+      providerThreads: [],
+      providerSessions: [],
+      runtimeRequests: [
+        {
+          id: "question",
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: DateTime.makeUnsafe(state.now),
+        },
+      ],
+      turnItems: [
+        {
+          type: "user_input_request",
+          requestId: "question",
+          questions: [{ id: "choice", question: "Which version?", options: [] }],
+        },
+      ],
+    },
+  }));
   return {
     ...actual,
+    environmentThreadDetails: {
+      ...actual.environmentThreadDetails,
+      statusAtom: () => live,
+      errorAtom: () => noError,
+      quietThreadAtom: () => detail as never,
+    },
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       quietThreadShellsAtom: Atom.make(() => state.threads) as never,
@@ -526,6 +584,74 @@ describe("OpenItemsBoardButton", () => {
         params: { environmentId: state.environmentId, threadId },
       });
     } finally {
+      state.threads = [];
+    }
+  });
+
+  it("rechecks the request and grant before replying on the other machine without navigating", async () => {
+    setup();
+    const remote = EnvironmentId.make("remote");
+    const driver = ProviderDriverKind.make("hermes");
+    const reviewer = { ...CODEX_PROVIDER, driver, instanceId: ProviderInstanceId.make("reviewer") };
+    const providers = Atom.make([reviewer]);
+    state.settingsAtom.mockReturnValue(
+      Atom.make({
+        ...DEFAULT_SERVER_SETTINGS,
+        providerInstances: { reviewer: { driver, enabled: true } },
+      }),
+    );
+    state.providersAtom.mockReturnValue(providers);
+    state.environmentIds = [state.environmentId!, remote];
+    const question = {
+      id: ThreadId.make("shared"),
+      environmentId: remote,
+      title: "Remote deployment",
+      archivedAt: null,
+      deletedAt: null,
+      updatedAt: state.now.toISOString(),
+      hasPendingUserInput: true,
+      source: { pendingRuntimeRequest: { id: "question", kind: "user_input", blocking: false } },
+    };
+    state.threads = [
+      { ...question, environmentId: state.environmentId, hasPendingUserInput: false },
+      question,
+    ];
+    try {
+      await using screen = await render(
+        <AppAtomRegistryProvider>
+          <SidebarProvider>
+            <OpenItemsBoardButton onNavigate={vi.fn()} />
+          </SidebarProvider>
+        </AppAtomRegistryProvider>,
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Open items, 1 need you" }));
+      await userEvent.click(
+        screen.getByRole("button", { name: /Remote deployment.*Reply requested/ }),
+      );
+      await userEvent.fill(screen.getByRole("textbox", { name: "Your reply" }), "Use v2");
+      const send = screen.getByRole("button", { name: "Send reply" });
+      await act(() => appAtomRegistry.set(providers, []));
+      await expect.element(send).toBeDisabled();
+      await act(() => appAtomRegistry.set(providers, [reviewer]));
+      await expect.element(send).toBeEnabled();
+      state.threads[1] = { ...question, source: { pendingRuntimeRequest: null } };
+      await userEvent.click(send);
+      expect(state.runCommand).not.toHaveBeenCalled();
+      state.threads[1] = question;
+      state.readOnlyEnvironmentId = remote;
+      await userEvent.click(send);
+      expect(state.runCommand).not.toHaveBeenCalled();
+      state.readOnlyEnvironmentId = null;
+      await userEvent.click(send);
+      await expect.element(screen.getByText("Reply sent")).toBeVisible();
+      expect(state.runCommand).toHaveBeenCalledExactlyOnceWith({
+        environmentId: remote,
+        input: { threadId: "shared", requestId: "question", answers: { choice: "Use v2" } },
+      });
+      expect(state.navigate).not.toHaveBeenCalled();
+    } finally {
+      state.environmentIds = null;
+      state.readOnlyEnvironmentId = null;
       state.threads = [];
     }
   });

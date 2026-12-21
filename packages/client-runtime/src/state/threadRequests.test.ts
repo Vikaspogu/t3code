@@ -25,6 +25,7 @@ import {
   createChildThreadApprovalsAtom,
   type PendingThreadRequests,
   derivePendingThreadRequests,
+  inlineAgentReply,
   approvalTextParts,
   declinePendingApprovals,
   sendApprovalFeedback,
@@ -272,6 +273,83 @@ const projection: OrchestrationV2ThreadProjection = {
 };
 
 describe("pending v2 questions", () => {
+  it("answers only the matching pending question on the selected machine", () => {
+    const environmentId = EnvironmentId.make("work");
+    const detail = { environmentId, projection };
+    const pending = {
+      id: requestId,
+      kind: "user_input" as const,
+      createdAt: v2Now,
+      blocking: false,
+    };
+    const thread = presentThreadShell(environmentId, {
+      ...v2ThreadShell,
+      pendingRuntimeRequest: pending,
+    });
+    const draft = { selectedOptionValues: ["  continue  "] };
+    expect(inlineAgentReply(thread, detail, draft)).toEqual({
+      environmentId,
+      input: { threadId: thread.id, requestId, answers: { next: "  continue  " } },
+    });
+    expect(
+      inlineAgentReply(thread, { ...detail, environmentId: EnvironmentId.make("other") }, draft),
+    ).toBeNull();
+    expect(inlineAgentReply({ ...thread, id: ThreadId.make("other") }, detail, draft)).toBeNull();
+    for (const request of [
+      { ...pending, userOnly: true },
+      { ...pending, id: RuntimeRequestId.make("replaced") },
+      { ...pending, kind: "command" as const },
+    ]) {
+      const changed = presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        pendingRuntimeRequest: request,
+      });
+      expect(inlineAgentReply(changed, detail, draft)).toBeNull();
+    }
+    const answered = { ...projection.runtimeRequests[0]!, status: "resolved" as const };
+    expect(
+      inlineAgentReply(
+        thread,
+        {
+          environmentId,
+          projection: { ...projection, runtimeRequests: [answered] },
+        },
+        draft,
+      ),
+    ).toBeNull();
+    const item = projection.turnItems[0] as QuestionItem;
+    const question = item.questions[0]!;
+    const expired = {
+      ...projection.runtimeRequests[0]!,
+      responseCapability: { type: "not_resumable" as const, reason: "Session ended" },
+    };
+    expect(
+      inlineAgentReply(
+        thread,
+        { environmentId, projection: { ...projection, runtimeRequests: [expired] } },
+        draft,
+      ),
+    ).toBeNull();
+    for (const questions of [
+      [question, { ...question, id: "another" }],
+      [{ ...question, multiSelect: true }],
+      [{ ...question, initialAnswer: "Review this first" }],
+      [{ ...question, options: [{ ...question.options[0]!, preview: "Inspect the patch" }] }],
+    ]) {
+      expect(
+        inlineAgentReply(
+          thread,
+          {
+            environmentId,
+            projection: { ...projection, turnItems: [{ ...item, questions }] },
+          },
+          draft,
+        ),
+      ).toBeNull();
+    }
+    expect(inlineAgentReply(thread, detail, { customAnswer: "outside choices" })).toBeNull();
+  });
+
   it("keeps message responses available after the originating runtime exits", () => {
     expect(projection.providerSessions).toEqual([]);
     expect(derivePendingThreadRequests(projection).userInputs).toEqual([
