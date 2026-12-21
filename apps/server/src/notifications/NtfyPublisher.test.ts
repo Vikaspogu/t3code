@@ -144,6 +144,8 @@ const setup = Effect.fnUntraced(function* (
   let snapshotReads = 0;
   const threads = ThreadManagement.ThreadManagementService.of({
     getThreadShell: unused,
+    hasAcceptedReceipt: unused,
+    streamReactorEvents: () => Stream.empty,
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
     awaitActiveSteerDelivery: unused,

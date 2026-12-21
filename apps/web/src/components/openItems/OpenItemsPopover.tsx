@@ -3,7 +3,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { agentsWaiting } from "@t3tools/client-runtime/state/open-items";
 import type { EnvironmentId, OpenItem } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, BotIcon, ClockIcon, InboxIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -19,7 +19,7 @@ import {
   useOpenItemsLastSeenMap,
 } from "../../state/openItemsSeen";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Badge } from "../ui/badge";
@@ -240,6 +240,7 @@ function QuickLook({
   readonly onLeave: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const { environmentId, environmentIds, itemEnvironmentById } = openItems;
   const actions = useOpenItemActions(environmentId, itemEnvironmentById, environmentIds);
@@ -322,7 +323,7 @@ function QuickLook({
             <span className="truncate">{sourceName(lead)}</span>
             {relatedAlerts(lead)}
             <span className="me-auto shrink-0">
-              {formatRelativeTimeLabel(lead.attentionAt ?? lead.createdAt, now.getTime())}
+              {formatRelativeTimeLabel(lead.attentionAt ?? lead.createdAt, messages, now.getTime())}
             </span>
             {lead.dueAt && <OpenItemDueBadge item={lead} now={now} />}
           </div>
@@ -389,7 +390,11 @@ function QuickLook({
                   </span>
                 </span>
                 <span className="text-muted-foreground text-xs">
-                  {formatRelativeTimeLabel(item.attentionAt ?? item.createdAt, now.getTime())}
+                  {formatRelativeTimeLabel(
+                    item.attentionAt ?? item.createdAt,
+                    messages,
+                    now.getTime(),
+                  )}
                 </span>
               </button>
             ))}

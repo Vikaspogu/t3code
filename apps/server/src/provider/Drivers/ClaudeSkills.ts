@@ -9,7 +9,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import { fromLenientJson, fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
-import { parse as parseYamlDocument } from "yaml";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as Semaphore from "effect/Semaphore";
@@ -20,7 +19,7 @@ const claudeSettingsWriteLock = Semaphore.makeUnsafe(1);
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
-import { quoteColonPlainScalars } from "./skillFrontmatter.ts";
+import { quoteColonPlainScalars, quoteSpecialValues } from "./skillFrontmatter.ts";
 
 type ClaudeSkillScope = "user" | "project";
 
@@ -67,13 +66,12 @@ function parseFrontmatterBoolean(value: unknown): boolean | undefined {
   }
 }
 
-function parseSkillFrontmatter(contents: string): SkillFrontmatter {
-  const match = FRONTMATTER_PATTERN.exec(contents);
-  if (!match) {
-    return { kind: "missing" };
-  }
+type ParseYamlDocument = typeof import("yaml").parse;
 
-  const frontmatter = match[1] ?? "";
+function parseSkillFrontmatter(
+  frontmatter: string,
+  parseYamlDocument: ParseYamlDocument,
+): SkillFrontmatter {
   let parsed: unknown;
   try {
     parsed = parseYamlDocument(frontmatter);
@@ -82,7 +80,11 @@ function parseSkillFrontmatter(contents: string): SkillFrontmatter {
     try {
       parsed = parseYamlDocument(repaired);
     } catch {
-      return { kind: "malformed" };
+      try {
+        parsed = parseYamlDocument(quoteSpecialValues(repaired));
+      } catch {
+        return { kind: "malformed" };
+      }
     }
   }
   if (typeof parsed !== "object" || parsed === null) {
@@ -363,13 +365,13 @@ const decodeKnownMarketplace = Schema.decodeUnknownOption(
 const MarketplaceManifest = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
 );
-const decodeMarketplaceEntry = Schema.decodeUnknownOption(
-  Schema.Struct({
-    name: Schema.String,
-    source: Schema.Unknown,
-    skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
-  }),
-);
+const MarketplaceEntry = Schema.Struct({
+  name: Schema.String,
+  source: Schema.Unknown,
+  skills: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+});
+type MarketplaceEntry = typeof MarketplaceEntry.Type;
+const decodeMarketplaceEntry = Schema.decodeUnknownOption(MarketplaceEntry);
 
 const SyncedPlugins = Schema.fromJsonString(
   Schema.Struct({ plugins: Schema.Array(Schema.Unknown) }),
@@ -624,7 +626,10 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
     );
   const marketplaces = new Map<
     string,
-    { readonly directory: string | undefined; readonly entries: ReadonlyArray<unknown> }
+    {
+      readonly directory: string | undefined;
+      readonly entries: ReadonlyMap<string, MarketplaceEntry>;
+    }
   >();
   const readMarketplaceEntry = Effect.fnUntraced(function* (marketplace: string, plugin: string) {
     let cached = marketplaces.get(marketplace);
@@ -641,15 +646,18 @@ const discoverPluginSkillRoots = Effect.fn("discoverPluginSkillRoots")(function*
                 Effect.flatMap(Schema.decodeUnknownEffect(MarketplaceManifest)),
                 Effect.orElseSucceed(() => undefined),
               );
+      const entries = new Map<string, MarketplaceEntry>();
+      for (const candidate of manifest?.plugins ?? []) {
+        const entry = Option.getOrUndefined(decodeMarketplaceEntry(candidate));
+        if (entry !== undefined && !entries.has(entry.name)) entries.set(entry.name, entry);
+      }
       cached = {
         directory: known?.source?.source === "directory" ? known.installLocation : undefined,
-        entries: manifest?.plugins ?? [],
+        entries,
       };
       marketplaces.set(marketplace, cached);
     }
-    const entry = cached.entries
-      .flatMap((candidate) => Option.toArray(decodeMarketplaceEntry(candidate)))
-      .find((candidate) => candidate.name === plugin);
+    const entry = cached.entries.get(plugin);
     if (entry === undefined || typeof entry.source !== "string") return {};
     // Claude loads a local-folder marketplace's relative-source plugin from the folder, not the cache.
     const sourcePath =
@@ -1002,7 +1010,13 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         continue;
       }
 
-      const frontmatter = parseSkillFrontmatter(contents);
+      const frontmatterMatch = FRONTMATTER_PATTERN.exec(contents);
+      const frontmatter: SkillFrontmatter = frontmatterMatch
+        ? parseSkillFrontmatter(
+            frontmatterMatch[1] ?? "",
+            (yield* Effect.promise(() => import("yaml"))).parse,
+          )
+        : { kind: "missing" };
       if (frontmatter.kind === "malformed") {
         continue;
       }

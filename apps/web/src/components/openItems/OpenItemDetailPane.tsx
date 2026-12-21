@@ -35,7 +35,7 @@ import {
   ServerIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { type Dispatch, type ReactNode, type SetStateAction, useRef, useState } from "react";
 
 import { useOpenInSystemBrowser } from "~/browser/useOpenInSystemBrowser";
@@ -44,7 +44,8 @@ import { cn } from "~/lib/utils";
 import { getFormattingLocale } from "../../i18n/runtime";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { formatDateTimeTimestamp, formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { formatDateTimeTimestamp } from "../../timestampFormat";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -128,6 +129,7 @@ export function OpenItemDetailPane({
   readonly onAfterRemoveSelected: (key: string, ok: boolean, token: number) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const repeatLabels = useRepeatLabels();
   const openInSystemBrowser = useOpenInSystemBrowser(environmentId);
   const hosts = useEnvironmentIdentities().map((entry) => ({ ...entry, displayUrl: null }));
@@ -458,11 +460,11 @@ export function OpenItemDetailPane({
           </span>
         ) : inProgress && item.inProgressAt != null ? (
           <span className="shrink-0 tabular-nums">
-            {gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`}
+            {gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, messages, now.getTime()) }}`}
           </span>
         ) : (
           <span className="shrink-0 tabular-nums">
-            {formatRelativeTimeLabel(item.attentionAt ?? item.createdAt, now.getTime())}
+            {formatRelativeTimeLabel(item.attentionAt ?? item.createdAt, messages, now.getTime())}
           </span>
         )}
         {hosts.length > 1 && hostLabel !== null ? (

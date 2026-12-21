@@ -24,10 +24,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as CodexClient from "effect-codex-app-server/client";
 
 import { RuntimeAccess } from "../orbit-voice/RuntimeAccess.ts";
-import {
-  CODEX_DRIVER_KIND,
-  makeCodexAppServerSpawnCommand,
-} from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import { makeCodexAppServerSpawnCommand } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CODEX_DRIVER_KIND } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import {
   buildCodexInitializeParams,

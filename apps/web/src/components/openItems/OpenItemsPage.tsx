@@ -19,7 +19,7 @@ import {
   PanelRightIcon,
   ShieldAlertIcon,
 } from "lucide-react";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useRef, useState } from "react";
 
 import { OpenItemAddForm } from "./OpenItemAddForm";
@@ -38,7 +38,7 @@ import {
   useOpenItemsClock,
   useOpenItemsSourceHealthClock,
 } from "../../state/openItems";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -152,6 +152,7 @@ function OpenItemsBoard({
   openItems,
 }: OpenItemsPageProps & { readonly openItems: ReturnType<typeof useOpenItems> }) {
   const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const {
     environmentId,
@@ -1156,7 +1157,7 @@ function OpenItemsBoard({
                 {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
               </Badge>
               <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                {formatRelativeTimeLabel(thread.updatedAt, now.getTime())}
+                {formatRelativeTimeLabel(thread.updatedAt, messages, now.getTime())}
               </span>
             </li>
           ))}

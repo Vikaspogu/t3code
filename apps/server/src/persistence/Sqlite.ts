@@ -96,7 +96,12 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-      if (latest < BUILD_MIGRATION_HEAD) yield* migrate;
+      if (latest < BUILD_MIGRATION_HEAD) {
+        // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
+        yield* sql`PRAGMA temp_store = FILE;`;
+        yield* migrate;
+      }
+      yield* sql`PRAGMA temp_store = MEMORY;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;

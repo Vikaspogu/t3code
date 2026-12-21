@@ -38,7 +38,7 @@ import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
 } from "@t3tools/provider-core/server/failure";
-import { CodexProviderCapabilities } from "./Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -579,6 +579,11 @@ it.live.each([
           ) &&
           projection.runtimeRequests.some(
             (request: OrchestrationV2RuntimeRequest) => request.status === "pending",
+          ) &&
+          projection.turnItems.some(
+            (item: OrchestrationV2TurnItem) =>
+              item.status === "waiting" &&
+              (item.type === "approval_request" || item.type === "user_input_request"),
           ),
       );
       originalRunId = waiting.runs[0]!.id;

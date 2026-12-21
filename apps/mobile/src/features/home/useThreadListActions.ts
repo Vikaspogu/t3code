@@ -893,8 +893,6 @@ export function useThreadListActions(): {
       section,
       now: new Date().toISOString(),
       queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
-      settlementEnvironmentIds: new Set(configs.keys()),
-      snoozeEnvironmentIds: new Set(configs.keys()),
     });
     const movedId = scopedThreadKey(thread.environmentId, thread.id);
     const moveOrdered =

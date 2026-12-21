@@ -11,13 +11,13 @@ import {
   OPEN_ITEM_REVIEW_LIMIT,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { BellIcon, CalendarDaysIcon, ChevronRightIcon, ServerIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useEnvironmentIdentities } from "../../state/environments";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -203,6 +203,7 @@ function BriefingContent(
 
 function BriefingHistory(props: BriefingProps & { readonly close: () => void }) {
   const gt = useGT();
+  const messages = useMessages();
   const { items, now, workStatusOf, close } = props;
   const brief = openItemDailyBriefing(items, now, { historyOnly: true, changeOf: props.changeOf });
   const groups = [
@@ -246,7 +247,7 @@ function BriefingHistory(props: BriefingProps & { readonly close: () => void }) 
               <OpenItemWorkStatusBadge status={workStatusOf(item)} />
               <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                 {key === "changed" ? (
-                  formatRelativeTimeLabel(item.updatedAt, now.getTime())
+                  formatRelativeTimeLabel(item.updatedAt, messages, now.getTime())
                 ) : item.dueAt && key !== "completed" && Number.isFinite(Date.parse(item.dueAt)) ? (
                   <OpenItemDueBadge item={item} now={now} />
                 ) : null}
@@ -356,6 +357,7 @@ function InboxHealth({
   readonly now: Date;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [reviewing, setReviewing] = useState<string | null>(null);
   const canAdd = actions.addEnvironmentIds.includes(owner);
   const labels = {
@@ -366,7 +368,7 @@ function InboxHealth({
     other: gt`Other`,
   };
   const time = (value: string | null | undefined) =>
-    value ? formatRelativeTimeLabel(value, now.getTime()) : gt`Unknown`;
+    value ? formatRelativeTimeLabel(value, messages, now.getTime()) : gt`Unknown`;
   if (!health.length)
     return <p className="text-muted-foreground">{gt`No source checks available.`}</p>;
   return (

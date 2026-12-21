@@ -60,7 +60,7 @@ import {
   resolveRuntimeModeOptions,
   runtimeModeDenial,
 } from "../chat/runtimeModeConfig";
-import { scheduledTaskDefaultModel } from "../settings/scheduledTasksSettings.logic";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -157,11 +157,7 @@ function SourceWorkAction({
     ? model
       ? { instanceId, model }
       : null
-    : scheduledTaskDefaultModel(
-        settings,
-        null,
-        providerInstanceEntriesFor(providers, settings, null),
-      );
+    : scheduledTaskDefaultModel({ settings, providers, managedPolicy: policy }, null);
   const denied = runtimeModeDenial(policy, "approval-required", messages);
   if (
     !modelSelection ||
@@ -470,7 +466,7 @@ function OpenItemWorkForm({
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((entry) => entry.id === projectId) ?? null;
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
-  const modelSelection = scheduledTaskDefaultModel(settings, project, entries);
+  const modelSelection = scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
   const selectedProvider = modelSelection
     ? providers.find((entry) => entry.instanceId === modelSelection.instanceId)
     : undefined;

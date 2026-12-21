@@ -72,6 +72,30 @@ vi.mock("../../components/ui/AppText", () => ({
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("./CustomSnoozeSheet", () => ({ CustomSnoozeSheet: () => null }));
+vi.mock("../../components/ui/RowPressable", () => ({
+  RowPressable: (props: {
+    readonly children?: ReactNode;
+    readonly accessibilityLabel?: string;
+    readonly accessibilityHint?: string;
+    readonly className?: string;
+    readonly disabled?: boolean;
+    readonly onPress?: () => void;
+  }) => (
+    <button
+      aria-label={props.accessibilityLabel}
+      aria-description={props.accessibilityHint}
+      className={props.className}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("./ThreadGroupEditSheet", () => ({
+  ThreadGroupIcon: () => null,
+  ThreadGroupTint: () => null,
+}));
 vi.mock("../../components/ui/Menu", () => ({
   Menu: (props: { readonly children?: ReactNode }) => props.children,
 }));

@@ -323,7 +323,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentIdentities: () => state.hosts,
 }));
-vi.mock(import("../settings/scheduledTasksSettings.logic"), async (original) => ({
+vi.mock(import("@t3tools/client-runtime/scheduled-task-model"), async (original) => ({
   ...(await original()),
   scheduledTaskDefaultModel: () => ({
     instanceId: ProviderInstanceId.make("test"),

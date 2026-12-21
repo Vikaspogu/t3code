@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, OpenItemsSlackSocketStatus } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import {
   KeyRoundIcon,
   PlugIcon,
@@ -22,7 +22,7 @@ import { useEnvironmentIdentities } from "../../state/environments";
 import { useOpenItemsTargetGuard } from "../../state/openItems";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -64,6 +64,7 @@ export function OpenItemsSlackSocketSection({
   readonly onNavigate?: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const navigate = useNavigate();
   const environments = useEnvironmentIdentities();
   const targetKey = environmentIdsKey(targetEnvironmentIds);
@@ -224,7 +225,7 @@ export function OpenItemsSlackSocketSection({
             }
             if (status?.lastEventAt) {
               detailParts.push(
-                gt`last event ${{ time: formatRelativeTimeLabel(status.lastEventAt, now.getTime()) }}`,
+                gt`last event ${{ time: formatRelativeTimeLabel(status.lastEventAt, messages, now.getTime()) }}`,
               );
             }
             if (pendingCount > 0) {

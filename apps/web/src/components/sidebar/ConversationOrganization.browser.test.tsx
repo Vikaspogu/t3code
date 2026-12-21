@@ -31,7 +31,8 @@ import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { environmentContextRecord, responseContextRecord } from "../../lib/composerContextRecords";
+import { environmentContextRecord } from "@t3tools/shared/composerContextReferences";
+import { responseContextRecord } from "../../lib/composerContextRecords";
 import { useUiStateStore } from "../../uiStateStore";
 import { useHandleNewThread, useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -92,6 +93,7 @@ vi.mock("../../state/presentation", async (original) => {
               environmentId,
               {
                 ...config,
+                environment: { capabilities: { projectOrganization: false } },
                 providers: get(providers).get(environmentId) ?? [],
               },
             ]),

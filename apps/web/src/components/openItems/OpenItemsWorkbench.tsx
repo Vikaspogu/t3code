@@ -21,7 +21,7 @@ import {
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import {
   type Dispatch,
   type ReactNode,
@@ -35,7 +35,7 @@ import {
 import { cn } from "~/lib/utils";
 
 import { getFormattingLocale } from "../../i18n/runtime";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Badge } from "../ui/badge";
 import { Button, InlineButton } from "../ui/button";
 import {
@@ -206,6 +206,7 @@ export function OpenItemsWorkbench({
   readonly waitingSection?: ReactNode;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [activityOpen, setActivityOpen] = useState(false);
   const [expandedActivityIds, setExpandedActivityIds] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -445,8 +446,12 @@ export function OpenItemsWorkbench({
                 ? gt`Closed by agent · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
                 : gt`Done · ${{ day: formatHistoryDay(doneEntry.closedAt) }}`
               : inProgress && item.inProgressAt != null
-                ? gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, now.getTime()) }}`
-                : formatRelativeTimeLabel(item.attentionAt ?? item.createdAt, now.getTime())}
+                ? gt`Started ${{ time: formatRelativeTimeLabel(item.inProgressAt, messages, now.getTime()) }}`
+                : formatRelativeTimeLabel(
+                    item.attentionAt ?? item.createdAt,
+                    messages,
+                    now.getTime(),
+                  )}
           </span>
         </button>
 

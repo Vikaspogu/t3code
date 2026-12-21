@@ -75,7 +75,8 @@ import { scheduledTasksListAtom } from "../../state/scheduledTasks";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { formatRelativeTimeLabel, formatUpcomingTimestamp } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { scheduledRelativeLabel } from "../settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
@@ -925,7 +926,7 @@ function OpenItemsSourceHealthBody({
               <>
                 {task.lastRunAt === null
                   ? gt`Never run`
-                  : gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`}
+                  : gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, resolve, now.getTime()) }}`}
                 {nextRun && ` · ${nextRun}`}
               </>
             );
@@ -1054,7 +1055,7 @@ function OpenItemsSourceHealthBody({
       : entries.some(({ task }) => task.lastRunStatus === "running")
         ? gt`Running`
         : task?.lastRunAt
-          ? gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, now.getTime()) }}`
+          ? gt`Last run ${{ time: formatRelativeTimeLabel(task.lastRunAt, resolve, now.getTime()) }}`
           : gt`Sources`);
 
   return (
@@ -1147,13 +1148,14 @@ function OpenItemSourceRow({
   readonly slackLiveConnected?: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const summary = describeOpenItemSourceHealth(health, now);
   const sourceName = sourceTitle(source);
 
   let statusText: string;
   if (summary.state === "ok") {
-    statusText = gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`;
+    statusText = gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, messages, now.getTime()) }}`;
   } else if (summary.state === "pending") {
     statusText = gt`Not checked yet`;
   } else if (summary.state === "ready") {
@@ -1289,7 +1291,7 @@ function OpenItemSourceRow({
             <div className="flex flex-wrap items-center gap-2">
               {summary.lastSuccessAt !== null ? (
                 <span className="text-2xs text-muted-foreground tabular-nums">
-                  {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
+                  {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, messages, now.getTime()) }}`}
                 </span>
               ) : null}
               <InlineButton
@@ -1335,7 +1337,7 @@ function OpenItemSourceRow({
         )
       ) : summary.state === "error" && summary.lastSuccessAt !== null ? (
         <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
-          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
+          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, messages, now.getTime()) }}`}
         </p>
       ) : null}
       {!collapsibleErrorDetail &&
@@ -1343,7 +1345,7 @@ function OpenItemSourceRow({
       summary.errorDetail !== null &&
       summary.lastSuccessAt !== null ? (
         <p className="pl-5.5 text-2xs text-muted-foreground tabular-nums">
-          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, now.getTime()) }}`}
+          {gt`last ok ${{ time: formatRelativeTimeLabel(summary.lastSuccessAt, messages, now.getTime()) }}`}
         </p>
       ) : null}
     </li>

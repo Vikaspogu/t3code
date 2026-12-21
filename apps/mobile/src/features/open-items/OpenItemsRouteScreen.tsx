@@ -79,7 +79,7 @@ import { environmentThreadShells } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
-import { scheduledTaskDefaultModel } from "../settings/scheduledTaskDraft";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { formatNextScheduledTaskRun } from "../settings/scheduledTaskPresentation";
 import { openSettings } from "../settings/settings-navigation";
 import { CustomSnoozeSheet } from "../threads/CustomSnoozeSheet";
