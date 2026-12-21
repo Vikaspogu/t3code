@@ -21295,6 +21295,60 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items ", ["count"], "회 추가함"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items 추가 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items ", ["count"], "회 조회함"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items 조회 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items ", ["count"], "회 보고함"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items 보고 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "평일 09:30",
   "e8077c880effb48e": "클릭하여 계정 숨기기",
   "e80ac53c256085a3": "파일",

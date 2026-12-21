@@ -617,9 +617,14 @@ export const savesPastedSecrets = t3Tools.some(
 const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
   savesPastedSecrets && name === "request_secret" && typeof input.value === "string";
 // T3 does not offer these to a delegated child, so its harness never lists them.
-const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
+const hiddenFromSubagents = new Set([
+  ...enabledWhen(McpInvocationContext.hiddenFromSubagents),
+  ...enabledWhen(McpInvocationContext.hiddenFromSubagentsOrOpenItemsOff),
+]);
 const defaultAgentFeedback = Contracts.DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
+const defaultOpenItemsEnabled = Contracts.DEFAULT_SERVER_SETTINGS.openItemsEnabled;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
+const hiddenWhileOpenItemsOff = enabledWhen(McpInvocationContext.hiddenFromSubagentsOrOpenItemsOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 /**
@@ -640,6 +645,7 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
+  readonly openItemsEnabled?: boolean;
   readonly arm?: Arm;
 }) =>
   t3Tools.filter(
@@ -647,6 +653,8 @@ const visibleT3Tools = (options: {
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
+      ((options.openItemsEnabled ?? defaultOpenItemsEnabled) ||
+        !hiddenWhileOpenItemsOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );

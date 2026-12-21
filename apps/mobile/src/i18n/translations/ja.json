@@ -12947,6 +12947,60 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回追加しました"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回追加しようとしました"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回一覧表示しました"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回一覧表示しようとしました"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回報告しました"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["Open items を ", ["count"], " 回報告しようとしました"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "一部の添付ファイルをコピーできませんでした。コピー元の環境に再接続して、もう一度コピーしてください。",
   "e8026bc1ecebaeb9": "平日 09:30",
   "e80ac53c256085a3": "ファイル",

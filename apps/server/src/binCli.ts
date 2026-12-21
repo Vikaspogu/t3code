@@ -24,6 +24,7 @@ import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
 import type { installCommand } from "./cli/install.ts";
+import type { openItemsCommand } from "./cli/openItems.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
@@ -127,6 +128,7 @@ type LoadedCliSubcommand =
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
+  | typeof openItemsCommand
   | typeof feedbackCommand
   | typeof usageCommand
   | typeof workflowCommand
@@ -229,6 +231,11 @@ function makeSubcommandEntries(
       name: "thread",
       description: "Start, message, and read threads on the running server.",
       load: () => import("./cli/thread.ts").then((m) => m.threadCommand),
+    },
+    {
+      name: "open-items",
+      description: "Add and list Open items on the running server.",
+      load: () => import("./cli/openItems.ts").then((m) => m.openItemsCommand),
     },
     {
       name: "usage",

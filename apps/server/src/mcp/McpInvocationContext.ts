@@ -175,6 +175,8 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
+  /** True while Labs → Open items is on here; `/mcp` reads it per request. Unset is off. */
+  readonly openItems?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -270,6 +272,15 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.threadGroups === true;
+};
+
+/** `McpSchema.EnabledWhen` for local thread/CLI Open items tools: hidden from subagents, linked callers, and while Open items is off. */
+export const hiddenFromSubagentsOrOpenItemsOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.openItems === true && scope.thread?.subagent !== true && scope.client?.linked !== true
+  );
 };
 
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */

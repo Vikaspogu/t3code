@@ -4240,3 +4240,107 @@ it.effect("items survive a restart and keep a link to a thread that no longer ex
     assert.deepStrictEqual(afterRestart?.items, [added.item]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "queryItems filters in SQL across >50 search matches, paginates with offset, and includes full closed history",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dbPath = path.join(yield* fs.makeTempDirectoryScoped(), "query-items.sqlite");
+      const sqlLayer = Layer.merge(
+        SqlitePersistence.layerFromPath(dbPath),
+        SecureRandom.layerWebCrypto,
+      );
+      const serviceLayer = OpenItems.layer.pipe(
+        Layer.provideMerge(sqlLayer),
+        Layer.provide(NodeServices.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const service = yield* OpenItems.OpenItemsService;
+        const sql = yield* SqlClient.SqlClient;
+        const targetThread = ThreadId.make("thread:target");
+
+        const target = yield* service.add({
+          title: "Cleanup target item",
+          direction: "needs_me",
+          threadId: targetThread,
+        });
+        for (let i = 0; i < 55; i++) {
+          yield* service.add({
+            title: `Cleanup filler ${i}`,
+            direction: "waiting_on_other",
+          });
+        }
+
+        const oldClosed = yield* service.add({
+          title: "Ancient closed cleanup",
+          direction: "needs_me",
+        });
+        yield* service.update({ id: oldClosed.item.id, status: "done" });
+        const fortyDaysAgo = "2020-01-01T00:00:00.000Z";
+        yield* sql`
+          UPDATE open_items
+          SET closed_at = ${fortyDaysAgo}, updated_at = ${fortyDaysAgo}
+          WHERE id = ${oldClosed.item.id}
+        `;
+
+        const archived = yield* service.add({
+          title: "Archived cleanup",
+          direction: "needs_me",
+        });
+        yield* sql`
+          UPDATE open_items
+          SET archived_at = ${fortyDaysAgo}
+          WHERE id = ${archived.item.id}
+        `;
+
+        // Filtered search finds the target even though 55 newer rows match "cleanup".
+        const filteredSearch = yield* service.queryItems({
+          query: "cleanup",
+          direction: "needs_me",
+          status: "open",
+        });
+        assert.deepStrictEqual(
+          filteredSearch.items.map((item) => item.id),
+          [target.item.id],
+        );
+        assert.isFalse(filteredSearch.hasMore);
+
+        // Pagination with limit + offset works past the 50-row search page size.
+        const page1 = yield* service.queryItems({
+          query: "cleanup",
+          direction: "waiting_on_other",
+          limit: 30,
+          offset: 0,
+        });
+        const page2 = yield* service.queryItems({
+          query: "cleanup",
+          direction: "waiting_on_other",
+          limit: 30,
+          offset: 30,
+        });
+        assert.strictEqual(page1.items.length, 30);
+        assert.isTrue(page1.hasMore);
+        assert.strictEqual(page2.items.length, 25);
+        assert.isFalse(page2.hasMore);
+
+        // Full closed history includes items older than the 14-day UI window.
+        const doneItems = yield* service.queryItems({ status: "done" });
+        assert.deepStrictEqual(
+          doneItems.items.map((item) => item.id),
+          [oldClosed.item.id],
+        );
+
+        const allNeedsMe = yield* service.queryItems({
+          direction: "needs_me",
+          status: "all",
+        });
+        assert.deepStrictEqual(
+          allNeedsMe.items.map((item) => item.id).toSorted(),
+          [target.item.id, oldClosed.item.id, archived.item.id].toSorted(),
+        );
+      }).pipe(Effect.provide(serviceLayer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

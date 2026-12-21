@@ -12560,6 +12560,60 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已添加 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试添加 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已列出 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试列出 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["已上报 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["尝试上报 Open items ", ["count"], " 次"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "部分附件无法复制。请重新连接到来源环境后再次复制。",
   "e8026bc1ecebaeb9": "工作日 09:30",
   "e80ac53c256085a3": "文件",

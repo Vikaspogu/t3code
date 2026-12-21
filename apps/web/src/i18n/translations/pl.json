@@ -23980,6 +23980,78 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Dodano Open item ", ["count"], " raz"],
+        "few": ["Dodano Open items ", ["count"], " razy"],
+        "many": ["Dodano Open items ", ["count"], " razy"],
+        "other": ["Dodano Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano dodać Open item ", ["count"], " raz"],
+        "few": ["Próbowano dodać Open items ", ["count"], " razy"],
+        "many": ["Próbowano dodać Open items ", ["count"], " razy"],
+        "other": ["Próbowano dodać Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Wyświetlono Open items ", ["count"], " raz"],
+        "few": ["Wyświetlono Open items ", ["count"], " razy"],
+        "many": ["Wyświetlono Open items ", ["count"], " razy"],
+        "other": ["Wyświetlono Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano wyświetlić Open items ", ["count"], " raz"],
+        "few": ["Próbowano wyświetlić Open items ", ["count"], " razy"],
+        "many": ["Próbowano wyświetlić Open items ", ["count"], " razy"],
+        "other": ["Próbowano wyświetlić Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zgłoszono Open items ", ["count"], " raz"],
+        "few": ["Zgłoszono Open items ", ["count"], " razy"],
+        "many": ["Zgłoszono Open items ", ["count"], " razy"],
+        "other": ["Zgłoszono Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano zgłosić Open items ", ["count"], " raz"],
+        "few": ["Próbowano zgłosić Open items ", ["count"], " razy"],
+        "many": ["Próbowano zgłosić Open items ", ["count"], " razy"],
+        "other": ["Próbowano zgłosić Open items ", ["count"], " razy"]
+      }
+    ]
+  ],
   "e8026bc1ecebaeb9": "W dni robocze o 09:30",
   "e8077c880effb48e": "Kliknij, aby ukryć konto",
   "e80ac53c256085a3": "Pliki",

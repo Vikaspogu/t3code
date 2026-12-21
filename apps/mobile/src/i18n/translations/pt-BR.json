@@ -13630,6 +13630,66 @@
       }
     ]
   ],
+  "da642da7e92878a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Adicionou um Open item ", ["count"], " vez"],
+        "other": ["Adicionou Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "0ba00cf1b75b73cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou adicionar um Open item ", ["count"], " vez"],
+        "other": ["Tentou adicionar Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "e282cc7d5f42120e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Listou Open items ", ["count"], " vez"],
+        "other": ["Listou Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "ec0c137c6c282bc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou listar Open items ", ["count"], " vez"],
+        "other": ["Tentou listar Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "d9382dfbb2fc785b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Reportou Open items ", ["count"], " vez"],
+        "other": ["Reportou Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "a6a1264d5ac301e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou reportar Open items ", ["count"], " vez"],
+        "other": ["Tentou reportar Open items ", ["count"], " vezes"]
+      }
+    ]
+  ],
   "e801fd29a6a00ce7": "Alguns anexos não puderam ser copiados. Reconecte ao ambiente de origem e copie-os novamente.",
   "e8026bc1ecebaeb9": "Dias úteis às 09:30",
   "e80ac53c256085a3": "Arquivos",
