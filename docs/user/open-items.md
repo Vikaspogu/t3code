@@ -44,6 +44,10 @@ Disable or delete the task to stop checking its sources. This keeps the items al
 
 On web and desktop, the sidebar badge, Quick look and the unfiltered **Inbox** count the same requests. New requests appear first. Agent approvals, finished work to review, items due now or today, uncertain reports and other unread requests also count. Select **Review findings** in Quick look to open the agent’s work.
 
+**Blocked on you** means the agent needs an answer to continue. **Reply requested** means it can keep working. Expand a question in **Agent requests** to pick an option or type a reply, then choose **Send reply**. Approvals, sensitive requests and questions with several parts open in the thread.
+
+When work is ready for review, the item shows the agent’s findings alongside any linked tickets, pull requests and available check results. **Done in T3** closes the inbox item only. The original ticket or pull request stays unchanged.
+
 Expand **Earlier** to see older requests you’ve reviewed. This leaves the count unchanged. **All open** includes the backlog, work in progress, items waiting on others and snoozed items. **Done** shows closed items. Open **History & settings** for recent activity, daily reminders, inbox health and rules.
 
 When available, open the source link to read the original message or issue. You can change an item's direction, snooze it until a date, mark it done, reopen it, or dismiss it. Reopen an item when the conversation becomes active again.

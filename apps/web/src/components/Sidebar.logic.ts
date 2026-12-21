@@ -14,7 +14,10 @@ import {
   hasUnseenCompletion,
   resolveThreadListStatus,
   type ThreadListStatusInput,
-  waitsOnlyOnUserAction,
+  resolveAgentRequestStatus,
+  threadListStatusMessage,
+  THREAD_WORK_MESSAGES,
+  waitsOnAnotherThread,
 } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -894,6 +897,7 @@ export interface ThreadStatusPill {
 
 type ThreadStatusInput = Pick<
   SidebarThreadSummary,
+  | "blockedOnThreadWait"
   | "hasActionableProposedPlan"
   | "hasPendingApprovals"
   | "hasPendingUserInput"
@@ -905,12 +909,12 @@ type ThreadStatusInput = Pick<
   | "connectionPhase"
   | "remoteWorking"
 > & {
+  id?: string;
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   source?:
     | Pick<SidebarThreadSummary["source"], "pendingRuntimeRequest" | "latestRunQuiet">
     | undefined;
-  blockedOnThreadWait?: boolean | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -1155,7 +1159,7 @@ export function resolveWindowTitleThreadStatus(
     case "approval":
       return resolve(THREAD_STATUS_TEXT.approval);
     case "input":
-      return resolve(THREAD_STATUS_TEXT.input);
+      return resolve(threadListStatusMessage("input", thread) ?? THREAD_STATUS_TEXT.input);
     case "preparing":
     case "working":
       return resolve(THREAD_STATUS_TEXT.working);
@@ -1360,7 +1364,8 @@ export function resolveThreadStatusPill(input: {
 }): ThreadStatusPill | null {
   const { thread } = input;
 
-  if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
+  const request = resolveAgentRequestStatus(thread);
+  if (request === "needs_approval") {
     return {
       label: msg("Pending Approval"),
       colorClass: "text-amber-600 dark:text-amber-300/90",
@@ -1369,9 +1374,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
-  if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
+  if (request !== null) {
     return {
-      label: waitsOnlyOnUserAction(thread) ? msg("Needs you") : msg("Awaiting Input"),
+      label:
+        request === "needs_action"
+          ? msg("Needs you")
+          : request === "needs_input"
+            ? msg("Awaiting Input")
+            : THREAD_WORK_MESSAGES[request],
       colorClass: "text-indigo-600 dark:text-indigo-300/90",
       dotClass: "bg-indigo-500 dark:bg-indigo-300/90",
       pulse: false,
@@ -1434,7 +1444,8 @@ export function resolveThreadStatusPill(input: {
     dotClass: "bg-sidebar-muted-foreground",
     pulse: false,
   };
-  if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) return waiting;
+  if (waitsOnAnotherThread(thread))
+    return { ...waiting, label: THREAD_WORK_MESSAGES.waiting_on_other };
 
   // A failed run goes to the inbox even while background work holds the thread.
   if (hasUnseenRunFailure(thread)) {
@@ -1464,7 +1475,7 @@ export function resolveThreadStatusPill(input: {
 
   if (hasUnseenCompletion(thread)) {
     return {
-      label: msg("Completed"),
+      label: threadListStatusMessage("ready", thread) ?? msg("Completed"),
       colorClass: "text-emerald-600 dark:text-emerald-300/90",
       dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
       pulse: false,

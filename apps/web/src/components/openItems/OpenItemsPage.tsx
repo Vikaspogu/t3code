@@ -14,14 +14,13 @@ import {
   CheckIcon,
   ClockIcon,
   CopyIcon,
-  HelpCircleIcon,
   ListFilterIcon,
   PanelRightIcon,
-  ShieldAlertIcon,
 } from "lucide-react";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 
+import { OpenItemAgentRequest } from "./OpenItemAgentRequest";
 import { OpenItemAddForm } from "./OpenItemAddForm";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { AppRouteModal, AppRouteModalClose } from "../AppRouteModal";
@@ -38,7 +37,6 @@ import {
   useOpenItemsClock,
   useOpenItemsSourceHealthClock,
 } from "../../state/openItems";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../ui/empty";
@@ -78,7 +76,6 @@ import {
   OpenItemsSectionHeader,
   OpenItemSourceIcon,
   OpenItemsSourceHealth,
-  OpenItemThreadLink,
   type OpenItemTitleEdit,
 } from "./OpenItemsShared";
 import { OpenItemSearch } from "./OpenItemSearch";
@@ -113,7 +110,7 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   if (
     target.closest(
-      "input, textarea, select, [contenteditable='true'], [data-open-item-checklist-editor]",
+      "input, textarea, select, [contenteditable='true'], [data-open-item-checklist-editor], [data-agent-request]",
     )
   )
     return true;
@@ -152,7 +149,6 @@ function OpenItemsBoard({
   openItems,
 }: OpenItemsPageProps & { readonly openItems: ReturnType<typeof useOpenItems> }) {
   const gt = useGT();
-  const messages = useMessages();
   const navigate = useNavigate();
   const {
     environmentId,
@@ -1128,37 +1124,18 @@ function OpenItemsBoard({
   const waitingSection =
     waitingThreads.length > 0 ? (
       <section
-        aria-label={gt`Agents waiting`}
-        className="mb-2.5 grid grid-cols-1 gap-1.5 rounded-lg border border-warning/25 bg-warning-surface/50 px-3 py-2"
+        aria-label={gt`Agent requests`}
+        className="mb-2.5 grid max-w-2xl grid-cols-1 gap-1.5 rounded-lg border border-warning/25 bg-warning-surface/50 px-3 py-2"
       >
         <OpenItemsSectionHeader
-          title={gt`Agents waiting`}
+          title={gt`Agent requests`}
           count={waitingThreads.length}
           tone="urgent"
         />
         <ul className="grid grid-cols-1 gap-0.5">
-          {waitingThreads.map(({ thread, reason }) => (
-            <li
-              key={`${thread.environmentId}:${thread.id}`}
-              className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-accent/50"
-            >
-              <OpenItemThreadLink
-                environmentId={thread.environmentId}
-                threadId={thread.id}
-                label={thread.title}
-                className="min-w-0 flex-1 font-medium text-foreground text-sm"
-              />
-              <Badge size="sm" variant="error" className="shrink-0">
-                {reason === "approval" ? (
-                  <ShieldAlertIcon aria-hidden />
-                ) : (
-                  <HelpCircleIcon aria-hidden />
-                )}
-                {reason === "approval" ? gt`Needs approval` : gt`Needs an answer`}
-              </Badge>
-              <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                {formatRelativeTimeLabel(thread.updatedAt, messages, now.getTime())}
-              </span>
+          {waitingThreads.map(({ thread, status }) => (
+            <li key={JSON.stringify([thread.environmentId, thread.id])} className="min-w-0">
+              <OpenItemAgentRequest thread={thread} status={status} now={now} />
             </li>
           ))}
         </ul>
@@ -1590,31 +1567,35 @@ function OpenItemsBoard({
                     waitingSection={waitingSection}
                   />
                   <footer className="hidden shrink-0 items-center gap-3.5 border-t px-5 py-2 text-muted-foreground text-xs @min-[48rem]/open-items:flex">
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>↑</Kbd>
-                      <Kbd>↓</Kbd>
-                      <span>{gt`Navigate`}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>e</Kbd>
-                      <span>{gt`Done`}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>s</Kbd>
-                      <span>{gt`Snooze`}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>x</Kbd>
-                      <span>{gt`Select`}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>r</Kbd>
-                      <span>{gt`Reviewed`}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Kbd>1–3</Kbd>
-                      <span>{gt`Priority`}</span>
-                    </span>
+                    {visibleItems.length > 0 && (
+                      <>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>↑</Kbd>
+                          <Kbd>↓</Kbd>
+                          <span>{gt`Navigate`}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>e</Kbd>
+                          <span>{gt`Done`}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>s</Kbd>
+                          <span>{gt`Snooze`}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>x</Kbd>
+                          <span>{gt`Select`}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>r</Kbd>
+                          <span>{gt`Reviewed`}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Kbd>1–3</Kbd>
+                          <span>{gt`Priority`}</span>
+                        </span>
+                      </>
+                    )}
                     <span className="ms-auto inline-flex items-center gap-1">
                       <Kbd>Esc</Kbd>
                       <span>{gt`Close`}</span>

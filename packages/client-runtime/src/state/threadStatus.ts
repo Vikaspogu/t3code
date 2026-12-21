@@ -1,3 +1,5 @@
+import { msg } from "gt-i18n";
+
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
 
@@ -55,7 +57,7 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
 }
 
 /** Input with no question to answer: the agent waits on work only the user can finish. */
-export function waitsOnlyOnUserAction(
+function waitsOnlyOnUserAction(
   thread: Pick<
     ThreadListStatusInput,
     "pendingSubagentRequest" | "source" | "pendingBackgroundTasks"
@@ -68,13 +70,74 @@ export function waitsOnlyOnUserAction(
   );
 }
 
-export function resolveThreadRequest(thread: ThreadListStatusInput) {
+export type AgentRequestInput = Pick<
+  ThreadListStatusInput,
+  | "hasPendingApprovals"
+  | "hasPendingUserInput"
+  | "pendingSubagentRequest"
+  | "pendingBackgroundTasks"
+  | "source"
+>;
+
+export const THREAD_WORK_MESSAGES = {
+  blocked: msg("Blocked on you"),
+  reply_requested: msg("Reply requested"),
+  waiting_on_other: msg("Waiting on others"),
+  finished: msg("Ready for review"),
+};
+
+function questionStatus(thread: Pick<AgentRequestInput, "source">) {
+  const request = thread.source?.pendingRuntimeRequest;
+  // userOnly describes who may answer. Only blocking says whether the agent can keep working.
+  if (request?.kind !== "user_input" || request.blocking === undefined) return "needs_input";
+  return request.blocking ? "blocked" : "reply_requested";
+}
+
+export function waitsOnAnotherThread(
+  thread: Pick<ThreadListStatusInput, "runtime" | "blockedOnThreadWait">,
+) {
+  return thread.runtime?.status === "running" && thread.blockedOnThreadWait === true;
+}
+
+export function threadListStatusMessage(
+  status: ThreadListStatus,
+  thread: Pick<ThreadListStatusInput, "source" | "runtime" | "blockedOnThreadWait"> & {
+    readonly id?: string;
+    readonly latestRun?: EnvironmentThreadShell["latestRun"];
+  },
+) {
+  // OpenItemsService reserves this namespace at launch. Only label the existing unread
+  // completion, without subscribing every sidebar row to the full Open Items snapshot.
+  if (
+    status === "ready" &&
+    thread.latestRun?.status === "completed" &&
+    thread.id?.startsWith("open-item-work:")
+  )
+    return THREAD_WORK_MESSAGES.finished;
+  if (status === "waiting" && waitsOnAnotherThread(thread))
+    return THREAD_WORK_MESSAGES.waiting_on_other;
+  if (status !== "input") return undefined;
+  const question = questionStatus(thread);
+  return question === "needs_input" ? undefined : THREAD_WORK_MESSAGES[question];
+}
+
+export function resolveAgentRequestStatus(thread: AgentRequestInput) {
   if (thread.hasPendingApprovals || thread.pendingSubagentRequest === "approval") {
-    return "approval";
+    return "needs_approval";
   }
   if (thread.hasPendingUserInput || thread.pendingSubagentRequest === "user_input") {
-    return waitsOnlyOnUserAction(thread) ? "action" : "input";
+    return waitsOnlyOnUserAction(thread) ? "needs_action" : questionStatus(thread);
   }
+  return null;
+}
+
+export type AgentRequestStatus = NonNullable<ReturnType<typeof resolveAgentRequestStatus>>;
+
+export function resolveThreadRequest(thread: ThreadListStatusInput) {
+  const status = resolveAgentRequestStatus(thread);
+  if (status === "needs_approval") return "approval";
+  if (status === "needs_action") return "action";
+  if (status !== null) return "input";
   // A guest is waiting on the owner; the agent's own requests come first.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
     return "request";
@@ -87,9 +150,7 @@ export function resolveThreadListStatus(thread: ThreadListStatusInput): ThreadLi
   if (request) return request;
   const connectionStatus = resolveThreadConnectionStatus(thread);
   if (connectionStatus !== null) return connectionStatus;
-  if (thread.runtime?.status === "running" && thread.blockedOnThreadWait === true) {
-    return "waiting";
-  }
+  if (waitsOnAnotherThread(thread)) return "waiting";
   if (thread.runtime?.status === "preparing") {
     return "preparing";
   }

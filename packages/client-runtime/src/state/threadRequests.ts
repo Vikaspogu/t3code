@@ -19,8 +19,11 @@ import {
   getProjectionArrayReplacementIndex,
   replaceProjectionArrayItem,
 } from "./orchestrationV2Projection.ts";
-import type { EnvironmentThreadShell } from "./models.ts";
-import type { PendingUserInputDraftAnswer } from "./pendingUserInput.ts";
+import type { EnvironmentThreadShell, EnvironmentThreadStructure } from "./models.ts";
+import {
+  resolvePendingUserInputAnswer,
+  type PendingUserInputDraftAnswer,
+} from "./pendingUserInput.ts";
 import * as DateTime from "effect/DateTime";
 import type { AtomCommandResult } from "./runtime.ts";
 import type { ThreadStructure, ThreadStructureVisibleTurnItem } from "./models.ts";
@@ -368,6 +371,62 @@ export function questionAnswerModel(
 export interface PendingThreadRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
+}
+
+export function canExpandAgentRequest(thread: EnvironmentThreadShell): boolean {
+  const request = thread.source?.pendingRuntimeRequest;
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    !thread.hasPendingApprovals &&
+    thread.pendingSubagentRequest !== "approval" &&
+    request?.kind === "user_input" &&
+    !request.userOnly
+  );
+}
+
+export function inlineAgentQuestion(
+  thread: EnvironmentThreadShell,
+  detail: EnvironmentThreadStructure | null,
+): ThreadUserInputQuestion | null {
+  if (
+    !canExpandAgentRequest(thread) ||
+    detail?.environmentId !== thread.environmentId ||
+    detail.projection.thread.id !== thread.id
+  )
+    return null;
+  const requestId = thread.source.pendingRuntimeRequest?.id;
+  const input = derivePendingThreadRequests(detail.projection).userInputs.find(
+    (pending) => pending.requestId === requestId,
+  );
+  if (!input || input.responseCapability === "not_resumable" || input.questions.length !== 1)
+    return null;
+  const question = input.questions[0]!;
+  // Editing a proposed answer or comparing previews needs the full thread composer.
+  if (
+    question.multiSelect ||
+    question.initialAnswer !== undefined ||
+    question.options.some((option) => option.preview !== undefined) ||
+    (question.options.length === 0 && question.allowCustomAnswer === false)
+  )
+    return null;
+  return question;
+}
+
+export function inlineAgentReply(
+  thread: EnvironmentThreadShell,
+  detail: EnvironmentThreadStructure | null,
+  draft: PendingUserInputDraftAnswer | undefined,
+) {
+  const request = thread.source?.pendingRuntimeRequest;
+  const question = inlineAgentQuestion(thread, detail);
+  if (!request || !question) return null;
+  const answer = resolvePendingUserInputAnswer(question, draft);
+  if (typeof answer !== "string" || answer.length === 0) return null;
+  return {
+    environmentId: thread.environmentId,
+    input: { threadId: thread.id, requestId: request.id, answers: { [question.id]: answer } },
+  };
 }
 
 export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?: string }>(

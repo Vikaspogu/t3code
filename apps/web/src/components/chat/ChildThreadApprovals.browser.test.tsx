@@ -9,7 +9,6 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -37,7 +36,10 @@ vi.mock(import("../../state/threads"), async (original) => {
   return {
     ...actual,
     childThreadApprovalsAtom: mocks.approvalsAtom,
-    environmentThreadDetails: { ...actual.environmentThreadDetails, stateAtom: mocks.detailAtom },
+    environmentThreadDetails: {
+      ...actual.environmentThreadDetails,
+      quietThreadAtom: mocks.detailAtom,
+    },
   };
 });
 vi.mock(import("../../state/server"), async (original) => {
@@ -75,19 +77,18 @@ function setup() {
   const providerInstanceId = ProviderInstanceId.make("cluster-assistant");
   const driver = ProviderDriverKind.make("hermes");
   const providers = Atom.make([{ ...CODEX_PROVIDER, instanceId: providerInstanceId, driver }]);
-  const detail = Atom.make({
-    data: Option.some({
-      thread: { providerInstanceId, projectId: "test-project", worktreePath: null },
-      providerSessions: [{ id: "request-session", providerInstanceId, driver }],
-      providerThreads: [],
-      runtimeRequests: [
-        {
-          id: requestId,
-          responseCapability: { type: "live", providerSessionId: "request-session" },
-        },
-      ],
-    }),
-  });
+  const projection = {
+    thread: { providerInstanceId, projectId: "test-project", worktreePath: null },
+    providerSessions: [{ id: "request-session", providerInstanceId, driver }],
+    providerThreads: [],
+    runtimeRequests: [
+      {
+        id: requestId,
+        responseCapability: { type: "live", providerSessionId: "request-session" },
+      },
+    ],
+  };
+  const detail = Atom.make<{ projection: typeof projection } | null>({ projection });
   mocks.detailAtom.mockReturnValue(detail);
   mocks.settingsAtom.mockReturnValue(
     Atom.make({
@@ -142,7 +143,7 @@ it.each(["provider", "thread details"])(
     if (!(button instanceof HTMLButtonElement)) throw new Error("Missing approval button");
     await act(() => {
       if (lost === "provider") appAtomRegistry.set(providers, []);
-      else appAtomRegistry.set(detail, { data: Option.none() });
+      else appAtomRegistry.set(detail, null);
       expect(button.disabled).toBe(false);
       button.click();
     });

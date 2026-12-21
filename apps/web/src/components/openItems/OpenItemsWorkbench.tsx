@@ -273,7 +273,7 @@ export function OpenItemsWorkbench({
 
   const tabHasItems =
     tab === "needs-you"
-      ? nonEmptyBands.length > 0
+      ? waitingSection != null || nonEmptyBands.length > 0
       : tab !== "done"
         ? flatRows.length > 0
         : doneProjection.entries.length > 0 ||

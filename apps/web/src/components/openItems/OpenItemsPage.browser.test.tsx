@@ -20,6 +20,7 @@ import {
   ProjectId,
   type ScheduledTask,
   ScheduledTaskId,
+  type ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -284,11 +285,20 @@ vi.mock(import("@tanstack/react-router"), async (original) => {
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
   // The thread shell loads after the first render, as it does on a cold page load.
-  useQuietThreadShell: ((ref: unknown) => {
+  useQuietThreadShell: ((ref: ScopedThreadRef | null) => {
     const [loaded, setLoaded] = useState(false);
     useEffect(() => setLoaded(true), []);
-    return ref === null || !loaded ? null : { title: "Relay timeout" };
+    if (!ref || !loaded) return null;
+    return (
+      state.threads.find(
+        (thread) => thread.id === ref.threadId && thread.environmentId === ref.environmentId,
+      ) ?? { title: "Relay timeout" }
+    );
   }) as never,
+  useThreadVisibleTurnItems: ((ref: ScopedThreadRef | null) =>
+    state.threads.find(
+      (thread) => thread.id === ref?.threadId && thread.environmentId === ref?.environmentId,
+    )?.turns ?? []) as never,
   useVisibleThreadShells: (() => state.threads) as never,
   useThreadShells: (() => state.threads) as never,
   useProjects: (() => state.projects) as never,
@@ -603,12 +613,17 @@ describe("OpenItemsPage", () => {
     ];
     await using screen = await render(<OpenItemsPage draftThreadId={null} />);
 
-    const section = screen.getByRole("region", { name: "Agents waiting" });
+    const section = screen.getByRole("region", { name: "Agent requests" });
     await expect.element(section.getByText("Needs approval")).toBeVisible();
     expect(section.getByRole("listitem").all()).toHaveLength(1);
     await expect.element(screen.getByText("Nothing open right now.")).not.toBeInTheDocument();
 
-    await userEvent.click(section.getByRole("button", { name: "Relay timeout" }));
+    await expect
+      .element(screen.getByText("Nothing needs you right now. Add what you need to follow up on."))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Navigate")).not.toBeInTheDocument();
+
+    await userEvent.click(section.getByRole("button", { name: /Relay timeout/ }));
     expect(state.navigate).toHaveBeenCalledWith({
       to: "/$environmentId/$threadId",
       params: { environmentId: "primary", threadId: "thread-1" },
@@ -3517,11 +3532,29 @@ describe("OpenItemsPage", () => {
     await expect.element(inProgressTab).toHaveAttribute("aria-selected", "true");
     const detail = screen.getByRole("complementary", { name: "Item details" });
     await expect.element(detail.getByText("Needs approval")).toBeVisible();
+    await expect
+      .element(detail.getByRole("button", { name: "Answer here" }))
+      .not.toBeInTheDocument();
     await act(() => {
       state.threads = [
         {
           ...state.threads[0],
           hasPendingApprovals: false,
+          hasPendingUserInput: true,
+          source: { pendingRuntimeRequest: { id: "question", kind: "user_input", blocking: true } },
+        },
+      ];
+      state.items = [...state.items];
+      for (const listener of state.listeners) listener();
+    });
+    await expect.element(detail.getByText("Blocked on you")).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Answer here" })).toBeVisible();
+    await act(() => {
+      state.threads = [
+        {
+          ...state.threads[0],
+          hasPendingUserInput: false,
+          source: {},
           runtime: null,
           latestRun: { status: "completed" },
         },
@@ -3530,6 +3563,9 @@ describe("OpenItemsPage", () => {
       for (const listener of state.listeners) listener();
     });
     await expect.element(detail.getByText("Ready for review")).toBeVisible();
+    await expect
+      .element(detail.getByRole("button", { name: "In progress" }))
+      .not.toBeInTheDocument();
     await expect
       .element(detail.getByText("Open the work thread to review the agent’s response."))
       .toBeVisible();
@@ -3540,7 +3576,7 @@ describe("OpenItemsPage", () => {
       for (const listener of state.listeners) listener();
     });
     await expect.element(detail.getByText("Check progress")).toBeVisible();
-    await userEvent.click(detail.getByRole("button", { name: "In progress" }));
+    await userEvent.click(detail.getByRole("button", { name: "Check progress" }));
     await expect
       .element(screen.getByRole("menuitem", { name: "Move to Waiting on others" }))
       .toBeVisible();
@@ -3561,6 +3597,105 @@ describe("OpenItemsPage", () => {
     await expect
       .element(screen.getByRole("button", { name: /Review rollout checklist/ }))
       .toBeVisible();
+  });
+
+  it("reviews the full local answer and linked checks only from the item's work thread", async () => {
+    await using _env = await openTestEnv();
+    const environmentId = EnvironmentId.make("work");
+    const other = EnvironmentId.make("primary");
+    state.environmentIds = [other, environmentId];
+    state.loadedEnvironmentIds = state.environmentIds;
+    const workThreadId = ThreadId.make("investigation");
+    const item = makeItem("recovery", {
+      title: "Investigate staging outage",
+      workThreadId,
+      inProgressAt: state.now.toISOString(),
+      source: {
+        kind: "jira",
+        scheduledTaskId: ScheduledTaskId.make("scan"),
+        conversationKey: "OPS-482",
+        messageId: "issue",
+        url: "https://example.atlassian.net/browse/OPS-482",
+        excerpt: "Check the latest heartbeat.",
+      },
+    });
+    state.items = [item];
+    state.itemOwners.set(item, environmentId);
+    state.workResult = AsyncResult.success({ status: "open_thread", threadId: workThreadId });
+    const reply = (text: string, runId = "run") => ({
+      visibility: "local",
+      item: {
+        type: "assistant_message",
+        threadId: workThreadId,
+        runId,
+        status: "completed",
+        streaming: false,
+        text,
+      },
+    });
+    const pr = {
+      host: "github.com",
+      repository: "acme/worker",
+      number: 42,
+      url: "https://github.com/acme/worker/pull/42",
+      source: "agent",
+      snapshot: { state: "open", checksState: "failing", reviewDecision: "changes-requested" },
+    };
+    const thread = {
+      id: workThreadId,
+      environmentId,
+      archivedAt: null,
+      deletedAt: null,
+      latestRun: { status: "completed", runId: "run" },
+      issues: [
+        { displayKey: "INT-1", url: "http://example.atlassian.net/browse/INT-1" },
+        { displayKey: "INT-2", url: "https://user:pass@example.atlassian.net/browse/INT-2" },
+      ],
+      turns: [
+        reply(
+          `**The worker recovered.**\n\n${"Log entry. ".repeat(180)}Tail of the report.\n\nClose the incident?`,
+        ),
+        reply("Stale answer", "previous"),
+        { ...reply("Inherited answer"), visibility: "inherited" },
+      ],
+      pullRequests: [
+        pr,
+        { ...pr, number: 43, url: "javascript:alert(1)" },
+        {
+          ...pr,
+          number: 44,
+          url: "https://github.com/acme/worker/pull/44",
+          source: "stack-dismissed",
+        },
+      ],
+    };
+    state.threads = [{ ...thread, environmentId: other, turns: [reply("Wrong host")] }, thread];
+    await using screen = await render(
+      <OpenItemsPage draftThreadId={null} focusItem="work:recovery" />,
+    );
+    const detail = screen.getByRole("complementary", { name: "Item details" });
+    await expect.element(detail.getByText("The worker recovered.", { exact: true })).toBeVisible();
+    await expect.element(detail.getByText("Close the incident?", { exact: true })).toBeVisible();
+    await expect.element(detail.getByText(/Checks failing.*Changes requested/)).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Open work thread" })).toBeVisible();
+    await expect.element(detail.getByRole("button", { name: "Done in T3" })).toBeVisible();
+    using open = vi.spyOn(ensureLocalApi().shell, "openExternal").mockResolvedValue(undefined);
+    await userEvent.click(detail.getByRole("button", { name: /PR #42/ }));
+    expect(open).toHaveBeenCalledWith(pr.url);
+    await userEvent.click(detail.getByRole("button", { name: "OPS-482" }));
+    expect(open).toHaveBeenCalledWith(item.source?.url);
+    await userEvent.click(detail.getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Open in Jira" }));
+    expect(open).toHaveBeenNthCalledWith(3, item.source?.url);
+    await userEvent.click(detail.getByText("Full findings"));
+    await expect.element(detail.getByText(/Tail of the report/)).toBeVisible();
+    await userEvent.click(detail.getByText("Original details"));
+    await expect.element(detail.getByText("Check the latest heartbeat.")).toBeVisible();
+    await expect
+      .element(
+        detail.getByText(/Wrong host|Stale answer|Inherited answer|PR #43|PR #44|INT-1|INT-2/),
+      )
+      .not.toBeInTheDocument();
   });
 
   it("adds multiline items with machine and project, edits project in details, and pre-selects it in Ask agent", async () => {
