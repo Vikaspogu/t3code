@@ -35,7 +35,6 @@ import {
   threadSearchMatchKey,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
-import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   buildProjectFolderSections,
   createMemoizedSectionThreadSorters,
@@ -82,7 +81,7 @@ import {
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
-import type { ThreadMoveAvailability } from "./threadOrder";
+import type { ThreadMoveAvailability } from "@t3tools/client-runtime/state/thread-order";
 
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import type { MessageResolver } from "../../i18n/messages";
@@ -91,9 +90,7 @@ import {
   applyPendingThreadOrder,
   reconcilePendingThreadOrder,
   type PendingThreadOrder,
-} from "./threadOrder";
-
-export const threadListInboxReturns = createInboxReturnTracker();
+} from "@t3tools/client-runtime/state/thread-order";
 
 export function resolveThreadListProviderStack(
   thread: Pick<EnvironmentThreadShell, "providerInstanceHistory" | "modelSelection" | "runtime">,
@@ -109,7 +106,10 @@ export function resolveThreadListProviderStack(
 }
 
 export type { ThreadListStatus };
-export { threadListMinute } from "@t3tools/client-runtime/state/thread-list";
+export {
+  threadListInboxReturns,
+  threadListMinute,
+} from "@t3tools/client-runtime/state/thread-list";
 
 /**
  * Presets for a row's snooze menu, read at the list's minute instead of the

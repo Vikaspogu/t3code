@@ -125,6 +125,7 @@ describe("buildThreadListItems", () => {
     });
     expect(rows.map((row) => (row.type === "list-thread" ? row.item.thread.id : row.type))).toEqual(
       [
+        "list-pinned-shelf",
         pinned!.id,
         active!.id,
         "list-working-shelf",
