@@ -22,6 +22,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 export const OpenItemsAddToolInput = Schema.Struct({
   title: OpenItemAddInput.fields.title,
+  issueUrl: OpenItemAddInput.fields.issueUrl,
   direction: Schema.optionalKey(OpenItemDirection),
   dueAt: OpenItemAddInput.fields.dueAt,
   counterparty: OpenItemAddInput.fields.counterparty,
@@ -65,7 +66,7 @@ export const OpenItemsToolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients),
   Tool.make("t3_open_items_add", {
     description:
-      "Add a manual Open item task. Defaults direction to needs_me and links this thread and its project unless threadId/projectId is null or overridden.",
+      "Add Open item (needs_me, this thread/project unless null). A GitHub/GitLab issueUrl reuses existing items, even done.",
     parameters: OpenItemsAddToolInput,
     success: OpenItemMutationResult,
     failure: OrchestratorMcpFailure,

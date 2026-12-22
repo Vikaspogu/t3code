@@ -182,6 +182,7 @@ export const layer = McpToolAccess.toLayer(OpenItemsToolkit, {
         return yield* openItems
           .add({
             title: input.title,
+            ...(input.issueUrl === undefined ? {} : { issueUrl: input.issueUrl }),
             direction: input.direction ?? "needs_me",
             ...(input.dueAt === undefined ? {} : { dueAt: input.dueAt }),
             ...(input.counterparty === undefined ? {} : { counterparty: input.counterparty }),
