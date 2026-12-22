@@ -87,6 +87,7 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projectionRequests?: ThreadId[];
   readonly projectionInputs?: OrchestrationV2GetThreadProjectionInput[];
   readonly advertiseThreadStop?: boolean;
+  readonly waitForProjection?: Deferred.Deferred<void>;
 }) {
   const client = {
     [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -97,9 +98,10 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
     [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (
       requestInput: OrchestrationV2GetThreadProjectionInput,
     ) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         input.projectionRequests?.push(requestInput.threadId);
         input.projectionInputs?.push(requestInput);
+        if (input.waitForProjection) yield* Deferred.await(input.waitForProjection);
         return input.projection ?? v2Projection;
       }),
     [ORCHESTRATION_V2_WS_METHODS.launchThread]: (launchInput: OrchestrationV2ThreadLaunchInput) =>
@@ -647,6 +649,101 @@ describe("V2 environment commands", () => {
         "command-host-gone-true",
       ]);
     }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect("holds a message sent between two sessions for the next one, then gives it back", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const left: string[] = [];
+      const supervisor = yield* makeSupervisor({ commands, projects: [] });
+      const nextSession = yield* SubscriptionRef.get(supervisor.session);
+      const send = (name: string) =>
+        startThreadTurn({
+          commandId: CommandId.make(name),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make(name),
+            role: "user",
+            text: "hello",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          waitForSession: true,
+          onSent: () => left.push(name),
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+      yield* SubscriptionRef.set(supervisor.session, Option.none());
+      const held = yield* send("held");
+      yield* TestClock.adjust("10 seconds");
+      expect(held.pollUnsafe()).toBeUndefined();
+      expect(left).toEqual([]);
+      yield* SubscriptionRef.set(supervisor.session, nextSession);
+      expect(Exit.isSuccess(yield* Fiber.join(held))).toBe(true);
+
+      yield* SubscriptionRef.set(supervisor.session, Option.none());
+      const returned = yield* send("returned");
+      yield* TestClock.adjust("15 seconds");
+      const exit = yield* Fiber.join(returned);
+      assert(Exit.isFailure(exit));
+      expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+      expect(left).toEqual(["held"]);
+      expect(commands.map((command) => command.commandId)).toEqual(["held"]);
+    }).pipe(Effect.provide(layerTestRandom)),
+  );
+
+  it.effect(
+    "keeps onSent pending until worktree projection lookup finishes before launchThread",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const waitForProjection = yield* Deferred.make<void>();
+        const sent: string[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          launches,
+          waitForProjection,
+        });
+
+        const fiber = yield* startThreadTurn({
+          commandId: CommandId.make("worktree-send"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("worktree-msg"),
+            role: "user",
+            text: "prepare worktree",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          bootstrap: {
+            prepareWorktree: {
+              baseBranch: "main",
+              projectCwd: "/workspace/project",
+            },
+          },
+          onSent: () => sent.push("sent"),
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        yield* Effect.yieldNow;
+        expect(sent).toEqual([]);
+        expect(launches).toEqual([]);
+
+        yield* Deferred.succeed(waitForProjection, undefined);
+        expect(Exit.isSuccess(yield* Fiber.join(fiber))).toBe(true);
+        expect(sent).toEqual(["sent"]);
+        expect(launches).toHaveLength(1);
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   const turnSends = [

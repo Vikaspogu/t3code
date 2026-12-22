@@ -654,6 +654,10 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   const secureStorage = yield* MobileSecureStorage.MobileSecureStorage;
   const lock = yield* Semaphore.make(1);
   const lastUpdatedAt = yield* Ref.make(0);
+  // Last committed preferences, kept only after a clean read (a valid SQLite row, or no row and
+  // no legacy key, with no fallback) or a SQLite write on top of one. Only this store writes
+  // these keys.
+  let clean: Preferences | null = null;
 
   const parsePayload = (raw: string | null): Preferences | null => {
     if (raw === null || !raw.trim()) return null;
@@ -717,6 +721,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   const saveJson = Effect.fn("MobilePreferencesStore.saveJson")(function* (
     payload: string,
     updatedAt?: number,
+    fallbackAbsent = false,
   ) {
     const timestamp = updatedAt ?? (yield* nextUpdatedAt);
     yield* Ref.update(lastUpdatedAt, (last) => Math.max(last, timestamp));
@@ -727,8 +732,9 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       );
       const fallback = yield* encode(PREFERENCES_FALLBACK_KEY, { payload, updatedAt: timestamp });
       yield* secureStorage.setItem(PREFERENCES_FALLBACK_KEY, fallback);
-      return;
+      return false;
     }
+    if (fallbackAbsent) return true;
     yield* secureStorage
       .removeItem(PREFERENCES_FALLBACK_KEY)
       .pipe(
@@ -738,6 +744,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
           ),
         ),
       );
+    return true;
   });
 
   const loadOpenItemsPreference = Effect.gen(function* () {
@@ -759,7 +766,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     return { openItemsEnvironmentId: null };
   }).pipe(Effect.orElseSucceed(() => ({ openItemsPreferenceUnavailable: true as const })));
 
-  const loadUnlocked = Effect.gen(function* () {
+  const readUnlocked = Effect.gen(function* () {
     const databaseResult = yield* Effect.result(database.loadPreferencesJson);
     const databaseAvailable = databaseResult._tag === "Success";
     const storedJson = databaseAvailable
@@ -814,8 +821,10 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     }
 
     let invalidLegacy = false;
+    let legacyAbsent = false;
     if (parsed === null) {
       const legacyJson = yield* secureStorage.getItem(PREFERENCES_KEY);
+      legacyAbsent = legacyJson === null;
       const legacyPreferences = parsePayload(legacyJson);
       invalidLegacy = legacyJson !== null && legacyPreferences === null;
       parsed = legacyPreferences;
@@ -835,18 +844,33 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
 
     const preferences = parsed === null ? {} : sanitizePreferences(parsed);
     const openItems = yield* loadOpenItemsPreference;
-    return {
-      ...preferences,
-      ...openItems,
-      ...(invalidLegacy ||
+    const unavailable =
+      "openItemsPreferenceUnavailable" in openItems ||
+      invalidLegacy ||
       !databaseAvailable ||
       fallbackResult._tag === "Failure" ||
       (fallbackJson !== null && fallback === null) ||
-      (Option.isSome(storedJson) && storedPreferences === null)
-        ? { openItemsPreferenceUnavailable: true as const }
-        : {}),
+      (Option.isSome(storedJson) && storedPreferences === null);
+    const result: Preferences = {
+      ...preferences,
+      ...openItems,
+      ...(unavailable ? { openItemsPreferenceUnavailable: true as const } : {}),
     };
+    const fallbackAbsent = fallbackResult._tag === "Success" && fallbackJson === null;
+    const freshInstall = databaseAvailable && Option.isNone(storedJson) && legacyAbsent;
+    if (
+      fallbackAbsent &&
+      !unavailable &&
+      (freshInstall || (parsed !== null && parsed === storedPreferences))
+    ) {
+      clean = result;
+    }
+    return result;
   });
+
+  const loadUnlocked = Effect.suspend(() =>
+    clean === null ? readUnlocked : Effect.succeed(clean),
+  );
 
   const load = lock
     .withPermits(1)(loadUnlocked)
@@ -858,6 +882,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
         .withPermits(1)(
           Effect.gen(function* () {
             const current = yield* loadUnlocked;
+            const wasClean = clean !== null;
             const patch = yield* Effect.try({
               try: () => transform(current),
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
@@ -868,6 +893,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               openItemsPreferenceUnavailable: _unavailable,
               ...general
             } = next;
+            clean = null;
             if (patch.openItemsEnvironmentId != null) {
               const payload = yield* encode(OPEN_ITEMS_KEY, {
                 environmentId: patch.openItemsEnvironmentId,
@@ -876,7 +902,23 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               if (Object.keys(patch).length === 1) return { ...general, openItemsEnvironmentId };
             }
             const payload = yield* encode(PREFERENCES_KEY, general);
-            yield* saveJson(payload);
+            const savedToDatabase = yield* saveJson(payload, undefined, wasClean);
+            if (wasClean && savedToDatabase && !_unavailable) {
+              const stored = parsePayload(payload);
+              const persistedOpenItemsEnvironmentId =
+                patch.openItemsEnvironmentId != null
+                  ? patch.openItemsEnvironmentId
+                  : current.openItemsEnvironmentId;
+              clean =
+                stored === null
+                  ? null
+                  : {
+                      ...sanitizePreferences(stored),
+                      ...(persistedOpenItemsEnvironmentId !== undefined
+                        ? { openItemsEnvironmentId: persistedOpenItemsEnvironmentId }
+                        : {}),
+                    };
+            }
             return next;
           }),
         )

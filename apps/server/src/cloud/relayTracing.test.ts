@@ -1,6 +1,6 @@
 import { assert, it, vi } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import type { ManagedPolicyDocument, TelemetryTier } from "@t3tools/contracts";
 import * as RelayTracing from "@t3tools/shared/relayTracing";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -15,11 +15,13 @@ import { allowedFor, relayLayer, relayTracingAllowed } from "./relayTracing.ts";
 const tracerFor = (
   policy?: ManagedPolicyDocument,
   environment: NodeJS.ProcessEnv = { T3CODE_TELEMETRY_ENABLED: "true" },
+  configuredTier: TelemetryTier = "off",
 ) =>
   Effect.service(RelayTracing.RelayClientTracer).pipe(
     Effect.provide(
       relayLayer(
         { serviceName: "t3code-server", runtime: "node", client: "environment-server" },
+        (set) => Effect.sync(() => set(configuredTier)),
         { tracesUrl: "https://traces.example.com", tracesDataset: "relay", tracesToken: "token" },
       ).pipe(
         Layer.provide(ManagedPolicy.layerTest(policy)),
@@ -31,9 +33,9 @@ const tracerFor = (
 
 const tracesTo = (policy?: ManagedPolicyDocument) => Effect.map(tracerFor(policy), Option.isSome);
 
-const staysLocal = (environment: NodeJS.ProcessEnv) =>
+const staysLocal = (environment: NodeJS.ProcessEnv, configuredTier: TelemetryTier = "off") =>
   Effect.map(
-    tracerFor(undefined, environment),
+    tracerFor(undefined, environment, configuredTier),
     Option.exists(
       (tracer) =>
         tracer.span({
@@ -66,6 +68,7 @@ it.effect("keeps relay spans local without opt-in", () =>
   Effect.gen(function* () {
     assert.isTrue(yield* staysLocal({}));
     assert.isFalse(yield* staysLocal({ T3CODE_TELEMETRY_ENABLED: "true" }));
+    assert.isFalse(yield* staysLocal({}, "minimal"));
   }),
 );
 
@@ -113,6 +116,7 @@ it.effect("relay tracing waits for the desktop shell's telemetry opt-out", () =>
     Layer.provide(
       relayLayer(
         { serviceName: "t3code-server", runtime: "node", client: "environment-server" },
+        (set) => Effect.sync(() => set("minimal")),
         { tracesUrl: "https://traces.example.com", tracesDataset: "relay", tracesToken: "token" },
       ),
     ),
@@ -132,6 +136,8 @@ it("reports the server's relay tracing policy to clients", () => {
   assert.isFalse(allowedFor({ T3CODE_TELEMETRY_ENABLED: "false" }, undefined));
   assert.isFalse(allowedFor({ CI: "true" }, undefined));
   assert.isTrue(allowedFor({ CI: "true", T3CODE_TELEMETRY_ENABLED: "true" }, undefined));
+  assert.isFalse(allowedFor({}, undefined, "off"));
+  assert.isFalse(allowedFor({ T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1" }, undefined, "full"));
   assert.isFalse(
     allowedFor(
       { T3CODE_TELEMETRY_ENABLED: "true" },

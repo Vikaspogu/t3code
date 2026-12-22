@@ -1,5 +1,8 @@
+import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { beforeEach, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => {
   const values = new Map<string, string>();
@@ -70,10 +73,6 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => null,
-}));
-
 vi.mock("expo-secure-store", () => ({
   deleteItemAsync: mocks.deleteItemAsync,
   getItemAsync: mocks.getItemAsync,
@@ -84,25 +83,30 @@ vi.mock("expo-sqlite", () => ({
   openDatabaseAsync: vi.fn(() => Promise.resolve(mocks.database)),
 }));
 
-vi.mock("expo-crypto", () => ({
-  getRandomBytes: vi.fn(() => new Uint8Array(16)),
-}));
+import * as MobileDatabase from "../persistence/mobile-database";
+import * as MobilePreferences from "../persistence/mobile-preferences";
+import * as MobileSecureStorage from "../persistence/mobile-secure-storage";
 
-vi.mock("expo-constants", () => ({
-  default: { expoConfig: { extra: {} } },
-}));
+// Provided per test, so each test gets a fresh store over the rows it sets up.
+const PreferencesLayer = MobilePreferences.layer.pipe(
+  Layer.provide(Layer.merge(MobileDatabase.layer, MobileSecureStorage.layer)),
+);
+const Store = MobilePreferences.MobilePreferencesStore;
+const loadPreferences = Store.pipe(Effect.flatMap((store) => store.load));
+const savePreferencesPatch = (patch: Partial<MobilePreferences.Preferences>) =>
+  Store.pipe(Effect.flatMap((store) => store.savePatch(patch)));
+const setSecureItem = (key: string, value: string) =>
+  Effect.promise(() => mocks.setItemAsync(key, value));
 
-vi.mock("react-native", () => ({
-  AppState: {
-    currentState: "active",
-    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
-  },
-  Platform: {
-    OS: "ios",
-  },
-}));
-
-import { loadPreferences, savePreferencesPatch } from "../persistence/imperative";
+function preferenceIoCalls() {
+  const isPreferenceQuery = (sql: string) => sql.includes("client_preferences");
+  return {
+    selects: mocks.database.getFirstAsync.mock.calls.filter(([sql]) => isPreferenceQuery(sql))
+      .length,
+    upserts: mocks.database.runAsync.mock.calls.filter(([sql]) => isPreferenceQuery(sql)).length,
+    secureStore: mocks.getItemAsync.mock.calls.length + mocks.deleteItemAsync.mock.calls.length,
+  };
+}
 
 describe("mobile connection storage", () => {
   beforeEach(() => {
@@ -110,135 +114,236 @@ describe("mobile connection storage", () => {
     vi.clearAllMocks();
   });
 
-  it("distinguishes fresh setup from a previously paired, unpinned device", async () => {
-    expect((await loadPreferences()).openItemsEnvironmentId).toBeNull();
-    await mocks.setItemAsync("t3code.connection-catalog.v1", "{}");
-    expect((await loadPreferences()).openItemsEnvironmentId).toBeNull();
-    mocks.clear();
-    await mocks.setItemAsync("t3code.connection-catalog.v1", "{}");
-    expect(await loadPreferences()).toEqual({});
-  });
+  it.effect("distinguishes fresh setup from a previously paired, unpinned device", () =>
+    Effect.gen(function* () {
+      expect((yield* loadPreferences).openItemsEnvironmentId).toBeNull();
+      yield* setSecureItem("t3code.connection-catalog.v1", "{}");
+      expect((yield* loadPreferences).openItemsEnvironmentId).toBeNull();
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("never treats an unreadable Open items pin as a legacy combined list", async () => {
-    await mocks.setItemAsync("t3code.preferences.open-items", '{"environmentId":42}');
-    await savePreferencesPatch({ baseFontSize: 19 });
-    expect(await loadPreferences()).toEqual({
-      baseFontSize: 19,
-      openItemsPreferenceUnavailable: true,
-    });
-    const personal = EnvironmentId.make("personal");
-    await savePreferencesPatch({ openItemsEnvironmentId: personal });
-    expect(await loadPreferences()).toEqual({ baseFontSize: 19, openItemsEnvironmentId: personal });
-  });
+  it.effect("returns empty openItemsEnvironmentId for a previously paired, unpinned device", () =>
+    Effect.gen(function* () {
+      yield* setSecureItem("t3code.connection-catalog.v1", "{}");
+      expect(yield* loadPreferences).toEqual({});
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("keeps the Open items pin across reloads and unrelated preference writes", async () => {
-    const personal = EnvironmentId.make("personal");
-    await savePreferencesPatch({ openItemsEnvironmentId: personal });
-    await savePreferencesPatch({ baseFontSize: 19 });
-    expect((await loadPreferences()).openItemsEnvironmentId).toBe(personal);
-  });
+  it.effect("never treats an unreadable Open items pin as a legacy combined list", () =>
+    Effect.gen(function* () {
+      yield* setSecureItem("t3code.preferences.open-items", '{"environmentId":42}');
+      yield* savePreferencesPatch({ baseFontSize: 19 });
+      expect(yield* loadPreferences).toEqual({
+        baseFontSize: 19,
+        openItemsPreferenceUnavailable: true,
+      });
+      const personal = EnvironmentId.make("personal");
+      yield* savePreferencesPatch({ openItemsEnvironmentId: personal });
+      expect(yield* loadPreferences).toEqual({
+        baseFontSize: 19,
+        openItemsEnvironmentId: personal,
+      });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("persists tab order locally and retains it when another preference changes", async () => {
-    const navigationTabOrder = ["usage", "threads", "pullRequests"];
-    const hiddenNavigationTabs = ["issues", "home"];
-    await savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
-    await savePreferencesPatch({ baseFontSize: 19 });
-    await expect(loadPreferences()).resolves.toEqual({
-      openItemsEnvironmentId: null,
-      navigationTabOrder,
-      hiddenNavigationTabs,
-      baseFontSize: 19,
-    });
-  });
+  it.effect("keeps the Open items pin across reloads and unrelated preference writes", () =>
+    Effect.gen(function* () {
+      const personal = EnvironmentId.make("personal");
+      yield* savePreferencesPatch({ openItemsEnvironmentId: personal });
+      yield* savePreferencesPatch({ baseFontSize: 19 });
+      expect((yield* loadPreferences).openItemsEnvironmentId).toBe(personal);
+      yield* savePreferencesPatch({ openItemsEnvironmentId: null, baseFontSize: 20 });
+      expect((yield* loadPreferences).openItemsEnvironmentId).toBe(personal);
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("falls back to secure storage when SQLite cannot save preferences", async () => {
-    mocks.setDatabaseFailures(true, true);
-    await expect(savePreferencesPatch({ baseFontSize: 19 })).resolves.toEqual({
-      baseFontSize: 19,
-      openItemsEnvironmentId: null,
-      openItemsPreferenceUnavailable: true,
-    });
-    const fallback = JSON.parse(mocks.getStoredValue("t3code.preferences.fallback") ?? "") as {
-      readonly payload: string;
-      readonly updatedAt: number;
-    };
-    expect(JSON.parse(fallback.payload)).toEqual({ baseFontSize: 19 });
-    expect(fallback.updatedAt).toEqual(expect.any(Number));
-  });
+  it.effect(
+    "reads stored preferences once at launch and saves a settled toggle with one write",
+    () =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(JSON.stringify({ baseFontSize: 17 }), 10);
+        yield* setSecureItem("t3code.preferences", JSON.stringify({ baseFontSize: 19 }));
 
-  it("discards malformed saved views without discarding other preferences", async () => {
-    const personal = {
-      environmentId: "personal",
-      views: [{ name: "Check later", source: "all", filter: "upcoming" }],
-      reviewed: [{ id: "one", revision: "v1" }],
-    };
-    const validView = {
-      id: "reviewing",
-      name: "Review queue",
-      environmentId: null,
-      query: "bug",
-      controls: { state: "open", involvement: "reviewing", filters: {}, sort: "updated" },
-    } as const;
-    const validIssueView = {
-      id: "assigned",
-      name: "Assigned",
-      query: "",
-      state: "open",
-      involvement: "assigned",
-      sort: "updated",
-      labels: ["bug"],
-      assignee: { login: "octocat", name: null },
-    } as const;
-    const projectIssueView = {
-      ...validIssueView,
-      id: "project-assigned",
-      name: "Project assigned",
-      projectId: "proj-1",
-      projectEnvironmentId: "env-1",
-    } as const;
-    mocks.setPreferencesJson(
-      JSON.stringify({
+        const launch = yield* Effect.all(
+          Array.from({ length: 5 }, () => loadPreferences),
+          { concurrency: "unbounded" },
+        );
+        expect(launch).toEqual(
+          Array.from({ length: 5 }, () => ({ baseFontSize: 17, openItemsEnvironmentId: null })),
+        );
+        yield* savePreferencesPatch({ threadListSettledShelfExpanded: true });
+
+        expect(
+          preferenceIoCalls(),
+          "launch and a settled toggle redo preference reads or fallback deletes",
+        ).toEqual({ selects: 1, upserts: 1, secureStore: 4 });
+        const expected = {
+          baseFontSize: 17,
+          openItemsEnvironmentId: null,
+          threadListSettledShelfExpanded: true,
+        };
+        expect(yield* loadPreferences).toEqual(expected);
+        expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({
+          baseFontSize: 17,
+          threadListSettledShelfExpanded: true,
+        });
+      }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  it.effect("reads a fresh install's empty preferences once and saves its first toggle once", () =>
+    Effect.gen(function* () {
+      const launch = yield* Effect.all(
+        Array.from({ length: 5 }, () => loadPreferences),
+        { concurrency: "unbounded" },
+      );
+      expect(launch).toEqual(Array.from({ length: 5 }, () => ({ openItemsEnvironmentId: null })));
+      yield* savePreferencesPatch({ threadListSettledShelfExpanded: true });
+
+      expect(
+        preferenceIoCalls(),
+        "a fresh launch and its first toggle redo empty preference reads or fallback deletes",
+      ).toEqual({ selects: 1, upserts: 1, secureStore: 5 });
+      expect(yield* loadPreferences).toEqual({
+        openItemsEnvironmentId: null,
+        threadListSettledShelfExpanded: true,
+      });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  it.effect(
+    "recovers a save that fell back to secure storage instead of serving it from memory",
+    () =>
+      Effect.gen(function* () {
+        mocks.setPreferencesJson(JSON.stringify({ baseFontSize: 17 }), 10);
+        yield* loadPreferences;
+        mocks.setDatabaseFailures(false, true);
+        yield* savePreferencesPatch({ baseFontSize: 19 });
+        mocks.setDatabaseFailures(false, false);
+
+        expect(yield* loadPreferences).toEqual({
+          baseFontSize: 19,
+          openItemsEnvironmentId: null,
+        });
+        expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ baseFontSize: 19 });
+        expect(mocks.getStoredValue("t3code.preferences.fallback")).toBeNull();
+        yield* savePreferencesPatch({ codeWordBreak: true });
+        expect(yield* loadPreferences).toEqual({
+          baseFontSize: 19,
+          codeWordBreak: true,
+          openItemsEnvironmentId: null,
+        });
+      }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  it.effect("persists tab order locally and retains it when another preference changes", () =>
+    Effect.gen(function* () {
+      const navigationTabOrder = ["usage", "threads", "pullRequests"];
+      const hiddenNavigationTabs = ["issues", "home"];
+      yield* savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
+      yield* savePreferencesPatch({ baseFontSize: 19 });
+      expect(yield* loadPreferences).toEqual({
+        openItemsEnvironmentId: null,
+        navigationTabOrder,
+        hiddenNavigationTabs,
+        baseFontSize: 19,
+      });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  it.effect("falls back to secure storage when SQLite cannot save preferences", () =>
+    Effect.gen(function* () {
+      mocks.setDatabaseFailures(true, true);
+      expect(yield* savePreferencesPatch({ baseFontSize: 19 })).toEqual({
+        baseFontSize: 19,
+        openItemsEnvironmentId: null,
+        openItemsPreferenceUnavailable: true,
+      });
+      const fallback = JSON.parse(mocks.getStoredValue("t3code.preferences.fallback") ?? "") as {
+        readonly payload: string;
+        readonly updatedAt: number;
+      };
+      expect(JSON.parse(fallback.payload)).toEqual({ baseFontSize: 19 });
+      expect(fallback.updatedAt).toEqual(expect.any(Number));
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
+
+  it.effect("discards malformed saved views without discarding other preferences", () =>
+    Effect.gen(function* () {
+      const personal = {
+        environmentId: "personal",
+        views: [{ name: "Check later", source: "all", filter: "upcoming" }],
+        reviewed: [{ id: "one", revision: "v1" }],
+      };
+      const validView = {
+        id: "reviewing",
+        name: "Review queue",
+        environmentId: null,
+        query: "bug",
+        controls: { state: "open", involvement: "reviewing", filters: {}, sort: "updated" },
+      } as const;
+      const validIssueView = {
+        id: "assigned",
+        name: "Assigned",
+        query: "",
+        state: "open",
+        involvement: "assigned",
+        sort: "updated",
+        labels: ["bug"],
+        assignee: { login: "octocat", name: null },
+      } as const;
+      const projectIssueView = {
+        ...validIssueView,
+        id: "project-assigned",
+        name: "Project assigned",
+        projectId: "proj-1",
+        projectEnvironmentId: "env-1",
+      } as const;
+      mocks.setPreferencesJson(
+        JSON.stringify({
+          baseFontSize: 17,
+          openItemsInbox: [
+            personal,
+            { ...personal, environmentId: "" },
+            { ...personal, views: [null] },
+          ],
+          pullRequestSavedViews: [
+            validView,
+            {
+              ...validView,
+              id: "invalid",
+              name: "Broken",
+              controls: { ...validView.controls, sort: "unknown" },
+            },
+          ],
+          issueSavedViews: [
+            validIssueView,
+            projectIssueView,
+            { ...validIssueView, id: "invalid", involvement: "x" },
+            { ...validIssueView, id: "invalid-project", projectId: "" },
+          ],
+        }),
+        10,
+      );
+      expect(yield* loadPreferences).toEqual({
+        openItemsEnvironmentId: null,
         baseFontSize: 17,
-        openItemsInbox: [
-          personal,
-          { ...personal, environmentId: "" },
-          { ...personal, views: [null] },
-        ],
-        pullRequestSavedViews: [
-          validView,
-          {
-            ...validView,
-            id: "invalid",
-            name: "Broken",
-            controls: { ...validView.controls, sort: "unknown" },
-          },
-        ],
-        issueSavedViews: [
-          validIssueView,
-          projectIssueView,
-          { ...validIssueView, id: "invalid", involvement: "x" },
-          { ...validIssueView, id: "invalid-project", projectId: "" },
-        ],
-      }),
-      10,
-    );
-    expect(await loadPreferences()).toEqual({
-      openItemsEnvironmentId: null,
-      baseFontSize: 17,
-      openItemsInbox: [personal],
-      pullRequestSavedViews: [validView],
-      issueSavedViews: [validIssueView, projectIssueView],
-    });
-  });
+        openItemsInbox: [personal],
+        pullRequestSavedViews: [validView],
+        issueSavedViews: [validIssueView, projectIssueView],
+      });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 
-  it("keeps SQLite authoritative when stale legacy preferences remain", async () => {
-    mocks.setPreferencesJson(JSON.stringify({ baseFontSize: 21 }), 30);
-    await mocks.setItemAsync("t3code.preferences", JSON.stringify({ baseFontSize: 19 }));
+  it.effect("keeps SQLite authoritative when stale legacy preferences remain", () =>
+    Effect.gen(function* () {
+      mocks.setPreferencesJson(JSON.stringify({ baseFontSize: 21 }), 30);
+      yield* setSecureItem("t3code.preferences", JSON.stringify({ baseFontSize: 19 }));
 
-    await expect(loadPreferences()).resolves.toEqual({
-      baseFontSize: 21,
-      openItemsEnvironmentId: null,
-    });
-    expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ baseFontSize: 21 });
-  });
+      expect(yield* loadPreferences).toEqual({
+        baseFontSize: 21,
+        openItemsEnvironmentId: null,
+      });
+      expect(JSON.parse(mocks.getPreferencesJson() ?? "")).toEqual({ baseFontSize: 21 });
+    }).pipe(Effect.provide(PreferencesLayer)),
+  );
 });

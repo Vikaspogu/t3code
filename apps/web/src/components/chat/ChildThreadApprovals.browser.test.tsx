@@ -118,7 +118,9 @@ function setup() {
 
 it("shows a failed decision and clears the error when the user retries", async () => {
   const { thread } = setup();
-  await using screen = await render(<ChildThreadApprovals threadRef={thread} />);
+  await using screen = await render(
+    <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />,
+  );
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.element(screen.getByRole("alert")).toHaveTextContent("Child environment offline");
   await screen.getByRole("button", { name: "Approve", exact: true }).click();
@@ -134,7 +136,7 @@ it.each(["provider", "thread details"])(
     const { thread, providers, detail } = setup();
     await using screen = await render(
       <AppAtomRegistryProvider>
-        <ChildThreadApprovals threadRef={thread} />
+        <ChildThreadApprovals threadRef={thread} onOpenThread={() => {}} />
       </AppAtomRegistryProvider>,
     );
     const approve = screen.getByRole("button", { name: "Approve", exact: true });

@@ -65,11 +65,11 @@ No. T3 Code focuses on frontier coding agents.
 
 No. Code and prompts go directly from your machine to your chosen provider. With T3 Connect, traffic travels over a Cloudflare tunnel (`cloudflared` on your machine); T3's relay coordinates the link without proxying your HTTP/WebSocket sessions.
 
-Product usage events and relay diagnostics are off by default. If you opt in, events include provider, model, and token totals, with no prompts or file contents. Enable server and desktop telemetry with `T3CODE_TELEMETRY_ENABLED=true`. `DO_NOT_TRACK=1` keeps them off. See [Product usage data](./telemetry.md).
+Product usage events and relay diagnostics are off by default. If you opt in, events include hashed IDs, provider and model names, token counts, and timings, with no prompts or file contents. Choose **Off** (default), **Minimal**, or **Full** in **Settings → General → Privacy & telemetry** in the web or desktop app, or set `T3CODE_TELEMETRY_ENABLED=true` / `T3CODE_TELEMETRY_TIER=minimal|full` on the host. `T3CODE_TELEMETRY_ENABLED=false` and `DO_NOT_TRACK=1` keep them off. The mobile app's own crash reports and connection traces are off by default and have separate switches in **Settings → About T3 Code → Diagnostics**. See [Product usage data](./telemetry.md).
 
 ## Worktrees are eating my disk. How do I clean them up?
 
-Enable automatic cleanup or run **Delete now** in **Settings → Worktrees → Cleanup**. See [Storage cleanup](./project-settings.md#storage-cleanup).
+Enable automatic cleanup in **Settings → Worktrees → Cleanup**, or run **Delete now** in **Settings → Maintenance → Cleanup**. See [Storage cleanup](./project-settings.md#storage-cleanup).
 
 ## Is there voice input?
 
