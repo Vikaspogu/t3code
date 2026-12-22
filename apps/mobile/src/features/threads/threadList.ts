@@ -13,7 +13,6 @@ import {
   QUEUED_TURN_START_GRACE_MS,
   resolveSnoozePresets,
   snoozeWakeLabel,
-  threadWokeAt,
   type SnoozePreset,
 } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -54,6 +53,7 @@ import {
   type ThreadListGroupListItem,
   projectFolderListItemsAreEqual,
   resolveThreadListSection,
+  resolveThreadListWokeAt,
   searchThreadList,
   spliceProjectFolderListItems,
   THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -107,6 +107,7 @@ export function resolveThreadListProviderStack(
 
 export type { ThreadListStatus };
 export {
+  resolveThreadListWokeAt,
   threadListInboxReturns,
   threadListMinute,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -272,21 +273,6 @@ export function resolveThreadListShelfDot(
   }
   if (statuses.includes("working") || statuses.includes("preparing")) return "working";
   return null;
-}
-
-export function resolveThreadListWokeAt(
-  thread: EnvironmentThreadShell,
-  options: { readonly now: string },
-): string | null {
-  // Older servers cannot persist an acknowledgement.
-  if (thread.lastVisitedAt === undefined || thread.settledOverride === "settled") return null;
-  const wokeAt = threadWokeAt(thread, options);
-  if (wokeAt === null) return null;
-  const wokeAtMs = Date.parse(wokeAt);
-  const lastVisitedAtMs = Date.parse(thread.lastVisitedAt ?? "");
-  return !Number.isNaN(wokeAtMs) && (Number.isNaN(lastVisitedAtMs) || lastVisitedAtMs < wokeAtMs)
-    ? wokeAt
-    : null;
 }
 
 export { resolveThreadListStatus };

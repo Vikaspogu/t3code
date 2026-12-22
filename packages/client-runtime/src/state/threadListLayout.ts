@@ -421,7 +421,7 @@ export { resolveThreadListStatus, resolveThreadListRowStatus };
 export type ThreadListShelfDot = "attention" | "failed" | "unread" | "working";
 
 /** The dot on a collapsed shelf header: the most urgent state among its hidden threads. */
-export function resolveThreadListShelfDot(
+function resolveThreadListShelfDot(
   threads: ReadonlyArray<
     Pick<
       EnvironmentThreadShell,
