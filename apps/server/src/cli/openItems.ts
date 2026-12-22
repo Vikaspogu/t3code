@@ -42,6 +42,13 @@ const openItemsAddCommand = Command.make("add", {
       ),
     ),
   ),
+  issueUrl: Flag.optional(
+    Flag.String("issue-url").pipe(
+      Flag.withDescription(
+        "Reuse an Open item by GitHub or GitLab issue URL, including completed items.",
+      ),
+    ),
+  ),
   counterparty: Flag.optional(
     Flag.String("counterparty").pipe(Flag.withDescription("Person or team this item involves.")),
   ),
@@ -68,6 +75,7 @@ const openItemsAddCommand = Command.make("add", {
               title,
               direction: flags.direction,
               ...(Option.isSome(flags.due) ? { dueAt: flags.due.value } : {}),
+              ...(Option.isSome(flags.issueUrl) ? { issueUrl: flags.issueUrl.value } : {}),
               ...(Option.isSome(flags.counterparty)
                 ? { counterparty: flags.counterparty.value }
                 : {}),

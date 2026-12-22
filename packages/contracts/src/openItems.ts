@@ -72,7 +72,7 @@ export const OPEN_ITEM_SOURCE_LABELS: Record<OpenItemsSourceKind, string> = {
   github: "GitHub",
   gitlab: "GitLab",
 };
-const OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH = 400;
+export const OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH = 400;
 
 export const OpenItemDirection = Schema.Literals(["needs_me", "waiting_on_other", "maybe"]);
 export type OpenItemDirection = typeof OpenItemDirection.Type;
@@ -468,6 +468,7 @@ export const OpenItem = Schema.Struct({
   workRevision: Schema.optionalKey(Schema.NullOr(Schema.String)),
   inProgressAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   workThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  issueUrl: Schema.optionalKey(sourceText(2048)),
   source: Schema.optionalKey(Schema.NullOr(OpenItemSource)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -828,6 +829,7 @@ export type OpenItemListResult = typeof OpenItemListResult.Type;
 
 export const OpenItemAddInput = Schema.Struct({
   ...commitmentFields,
+  issueUrl: OpenItem.fields.issueUrl,
   title: OpenItemTitle,
   direction: OpenItemDirection,
   dueAt: Schema.optionalKey(Schema.NullOr(OpenItemDate)),
