@@ -3451,6 +3451,94 @@ it.layer(layer)("OpenItemsService", (it) => {
     }),
   );
 
+  it.effect("shares one issue across a manual add and verified reports in either order", () =>
+    Effect.gen(function* () {
+      const service = yield* OpenItems.OpenItemsService;
+      const scheduledTaskId = ScheduledTaskId.make("scheduled-task:issue-links");
+      const run = yield* claimRun(scheduledTaskId, ["github", "gitlab"]);
+      const gh = "https://github.com/acme/app/issues/1130";
+      const gl = "https://git.example.com/team/group/app/-/issues/1130";
+      const input = {
+        title: "Verify restore",
+        direction: "needs_me" as const,
+        threadId: ThreadId.make("thread:investigation"),
+        issueUrl: gh,
+      };
+      const { item } = yield* service.add(input);
+      const retry = yield* service.add({ ...input, issueUrl: gh + "#issuecomment-12" });
+      assert.strictEqual(retry.item.id, item.id);
+      yield* service
+        .update({
+          id: item.id,
+          dueAt: "2030-01-01",
+          repeat: { frequency: "daily", timeZone: "UTC" },
+        })
+        .pipe(Effect.flip);
+      const unrelated = yield* service.add({ title: input.title, direction: input.direction });
+      assert.notStrictEqual(unrelated.item.id, item.id);
+      yield* service
+        .add({ ...input, issueUrl: "https://github.com/acme/app/pull/1130" })
+        .pipe(Effect.flip);
+      const report = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [
+            {
+              title: "Assigned issue",
+              direction: "waiting_on_other",
+              source: "github",
+              conversationKey: "ACME/app#1130",
+              messageId: "issue",
+              url: "https://github.com/ACME/App/issues/1130",
+              excerpt: "Check the restore.",
+            },
+            {
+              title: "Fix runner",
+              direction: "needs_me",
+              source: "gitlab",
+              conversationKey: "team/group/app#1130",
+              messageId: "issue",
+              url: gl + "#note_8",
+              excerpt: "Fix runner.",
+            },
+          ],
+          sources: [
+            { source: "github", status: "ok" },
+            { source: "gitlab", status: "ok" },
+          ],
+        },
+        run.authorize,
+      );
+      assert.strictEqual(report.accepted, 1);
+      assert.strictEqual(report.duplicates, 1);
+      const linked = (yield* service.add(input)).item;
+      assert.strictEqual(linked.id, item.id);
+      assert.strictEqual(linked.title, input.title);
+      assert.strictEqual(linked.direction, input.direction);
+      assert.strictEqual(linked.threadId, input.threadId);
+      assert.strictEqual(linked.source?.kind, "github");
+      const followUp = yield* claimRun(scheduledTaskId, ["github"], "run:issue-recheck");
+      const result = yield* service.report(
+        {
+          scheduledTaskId,
+          proposals: [],
+          sources: [{ source: "github", status: "ok" }],
+          checks: [{ itemId: item.id, result: "resolved", evidence: "Issue closed." }],
+        },
+        followUp.authorize,
+      );
+      assert.strictEqual(result.closed, 1);
+      assert.strictEqual((yield* service.add(input)).item.status, "done");
+      const scanned = (yield* service.add({
+        ...input,
+        issueUrl: gl.replace("/issues/", "/work_items/"),
+      })).item;
+      assert.strictEqual(scanned.title, "Fix runner");
+      yield* service.update({ id: scanned.id, status: "done" });
+      assert.strictEqual((yield* service.add({ ...input, issueUrl: gl })).item.status, "done");
+      for (const id of [scanned.id, item.id, unrelated.item.id]) yield* service.delete({ id });
+    }),
+  );
   it.effect(
     "validates, deduplicates, re-checks, and isolates GitHub and GitLab issue proposals across all five sources",
     () =>

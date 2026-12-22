@@ -271,7 +271,7 @@ it.effect(
 
       const autoLinked = yield* runManualTool(
         "t3_open_items_add",
-        { title: "Clean up stale worktrees" },
+        { title: "Clean up stale worktrees", issueUrl: "https://github.com/acme/app/issues/42" },
         { added },
       );
       expect(autoLinked).toMatchObject({
@@ -284,6 +284,7 @@ it.effect(
       });
       expect(added.at(-1)).toMatchObject({
         title: "Clean up stale worktrees",
+        issueUrl: "https://github.com/acme/app/issues/42",
         direction: "needs_me",
         threadId,
         projectId,

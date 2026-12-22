@@ -4,6 +4,7 @@ import {
   ProjectId,
   ThreadId,
   OPEN_ITEM_ARCHIVE_UNTIL,
+  OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH,
   OPEN_ITEM_CHECKLIST_TEMPLATE_LIMIT,
   OPEN_ITEM_RECHECK_LIMIT_PER_SOURCE,
   OPEN_ITEM_REVIEW_LIMIT,
@@ -427,11 +428,13 @@ function nextOccurrence(repeat: OpenItemRepeat, anchorAt: string, dueAt: string,
 const validRepeat = (item: OpenItem) =>
   !item.repeat ||
   (!item.source &&
+    !item.issueUrl &&
     item.dueAt !== null &&
     Option.isSome(DateTime.zoneMakeNamed(item.repeat.timeZone)));
 
 const StoredOpenItem = Schema.Struct({
   ...OpenItem.fields,
+  issueUrl: Schema.NullOr(Schema.String),
   source: Schema.optionalKey(Schema.NullOr(Schema.fromJsonString(OpenItemSource))),
   watch: Schema.NullOr(Schema.fromJsonString(OpenItemWatch)),
   repeat: Schema.NullOr(Schema.fromJsonString(OpenItemRepeat)),
@@ -443,6 +446,7 @@ const StoredOpenItem = Schema.Struct({
 function toItem(row: typeof StoredOpenItem.Type): OpenItem {
   const {
     workRevision,
+    issueUrl,
     repeat,
     checklist,
     counterparty,
@@ -457,6 +461,7 @@ function toItem(row: typeof StoredOpenItem.Type): OpenItem {
   } = row;
   return {
     ...item,
+    ...(issueUrl === null ? {} : { issueUrl }),
     ...(workRevision == null ? {} : { workRevision }),
     ...(repeat === null ? {} : { repeat }),
     ...(checklist === null ? {} : { checklist }),
@@ -696,18 +701,16 @@ const isSafeRepoSegment = (segment: string, disallowGitSuffix: boolean) =>
   segment !== ".." &&
   (!disallowGitSuffix || !segment.toLowerCase().endsWith(".git"));
 
-/** Validates a GitHub or GitLab issue proposal once and returns its canonical dedupe key. */
-const gitHostIssueDedupeKey = (proposal: BuiltinProposal): string | null => {
-  if (proposal.messageId !== "issue") return null;
-  if (proposal.source !== "github" && proposal.source !== "gitlab") return null;
-  const parsed = parseStrictIssueUrl(proposal.url);
+const gitHostIssue = (value: string) => {
+  const parsed = parseStrictIssueUrl(value);
   if (parsed === null) return null;
   const { url, segments } = parsed;
   let repoSegments: ReadonlyArray<string>;
   let numberText: string | undefined;
-  if (proposal.source === "github") {
+  const source = segments.length === 4 ? "github" : "gitlab";
+  if (source === "github") {
     if (url.hash !== "" && !/^#issuecomment-[1-9]\d*$/.test(url.hash)) return null;
-    if (segments.length !== 4 || segments[2] !== "issues") return null;
+    if (segments[2] !== "issues") return null;
     repoSegments = segments.slice(0, 2);
     numberText = segments[3];
   } else {
@@ -741,14 +744,25 @@ const gitHostIssueDedupeKey = (proposal: BuiltinProposal): string | null => {
   ) {
     return null;
   }
-  const expectedKey = `${repoSegments.join("/")}#${numberText}`;
-  if (proposal.conversationKey.toLowerCase() !== expectedKey.toLowerCase()) return null;
-  return `${proposal.source} ${url.origin.toLowerCase()} ${expectedKey.toLowerCase()}`;
+  const repo = repoSegments.join("/").toLowerCase();
+  const key = `${repo}#${numberText}`;
+  if (key.length > OPEN_ITEM_CONVERSATION_KEY_MAX_LENGTH) return null;
+  const origin = url.origin.toLowerCase();
+  return {
+    source,
+    key,
+    conversationKey: `${source} ${origin} ${key}`,
+    issueUrl: `${origin}/${repo}/${source === "gitlab" ? "-/" : ""}issues/${numberText}`,
+  };
 };
 
-const canonicalReportIdentity = (
-  proposal: BuiltinProposal,
-): { readonly conversationKey: string; readonly messageId: string } | null => {
+interface ReportIdentity {
+  readonly conversationKey: string;
+  readonly messageId: string;
+  readonly issueUrl?: string;
+}
+
+const canonicalReportIdentity = (proposal: BuiltinProposal): ReportIdentity | null => {
   if (proposal.source === "slack") {
     const message = parseSlackMessageUrl(proposal.url, proposal.conversationKey);
     if (!message || message.messageId !== canonicalSlackTs(proposal.messageId)) return null;
@@ -758,8 +772,15 @@ const canonicalReportIdentity = (
     };
   }
   if (proposal.source === "github" || proposal.source === "gitlab") {
-    const conversationKey = gitHostIssueDedupeKey(proposal);
-    return conversationKey === null ? null : { conversationKey, messageId: "issue" };
+    const issue = gitHostIssue(proposal.url);
+    if (
+      !issue ||
+      issue.source !== proposal.source ||
+      proposal.messageId !== "issue" ||
+      issue.key !== proposal.conversationKey.toLowerCase()
+    )
+      return null;
+    return { conversationKey: issue.conversationKey, messageId: "issue", issueUrl: issue.issueUrl };
   }
   try {
     if (proposal.source === "jira") {
@@ -809,6 +830,7 @@ const itemColumns = (sql: SqlClient.SqlClient) => sql`
   thread_id AS "threadId",
   project_id AS "projectId",
   in_progress_at AS "inProgressAt",
+  issue_url AS "issueUrl",
   source_json AS "source",
   created_at AS "createdAt",
   updated_at AS "updatedAt",
@@ -1055,6 +1077,7 @@ const make = Effect.gen(function* () {
   const matchesSearchQuery = (query: string) => sql`(
       instr(lower(title), lower(${query}))
       OR instr(lower(counterparty), lower(${query}))
+      OR instr(lower(issue_url), lower(${query}))
       OR instr(lower(json_extract(source_json, '$.excerpt')), lower(${query}))
       OR instr(lower(json_extract(source_json, '$.label')), lower(${query}))
       OR instr(lower(json_extract(source_json, '$.conversationKey')), lower(${query}))
@@ -1855,6 +1878,7 @@ const make = Effect.gen(function* () {
       projectId: input.projectId ?? null,
       inProgressAt: null,
       workThreadId: null,
+      ...(input.issueUrl === undefined ? {} : { issueUrl: input.issueUrl }),
       source: null,
       createdAt: now,
       updatedAt: now,
@@ -1869,12 +1893,13 @@ const make = Effect.gen(function* () {
       INSERT INTO open_items (
         id, title, direction, status, due_at, thread_id, project_id,
         counterparty, repeat_json, repeat_anchor_at, repeat_previous_id, checklist_json,
-        created_at, updated_at, closed_at
+        issue_url, created_at, updated_at, closed_at
       ) VALUES (
         ${item.id}, ${item.title}, ${item.direction}, ${item.status}, ${item.dueAt},
         ${item.threadId}, ${item.projectId}, ${item.counterparty ?? null},
         ${item.repeat ? encodeJson(item.repeat) : null}, ${item.repeat ? (previous?.anchorAt ?? item.dueAt) : null},
-        ${previous?.item.id ?? null}, ${item.checklist ? encodeJson(item.checklist) : null}, ${item.createdAt}, ${item.updatedAt},
+        ${previous?.item.id ?? null}, ${item.checklist ? encodeJson(item.checklist) : null},
+        ${item.issueUrl ?? null}, ${item.createdAt}, ${item.updatedAt},
         ${item.closedAt}
       )
     `.pipe(Effect.mapError(failWith("Could not save the item.")));
@@ -1882,9 +1907,40 @@ const make = Effect.gen(function* () {
   });
 
   const add = Effect.fn("OpenItemsService.add")(function* (input: OpenItemAddInput) {
-    const item = yield* insertItem(input, yield* nowIso);
-    yield* notifyChanged;
-    return { item };
+    const now = yield* nowIso;
+    if (input.issueUrl === undefined) {
+      const item = yield* insertItem(input, now);
+      yield* notifyChanged;
+      return { item };
+    }
+    const issue = gitHostIssue(input.issueUrl);
+    if (!issue || input.repeat) {
+      return yield* new OpenItemError({
+        message: "Use a GitHub or GitLab HTTPS issue URL for a non-repeating item.",
+      });
+    }
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          // Scanner reports are task-scoped. An explicit issue link can reuse a surviving item from any task.
+          const [existing] = yield* sql<{ id: OpenItemId }>`
+            SELECT id FROM open_items WHERE issue_url = ${issue.issueUrl} OR id IN (
+              SELECT item_id FROM open_item_reports WHERE message_id = 'issue'
+                AND conversation_key = ${issue.conversationKey}
+            )
+            ORDER BY status = 'open' DESC, created_at, id LIMIT 1
+          `;
+          if (existing) return { item: yield* requireItem(existing.id) };
+          const item = yield* insertItem({ ...input, issueUrl: issue.issueUrl }, now);
+          yield* sql.afterCommit(notifyChanged);
+          return { item };
+        }),
+      )
+      .pipe(
+        Effect.catchTags({
+          SqlError: (cause) => Effect.fail(failWith("Could not link the issue.")(cause)),
+        }),
+      );
   });
 
   const setLink = Effect.fn("OpenItemsService.setLink")(function* (
@@ -2097,7 +2153,7 @@ const make = Effect.gen(function* () {
           if (!validRepeat(next)) {
             return yield* new OpenItemError({
               message:
-                "Only a manually created item with a due date and a valid time zone can repeat.",
+                "Only a manual item without an issue link and with a due date and valid time zone can repeat.",
               itemId: next.id,
             });
           }
@@ -2226,7 +2282,7 @@ const make = Effect.gen(function* () {
           const valid: Array<{
             readonly proposal: OpenItemReportProposal;
             readonly source: typeof OpenItemSource.Type;
-            readonly identity: { readonly conversationKey: string; readonly messageId: string };
+            readonly identity: ReportIdentity;
           }> = [];
           for (const proposal of input.proposals) {
             const key = openItemSourceRefKey(proposal);
@@ -2332,10 +2388,15 @@ const make = Effect.gen(function* () {
             `;
           }
           const repeats: typeof valid = [];
+          let refreshed = false;
           for (const entry of valid) {
             const { proposal, source, identity: canonical } = entry;
-            const uuid = yield* uuidV4;
-            const itemId = OpenItemId.make(`open-item:${uuid}`);
+            const [linked] = canonical.issueUrl
+              ? yield* sql<{ id: OpenItemId; updated_at: string }>`
+                  SELECT id, updated_at FROM open_items WHERE issue_url = ${canonical.issueUrl}
+                `
+              : [];
+            const itemId = linked?.id ?? OpenItemId.make(`open-item:${yield* uuidV4}`);
             const inserted = yield* insertReport({
               scheduledTaskId: input.scheduledTaskId,
               conversationKey: canonical.conversationKey,
@@ -2352,6 +2413,19 @@ const make = Effect.gen(function* () {
                   (proposal.pdfReceipt !== undefined || (finalizing && proposal.refreshText)))
               )
                 repeats.push(entry);
+              continue;
+            }
+            if (linked) {
+              // Only a validated report may attach scanner evidence. Never displace a user watch or repeat.
+              const attached = yield* sql`
+                UPDATE open_items SET source_json = ${encodeJson(source)},
+                  due_at_overridden = CASE WHEN due_at IS NOT NULL THEN 1 ELSE due_at_overridden END,
+                  updated_at = ${nextRevision(linked.updated_at, reportedAt)}
+                WHERE id = ${linked.id} AND source_json IS NULL AND repeat_json IS NULL AND watch_json IS NULL
+                RETURNING id
+              `;
+              if (attached.length) refreshed = true;
+              duplicates += 1;
               continue;
             }
             yield* sql`
@@ -2410,7 +2484,7 @@ const make = Effect.gen(function* () {
                   const sent = items.find((item) => item.id === check.itemId)!;
                   const found = yield* findRow(check.itemId);
                   if (Option.isNone(found)) continue;
-                  const item = found.value;
+                  const item = toItem(found.value);
                   const updatedAt = nextRevision(item.updatedAt, reportedAt);
                   const matches =
                     item.status === "open" &&
@@ -2581,7 +2655,6 @@ const make = Effect.gen(function* () {
             }
           }
           // Refresh metadata after checks so a repeat in the final batch doesn't invalidate its own check.
-          let refreshed = false;
           for (const { proposal, source, identity } of repeats) {
             const [stored] = yield* sql<{
               id: string;
