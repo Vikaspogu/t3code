@@ -196,6 +196,9 @@ vi.mock("../../state/shell", () => ({ environmentShell: { statusAtom: () => "sta
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
   isAtomCommandInterrupted: () => false,
 }));
+vi.mock("../../state/new-thread-project", () => ({
+  readNewThreadProject: (project: EnvironmentProject) => project,
+}));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { openScratch: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => harness.openScratch }));
 vi.mock("../../state/session", () => ({

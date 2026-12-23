@@ -68,9 +68,8 @@ export function Sheet(props: SheetProps) {
                 sheet
                 title={props.title}
                 hideBottomBorder
-                {...(confirm
-                  ? { confirm, onClose: close, closeAccessibilityLabel: gt`Cancel` }
-                  : { onBack: close })}
+                onClose={close}
+                {...(confirm ? { confirm, closeAccessibilityLabel: gt`Cancel` } : undefined)}
               />
             )}
             <ScreenContent avoidsKeyboard={confirm !== undefined}>
