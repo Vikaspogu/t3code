@@ -69,6 +69,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsSection } from "./components/SettingsSection";
 import { McpServerSheet } from "./McpServerSheet";
+import { ContextInventorySection } from "./ContextInventorySection";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { pushSettingsPage } from "./settings-navigation";
 
@@ -317,6 +318,11 @@ function EnvironmentTools(props: {
           }
         />
       ) : null}
+      <ContextInventorySection
+        environmentId={environmentId}
+        projectId={projectScoped && projects.length === 1 ? projects[0]!.id : undefined}
+        title={titled(gt`Context inventory`)}
+      />
       {form === null ? null : (
         <McpServerSheet
           key={form.id}

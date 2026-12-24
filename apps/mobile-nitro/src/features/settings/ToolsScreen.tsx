@@ -77,6 +77,7 @@ import {
   useSettingsScopeFilter,
 } from "./EnvironmentPicker.tsx";
 import { startMcpServerEditor } from "./mcpServerEditor.ts";
+import { ContextInventorySection } from "./ContextInventorySection.tsx";
 
 export const TOOLS_TITLE = msg("Tools");
 
@@ -352,6 +353,11 @@ function EnvironmentTools(props: {
           run={run}
         />
       ) : null}
+      <ContextInventorySection
+        environmentId={environmentId}
+        projectId={projectScoped && projects.length === 1 ? projects[0]!.id : undefined}
+        title={titled(m(msg("Context inventory")))}
+      />
     </View>
   );
 }
