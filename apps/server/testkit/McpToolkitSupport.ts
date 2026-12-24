@@ -79,6 +79,8 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import * as LanguageApprovals from "../src/workspace/LanguageApprovals.ts";
+import * as WorkspaceLanguage from "../src/workspace/WorkspaceLanguage.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
@@ -92,6 +94,21 @@ const layerTerminalManager = Layer.effect(
   ),
 );
 
+export const layerLanguageTools = Layer.mergeAll(
+  LanguageApprovals.layer,
+  Layer.succeed(WorkspaceLanguage.WorkspaceLanguage, {
+    resolveTarget: () => Effect.succeed(null),
+    disconnect: () => Effect.void,
+    request: () => Effect.die("unused editor request"),
+    requestFromDisk: (_input, cwd, authorize) =>
+      authorize(cwd, "typescript").pipe(
+        Effect.map((allowed) =>
+          allowed ? { version: 1, hover: cwd } : { version: 1, unavailable: "inactive" as const },
+        ),
+      ),
+  }),
+);
+
 const layerFoundation = Layer.mergeAll(
   ManagedPolicy.layerTest(),
   FeatureFlags.layer,
@@ -99,6 +116,7 @@ const layerFoundation = Layer.mergeAll(
   VcsProcess.layer,
   VcsProjectConfig.layer,
   WorkspacePaths.layer,
+  layerLanguageTools,
   T3ProjectFileLoader.layer,
   IdAllocator.layer,
   ProjectStore.layer,

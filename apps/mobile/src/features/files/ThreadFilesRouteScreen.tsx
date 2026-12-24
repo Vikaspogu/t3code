@@ -1,3 +1,10 @@
+import { createMobileCodeActions } from "@t3tools/client-runtime/mobile-workspace-language";
+import { practiceLocationAtom } from "@t3tools/client-runtime/workspaceLanguage";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { serverEnvironment } from "../../state/server";
+import { uuidv4 } from "../../lib/uuid";
+import * as Dialog from "../../components/ui/Dialog";
+import { confirm } from "../library/removal";
 import { artifactLibraryWorkspaceSource } from "@t3tools/client-runtime/state/artifact-library";
 import { useSaveToLibrary } from "../library/SaveToLibrary";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
@@ -24,7 +31,7 @@ import {
   type ProjectReadFileResult,
   ThreadId,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { FILE_COMMENT_SECTION_TITLE } from "@t3tools/shared/reviewCommentFormat";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -201,6 +208,7 @@ function FileHeader(props: {
 }
 
 const isProjectReadFileError = Schema.is(ProjectReadFileError);
+const noPracticeLocation = Atom.make(null);
 
 type FileViewMode = "preview" | "source";
 
@@ -909,6 +917,76 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     onQuoted: () => setQuotedToastCount((count) => count + 1),
   });
 
+  const practice = useAtomValue(
+    environmentId && threadId
+      ? practiceLocationAtom({ environmentId, threadId })
+      : noPracticeLocation,
+  );
+  const jump = (path: string, line: number) => {
+    if (!environmentId || !threadId) return;
+    commentSelection.clearSelection();
+    navigation.dispatch(
+      StackActions.push("ThreadFile", {
+        environmentId,
+        threadId,
+        path: fileRoutePathSegments(path),
+        line: String(line),
+      }),
+    );
+  };
+  const target = commentSelection.activeCommentTarget;
+  const codeActions = useMemo(
+    () =>
+      createMobileCodeActions({
+        environmentId,
+        threadId,
+        cwd,
+        relativePath,
+        target,
+        file: fileData,
+      }),
+    [cwd, environmentId, threadId, relativePath, target, fileData],
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancel the host query when its file or selected lines change
+  useEffect(() => {
+    if (!codeActions) return;
+    const unsubscribe = navigation.addListener("blur", codeActions.cancel);
+    return () => {
+      unsubscribe();
+      codeActions.cancel();
+    };
+  }, [codeActions, navigation]);
+  const languageConfig = serverEnvironment.configValueAtom(environmentId);
+  const languagePermission = projectEnvironment.language.permissionAtom(environmentId);
+  const languageSupported = useAtomValue(
+    languageConfig,
+    (config) => config?.projectLanguage === true,
+  );
+  const languagePermitted = useAtomValue(languagePermission);
+  const showCodeActions = (mode: "selection" | "problems") => {
+    void codeActions?.open(
+      {
+        registry: appAtomRegistry,
+        command: projectEnvironment.language,
+        config: languageConfig,
+        permission: languagePermission,
+        focused: () => navigation.isFocused(),
+        randomUUID: uuidv4,
+        addToDraft: commentSelection.addToDraft,
+        jump,
+        m: messages,
+        alert: Dialog.alert,
+        confirm,
+        choose: (title, choices) =>
+          void Dialog.choose(
+            title,
+            choices.map(({ title: text, onPress }) => ({ text, onPress })),
+          ),
+      },
+      mode,
+    );
+  };
+
   const handleSelectFile = (path: string) => {
     const hostPath = directoryPath === null ? null : resolveWorkspaceFilePath(directoryPath, path);
     // A tree entry is already workspace-relative; resolving `~/` here would read it as home.
@@ -1014,6 +1092,24 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             icon: "character.cursor.ibeam",
             inline: false,
             onPress: () => setTextSelectionPath(selectingText ? null : relativePath),
+          } as const)
+        : null,
+      codeActions?.canQuery && languageSupported && languagePermitted
+        ? ({
+            id: "problems",
+            title: gt`Problems`,
+            icon: "exclamationmark.triangle",
+            inline: false,
+            onPress: () => showCodeActions("problems"),
+          } as const)
+        : null,
+      practice && practice.environmentId === environmentId && practice.cwd === cwd
+        ? ({
+            id: "practice",
+            title: gt`Jump to practice`,
+            icon: "arrow.uturn.backward",
+            inline: false,
+            onPress: () => jump(practice.relativePath, practice.line),
           } as const)
         : null,
       save ? { ...save, inline: false } : null,
@@ -1250,6 +1346,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             bottomInset={insets.bottom}
             action={commentSelection.selectionAction}
             onClear={commentSelection.clearSelection}
+            onCodeActions={codeActions && target ? () => showCodeActions("selection") : undefined}
           />
         ) : null}
       </ScreenContent>

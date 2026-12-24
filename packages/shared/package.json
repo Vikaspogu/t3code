@@ -45,6 +45,7 @@
     "./otelEnvironment": "./src/otelEnvironment.ts",
     "./httpObservability": "./src/httpObservability.ts",
     "./editor": "./src/editor.ts",
+    "./languageServerCommands": "./src/languageServerCommands.ts",
     "./shell": "./src/shell.ts",
     "./appImageRuntimeEnv": "./src/appImageRuntimeEnv.ts",
     "./windowsSystem": "./src/windowsSystem.ts",

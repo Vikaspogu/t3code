@@ -36,6 +36,9 @@ import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { LanguageAccess } from "../../../workspace/LanguageApprovals.ts";
+import * as WorkspaceLanguage from "../../../workspace/WorkspaceLanguage.ts";
+import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
@@ -888,6 +891,55 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
+  ),
+  t3_project_language: McpToolAccess.writesEnvironment((input, check) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "Language tools");
+      const cwd = yield* threadWorkspaceRoot(thread.threadId);
+      if (cwd === undefined) return yield* unavailable();
+      const { caller } = yield* check;
+      if (
+        !caller ||
+        caller.linkOrigin ||
+        scope.client ||
+        !scope.capabilities.has("orchestration") ||
+        (scope.runtimeModeCeiling ?? "full-access") !== "full-access"
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Language tools require a local full-access thread on this environment.",
+        });
+      }
+      const language = yield* WorkspaceLanguage.WorkspaceLanguage;
+      const access = yield* LanguageAccess;
+      const callerActive = Effect.gen(function* () {
+        const current = yield* check;
+        return (
+          current.caller?.id === thread.threadId &&
+          !current.caller.linkOrigin &&
+          (yield* threadWorkspaceRoot(thread.threadId)) === cwd
+        );
+      }).pipe(Effect.orElseSucceed(() => false));
+      const result = yield* access.query(
+        thread.threadId,
+        cwd,
+        input,
+        language,
+        Effect.provideContext(
+          callerActive,
+          yield* Effect.context<Effect.Services<typeof callerActive>>(),
+        ),
+      );
+      if (result.unavailable === "inactive") {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "This thread has no live language approval. Only a user can enable it in Monaco.",
+        });
+      }
+      return result;
+    }),
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

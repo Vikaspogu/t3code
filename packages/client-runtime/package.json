@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
+    "./workspaceLanguage": "./src/workspaceLanguage.ts",
+    "./mobile-workspace-language": "./src/mobileWorkspaceLanguage.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./list-format": "./src/listFormat.ts",
     "./read-aloud": "./src/readAloud.ts",

@@ -89,9 +89,9 @@ export function useReviewCommentSelectionController(input: {
     });
   };
 
-  const quoteActiveTarget = () => {
+  const addToDraft = (text: string) => {
     if (!activeCommentTarget || !environmentId || !threadId) {
-      return;
+      return false;
     }
 
     if (
@@ -99,15 +99,16 @@ export function useReviewCommentSelectionController(input: {
         {
           environmentId,
           threadId,
-          draft: reviewCommentComposerDraft(activeCommentTarget, ""),
+          draft: reviewCommentComposerDraft(activeCommentTarget, text),
         },
         messages,
       )
     ) {
-      return;
+      return false;
     }
     clearReviewCommentTarget();
     onQuoted?.();
+    return true;
   };
 
   const selectedRowIds = hasActiveTarget
@@ -142,7 +143,7 @@ export function useReviewCommentSelectionController(input: {
                   },
                 )}`,
           onOpenComment: openReviewCommentSheet,
-          onQuote: quoteActiveTarget,
+          onQuote: () => addToDraft(""),
         };
       })()
     : pendingRange
@@ -239,6 +240,8 @@ export function useReviewCommentSelectionController(input: {
   };
 
   return {
+    activeCommentTarget,
+    addToDraft,
     selectedRowIds,
     selectionAction,
     pressLine,

@@ -213,6 +213,36 @@ it.effect.each([
   }).pipe(Effect.scoped),
 );
 
+it.effect.each([
+  { scopes: [AuthFilesystemReadScope], missing: AuthTerminalOperateScope },
+  { scopes: [AuthTerminalOperateScope], missing: AuthFilesystemReadScope },
+])("rejects language requests without $missing before starting a process", ({ scopes, missing }) =>
+  Effect.gen(function* () {
+    const method = WS_METHODS.projectsLanguage;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ),
+    );
+    const handlers = group.toLayerHandler(method, () =>
+      Effect.die("unauthorized language request"),
+    );
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+    );
+    expect(
+      yield* client[method]({
+        cwd: "/workspace",
+        relativePath: "Index.ts",
+        documentId: "editor",
+        version: 1,
+        action: "diagnostics",
+        contents: "",
+      }).pipe(Effect.flip),
+    ).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission: missing });
+  }).pipe(Effect.scoped),
+);
+
 describe("RPC scope middleware", () => {
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
   const group = WsRpcGroup.omit(

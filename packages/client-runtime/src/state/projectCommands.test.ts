@@ -40,6 +40,65 @@ const TARGET = new PrimaryConnectionTarget({
   wsBaseUrl: "wss://project-commands.example.test",
 });
 
+it.effect(
+  "isolates unsaved language queries at the same mixed-case file and revision on two hosts",
+  () => {
+    const hosts = [
+      Story.Host.define("one", { httpBaseUrl: "https://one.example.test" }),
+      Story.Host.define("two", { httpBaseUrl: "https://two.example.test" }),
+    ];
+    return Story.make({ name: "project-language", hosts })(
+      ...hosts.flatMap((host) => [
+        Story.Client.registerBearer(host),
+        Story.Client.awaitConnected(host),
+      ]),
+      Story.do("query both environments", (state) =>
+        Effect.gen(function* () {
+          const runtime = yield* makeAtomRuntime(state);
+          const projects = createProjectEnvironmentAtoms(runtime, {
+            projectAtom: () => Atom.make(null),
+          });
+          const document = {
+            cwd: "/Work/Tree",
+            relativePath: "Src/Index.ts",
+            documentId: "editor",
+            version: 1,
+            action: "hover",
+            position: { line: 0, character: 2 },
+          } as const;
+          const seen = new Map<string, unknown>();
+          for (const host of hosts) {
+            state.host(host).setRpcHandler(WS_METHODS.projectsLanguage, ({ socket, request }) =>
+              Effect.sync(() => {
+                seen.set(host.environmentId, request.payload);
+                socket.sendExitSuccess(request.id, { version: 1, hover: host.environmentId });
+              }),
+            );
+          }
+          yield* Effect.forEach(
+            hosts,
+            ({ environmentId }) =>
+              projects.language
+                .run(state.atomRegistry, {
+                  environmentId,
+                  input: { ...document, contents: environmentId },
+                })
+                .pipe(
+                  Effect.tap((result) =>
+                    Effect.sync(() => expect(result.hover).toBe(environmentId)),
+                  ),
+                ),
+            { concurrency: "unbounded" },
+          );
+          for (const { environmentId } of hosts) {
+            expect(seen.get(environmentId)).toEqual({ ...document, contents: environmentId });
+          }
+        }),
+      ),
+    );
+  },
+);
+
 it.effect("preflights all grouped removals and binds the decision to each server", () => {
   const first = Story.Host.define("one", { httpBaseUrl: "https://one.example.test" });
   const second = Story.Host.define("two", { httpBaseUrl: "https://two.example.test" });

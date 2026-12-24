@@ -9,9 +9,10 @@ import { AsyncResult } from "effect/reactivity";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import appCss from "~/index.css?inline";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
 import { isMacPlatform } from "~/lib/utils";
 import { createWorkspaceFocusController, workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -93,6 +94,7 @@ vi.mock(import("~/browser/previewRuntime"), async (original) => ({
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironmentHttpBaseUrl: () => "http://environment.test",
+  useEnvironmentLabel: () => "Remote VM",
 }));
 vi.mock(import("~/state/assets"), async (original) => {
   const actual = await original();
@@ -214,8 +216,9 @@ import FilePreviewPanel from "./FilePreviewPanel";
 
 const environmentId = EnvironmentId.make("markdown-preview-test");
 const threadRef = { environmentId, threadId: ThreadId.make("thread") };
+const monacoKey = `t3code.monaco:${JSON.stringify([environmentId, "/workspace"])}`;
 function setup() {
-  const keys = ["t3code.fileExplorerOpen", "t3code.renderMarkdown"];
+  const keys = ["t3code.fileExplorerOpen", "t3code.renderMarkdown", monacoKey];
   const previous = keys.map((key) => localStorage.getItem(key));
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
@@ -409,6 +412,78 @@ describe("source file focus", () => {
     await vi.waitFor(() => expect(content.matches(":focus")).toBe(true));
     await userEvent.keyboard("xy");
     await vi.waitFor(() => expect(content.textContent).toContain("const bravo = 2;xy"));
+  });
+
+  it("keeps the Monaco draft when switching back and never undoes a disk reload", async () => {
+    using _settings = setup();
+    localStorage.setItem(monacoKey, "true");
+    const file = (contents: string) => {
+      state.file = {
+        relativePath: "MixedCase.ts",
+        contents,
+        byteLength: contents.length,
+        truncated: false,
+      };
+      return (
+        <div style={{ display: "flex", width: "800px", height: "500px" }}>
+          {filePreview("MixedCase.ts")}
+          <ConfirmDialogHost />
+        </div>
+      );
+    };
+    const old = "const old = 1;\n";
+    const disk = "const first = 1;\r\nconst next = 2;\n";
+    await using screen = await render(file(old));
+    // Calling getEditors before the lazy chunk loads freezes Monaco's service registry too early.
+    await import("./MonacoFileEditor");
+    const { editor } = await import("monaco-editor/editor/editor.api");
+    const instance = () =>
+      editor.getEditors().find((item) => item.getModel()?.uri.path === "/MixedCase.ts");
+    await vi.waitFor(() => expect(instance()?.getValue()).toBe(old));
+    await screen.rerender(file(disk));
+    await vi.waitFor(() => expect(instance()?.getValue()).toContain("first"));
+    const current = instance()!;
+    current.focus();
+    const undo = isMacPlatform(navigator.platform) ? "{Meta>}z{/Meta}" : "{Control>}z{/Control}";
+    await userEvent.keyboard(undo);
+    expect(state.optimistic).toBeNull();
+    current.setPosition({ lineNumber: 1, column: 1 });
+    await userEvent.keyboard("x");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toContain("xconst first"));
+    await userEvent.keyboard(undo);
+    await vi.waitFor(() => expect(state.optimistic?.contents).toBe(disk));
+    await userEvent.keyboard("y");
+    await vi.waitFor(() => expect(state.optimistic?.contents).toContain("yconst first"));
+    await userEvent.keyboard("{Shift>}{End}{/Shift}");
+    await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
+    const note = screen.getByRole("textbox", { name: "Comment on lines L1" });
+    await note.fill("Unsent note");
+    await userEvent.click(screen.getByRole("button", { name: "Switch to Pierre" }));
+    await vi.waitFor(() => expect(instance()).toBeUndefined());
+    await vi.waitFor(() =>
+      expect(document.querySelector("diffs-container")?.shadowRoot?.textContent).toContain(
+        "yconst first",
+      ),
+    );
+    await expect.element(note).toHaveValue("Unsent note");
+    const toggle = screen.getByRole("button", { name: "Use Monaco editor" });
+    await userEvent.click(toggle);
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(dialog).toMatchTextContent("Remote VM /workspace");
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await expect.element(cancel).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(instance()).toBeUndefined();
+    await userEvent.click(toggle);
+    await expect.element(cancel).toHaveFocus();
+    await userEvent.keyboard("{Tab}");
+    await expect
+      .element(dialog.getByRole("button", { name: "Trust workspace and use Monaco" }))
+      .toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(instance()?.getValue()).toContain("yconst first"));
+    await expect.element(note).toHaveValue("Unsent note");
   });
 
   it("does not undo a reload from disk back over the reloaded file", async () => {
@@ -1391,6 +1466,19 @@ describe("source file highlight quoting", () => {
       });
       expect(screen.container.querySelector("[data-diff-comment-annotation]")).toBeNull();
     });
+
+    await userEvent.click(firstLine);
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowRight}{/Shift}");
+    await page.getByRole("button", { name: "Give me a hint" }).click();
+    const draft = useComposerDraftStore.getState().getComposerDraft(quoteThread);
+    expect(draft?.reviewComments.at(-1)).toMatchObject({
+      filePath: "src/sample.ts",
+      rangeLabel: "L1 to L2",
+      text: expect.stringContaining("Give me one hint"),
+      diff: "const alpha = 1;\nconst beta = 2;",
+    });
+    await expect.element(screen.getByRole("button", { name: "Jump to practice" })).toBeVisible();
+    expect(localStorage.getItem(monacoKey)).not.toBe("true");
   });
 
   it("dismisses the floating toolbar on Escape and when the file reloads from disk", async () => {

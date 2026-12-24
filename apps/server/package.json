@@ -88,6 +88,7 @@
     "tldts": "catalog:",
     "transcribe-cpp": "0.6.0",
     "undici": "catalog:",
+    "vscode-languageserver-protocol": "3.17.5",
     "web-push": "4.0.0",
     "yaml": "catalog:",
     "yauzl": "^3.4.0",

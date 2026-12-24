@@ -15,6 +15,10 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -33,6 +37,8 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { LanguageApprovalWrites, LanguageAccess } from "../../../workspace/LanguageApprovals.ts";
+import { WorkspaceLanguage } from "../../../workspace/WorkspaceLanguage.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -294,6 +300,154 @@ const clientLaunchHarness = (input: {
     return { projectId, modelSelection, built, call };
   });
 };
+
+it.effect("only a local full-access thread can query the language server for its worktree", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const query = { relativePath: "src/Status.ts", action: "diagnostics" } as const;
+      const id = ThreadId.make("active");
+      const base = { runtimeModeCeiling: "full-access" as const, launched: [] };
+      const external = yield* clientLaunchHarness(base);
+      expect((yield* external.call("t3_project_language", query)).at(-1)?.result).toMatchObject({
+        code: "thread_credential_required",
+      });
+      for (const modes of [{ runtimeMode: "auto" }, { interactionMode: "plan" }] as const) {
+        const restricted = yield* clientLaunchHarness({
+          ...base,
+          callerThread: liveThreadShell(id, modes),
+        });
+        expect((yield* restricted.call("t3_project_language", query)).at(-1)?.result).toMatchObject(
+          {
+            code: "capability_denied",
+          },
+        );
+      }
+      const local = yield* clientLaunchHarness({
+        ...base,
+        callerThread: { ...liveThreadShell(id), worktreePath: "/Work/Tree" },
+      });
+      const writers = Context.get(local.built, LanguageApprovalWrites);
+      let live = true;
+      const editor = writers.connect(Effect.sync(() => live));
+      const cwd = "/Work/Tree";
+      const registration = {
+        threadId: id,
+        cwd,
+        relativePath: "Main.ts",
+        language: "typescript",
+        editorId: "first",
+      } as const;
+      const update = (action: "open" | "allow" | "close" | "revoke", editorId = "first") =>
+        editor.update({ ...registration, action, editorId }, Effect.succeed(cwd));
+      const run = local
+        .call("t3_project_language", query)
+        .pipe(Effect.map((parts) => parts.at(-1)?.result));
+      const denied = { code: "capability_denied" };
+      const delayedUpdate = Effect.fn("test.delayedUpdate")(function* (
+        editorId: string,
+        action: "open" | "allow",
+      ) {
+        const started = yield* Deferred.make<void>();
+        const resolved = yield* Deferred.make<string>();
+        const waiting = yield* editor
+          .update(
+            { ...registration, action, editorId },
+            Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(resolved))),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        return Deferred.succeed(resolved, cwd).pipe(Effect.andThen(Fiber.join(waiting)));
+      });
+      expect(yield* run).toMatchObject(denied);
+      const opening = yield* delayedUpdate("unmounted", "open");
+      yield* update("close", "unmounted");
+      expect(yield* opening).toBe("denied");
+      expect(yield* update("allow", "unmounted")).toBe("denied");
+      expect(yield* update("open")).toBe("inactive");
+      const allowing = yield* delayedUpdate("first", "allow");
+      yield* update("revoke");
+      expect(yield* allowing).toBe("denied");
+      expect(yield* run).toMatchObject(denied);
+      expect(yield* update("allow")).toBe("approved");
+      yield* TestClock.adjust("70 seconds");
+      expect(yield* update("open", "second")).toBe("approved");
+      const sibling = yield* delayedUpdate("second", "allow");
+      yield* update("revoke");
+      expect(yield* sibling).toBe("denied");
+      expect(yield* run).toMatchObject(denied);
+      yield* update("allow");
+      const replaced = yield* delayedUpdate("first", "allow");
+      yield* update("close");
+      yield* update("open");
+      expect(yield* replaced).toBe("denied");
+      yield* update("close");
+      expect(yield* run).toMatchObject({ version: 1, hover: cwd });
+      const other = writers.connect(Effect.succeed(true));
+      expect(yield* other.update({ ...registration, action: "open" }, Effect.succeed(cwd))).toBe(
+        "inactive",
+      );
+      const access = Context.get(local.built, LanguageAccess);
+      const server = Context.get(local.built, WorkspaceLanguage);
+      for (const reapprove of [false, true]) {
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const adapter = {
+          ...server,
+          requestFromDisk: () =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as({ version: 1, hover: "private" }),
+              Effect.uninterruptible,
+            ),
+        };
+        const old = yield* access
+          .query(id, cwd, query, adapter, Effect.succeed(true))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* update("revoke", "second");
+        if (reapprove) yield* update("allow", "second");
+        yield* Deferred.succeed(release, undefined);
+        expect(yield* Fiber.join(old)).toEqual({ version: 1, unavailable: "inactive" });
+        if (!reapprove) yield* update("allow", "second");
+        expect(yield* run).toMatchObject({ version: 1, hover: cwd });
+      }
+      const held = yield* Deferred.make<void>();
+      const deliver = yield* Deferred.make<void>();
+      const pending = yield* access
+        .query(
+          id,
+          cwd,
+          query,
+          server,
+          Deferred.succeed(held, undefined).pipe(
+            Effect.andThen(Deferred.await(deliver)),
+            Effect.as(true),
+          ),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(held);
+      yield* update("revoke", "second");
+      expect(yield* run).toMatchObject(denied);
+      yield* update("allow", "second");
+      yield* Deferred.succeed(deliver, undefined);
+      expect(yield* Fiber.join(pending)).toMatchObject({ unavailable: "inactive" });
+      expect(yield* run).toMatchObject({ version: 1, hover: cwd });
+      yield* update("close", "second");
+      expect(yield* run).toMatchObject(denied);
+      expect(yield* update("allow", "second")).toBe("denied");
+      yield* update("open", "third");
+      yield* update("allow", "third");
+      live = false;
+      expect(yield* run).toMatchObject(denied);
+      live = true;
+      expect(yield* run).toMatchObject(denied);
+      yield* update("allow", "third");
+      yield* editor.disconnect;
+      expect(yield* run).toMatchObject(denied);
+      yield* other.disconnect;
+    }),
+  ),
+);
 
 it.effect(
   "a client launches with the project's default model and mode, capped at its ceiling",

@@ -1,3 +1,11 @@
+import {
+  languageTrustMessage,
+  pairingPrompt,
+  practiceLocationAtom,
+} from "@t3tools/client-runtime/workspaceLanguage";
+import { browserClientOs } from "~/connection/clientMetadata";
+import { requestConfirmDialog } from "~/confirmDialog";
+import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
@@ -5,6 +13,8 @@ import {
   CopyIcon,
   CheckIcon,
   Code2Icon,
+  SquareCodeIcon,
+  MapPinIcon,
   EyeIcon,
   QuoteIcon,
   Table2Icon,
@@ -35,7 +45,7 @@ import {
   officePreviewKind,
   binaryPreviewKind,
 } from "@t3tools/shared/filePreview";
-import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
   uniformLineEndings,
@@ -54,6 +64,7 @@ import {
 import { EditProvider, File, Virtualizer } from "@pierre/diffs/react";
 import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { useEditableAfterHighlight } from "./useEditableAfterHighlight";
+import { LanguageApproval } from "./LanguageApproval";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import {
   isAtomCommandInterrupted,
@@ -86,8 +97,14 @@ import { useRemoteOpenState } from "~/remoteOpen";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useTheme } from "~/hooks/useTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
+import {
+  getLocalStorageItem,
+  setLocalStorageItem,
+  useLocalStorage,
+  writeLocalStorageValue,
+} from "~/hooks/useLocalStorage";
 import { useDiffThemeName } from "~/lib/diffRendering";
+import { useOwnerWindow } from "~/lib/ownerWindow";
 import { observeResize } from "~/lib/observeResize";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
@@ -104,7 +121,11 @@ import { SaveToLibrary } from "../library/SaveToLibrary";
 import { artifactLibraryWorkspaceSource } from "@t3tools/client-runtime/state/artifact-library";
 import { useFileDownload } from "./useFileDownload";
 import { usePreviewAvailable } from "~/browser/previewRuntime";
-import { useEnvironmentHttpBaseUrl, usePrimaryEnvironmentId } from "~/state/environments";
+import {
+  useEnvironmentHttpBaseUrl,
+  useEnvironmentLabel,
+  usePrimaryEnvironmentId,
+} from "~/state/environments";
 import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { previewEnvironment } from "~/state/preview";
 import { serverEnvironment } from "~/state/server";
@@ -184,6 +205,7 @@ import {
   useProjectFileQuery,
 } from "./projectFilesQueryState";
 
+const MonacoFileEditor = lazy(() => import("./MonacoFileEditor"));
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
 interface FilePreviewPanelProps {
@@ -1021,7 +1043,9 @@ interface EditableFileSurfaceProps {
   wordWrap: boolean;
   onPostRender: FilePostRender;
   onPendingChange: (relativePath: string, pending: boolean) => void;
-  onEditorChange: (editor: FileEditor | null) => void;
+  onEditorChange: (focus: ((line: number | null) => void) | null) => void;
+  threadRef: ScopedThreadRef;
+  monaco?: { revealLine: number | null; disable: () => void } | undefined;
 }
 
 interface FileSelectionOverride {
@@ -1042,7 +1066,10 @@ function EditableFileSurface({
   onPostRender,
   onPendingChange,
   onEditorChange,
+  threadRef,
+  monaco,
 }: EditableFileSurfaceProps) {
+  const setPractice = useAtomSet(practiceLocationAtom(threadRef));
   const diffThemeName = useDiffThemeName(resolvedTheme);
   const gt = useGT();
   const messages = useMessages();
@@ -1073,11 +1100,13 @@ function EditableFileSurface({
   const saveTarget = { environmentId, cwd, relativePath };
   useFileSaveSession(saveTarget, onPendingChange);
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
+  const [usingMonaco, setUsingMonaco] = useState(Boolean(monaco));
   const [externalFile, setExternalFile] = useState(() =>
     editableFileContents(environmentId, cwd, relativePath, contents),
   );
   const [editedContents, setEditedContents] = useState<string | null>(null);
-  if (contents !== (editedContents ?? externalFile.contents)) {
+  if (usingMonaco !== Boolean(monaco) || contents !== (editedContents ?? externalFile.contents)) {
+    setUsingMonaco(Boolean(monaco));
     setExternalFile(editableFileContents(environmentId, cwd, relativePath, contents));
     setEditedContents(null);
     // A reload from disk can remove the line a comment draft sits on; the draft would stay
@@ -1094,13 +1123,22 @@ function EditableFileSurface({
       );
     }
   }
-  const { ready: editable, onPostRender: onEditablePostRender } =
-    useEditableAfterHighlight(externalFile);
+  const { ready: editable, onPostRender: onEditablePostRender } = useEditableAfterHighlight(
+    externalFile,
+    !monaco,
+  );
   const editorRef = useRef<FileEditor | null>(null);
   const editorOptions: EditorOptions<"file", FileCommentAnnotationGroup, undefined> = {
     onAttach: (editor) => {
       editorRef.current = editor;
-      onEditorChange(editor);
+      onEditorChange((line) => {
+        const hasCaret = Boolean(editor.getViewState().selections?.length);
+        editor.focus(
+          hasCaret
+            ? { preventScroll: true }
+            : { preventScroll: true, lineNumber: line ?? "first-visible" },
+        );
+      });
     },
     onComplete: () => {
       editorRef.current = null;
@@ -1122,7 +1160,13 @@ function EditableFileSurface({
       editor.getEditState()?.document?.clearHistory();
       return;
     }
-    const nextContents = atBaseline ? externalFile.contents : file.contents;
+    changeContents(file.contents, nextLineAnnotations);
+  };
+  const changeContents = (
+    value: string,
+    nextLineAnnotations?: readonly FileCommentLineAnnotation[],
+  ) => {
+    const nextContents = value === editorBaseline ? externalFile.contents : value;
     if (nextContents === getProjectFileContents(environmentId, cwd, relativePath)) return;
     setEditedContents(nextContents);
     setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, contents);
@@ -1181,14 +1225,20 @@ function EditableFileSurface({
         }),
       );
     }
+    updateAnnotationEntry(entryId, "comment", text);
+  };
+
+  const updateAnnotationEntry = (
+    entryId: string,
+    kind: FileCommentAnnotationEntry["kind"],
+    text: string,
+  ) => {
     setLineAnnotations((current) =>
       current.map((annotation) => ({
         ...annotation,
         metadata: {
           entries: annotation.metadata.entries.map((annotationEntry) =>
-            annotationEntry.id === entryId
-              ? { ...annotationEntry, kind: "comment", text }
-              : annotationEntry,
+            annotationEntry.id === entryId ? { ...annotationEntry, kind, text } : annotationEntry,
           ),
         },
       })),
@@ -1272,7 +1322,7 @@ function EditableFileSurface({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- installs selection dismissal listeners on the editor surface DOM node
   useEffect(() => {
     const root = surfaceRef.current;
-    if (!root) return;
+    if (usingMonaco || !root) return;
     return installFileEditorDismissal({
       root,
       editor: { setSelections: (selections) => editorRef.current?.setSelections(selections) },
@@ -1290,7 +1340,7 @@ function EditableFileSurface({
         }
       },
     });
-  }, [hasOpenCommentForm, setSelectedRange]);
+  }, [hasOpenCommentForm, setSelectedRange, usingMonaco]);
   const resolveEditorSelection = (): ResolvedFileSelection | null => {
     const editor = editorRef.current;
     if (!editor || !scrollContainer) return null;
@@ -1311,18 +1361,26 @@ function EditableFileSurface({
       resolveMountedLineSelectionPlacement(shadowRoot, bounds, range);
     return placement ? { range, placement } : null;
   };
-  const quoteSelectedRange = ({ startLine, endLine }: FileLineSelectionRange) => {
+  const quoteSelectedRange = (
+    range: FileLineSelectionRange,
+    action?: Parameters<typeof pairingPrompt>[0],
+  ) => {
+    const id = nextFileCommentId();
     addReviewComment(
       composerDraftTarget,
       buildFileReviewComment({
-        id: nextFileCommentId(),
+        id,
         filePath: relativePath,
-        startLine,
-        endLine,
-        text: "",
+        ...range,
+        text: action ? pairingPrompt(action) : "",
         contents: currentContents(),
       }),
     );
+    if (action) {
+      const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
+      if (!draft?.reviewComments.some((comment) => comment.id === id)) return;
+      setPractice({ environmentId, cwd, relativePath, line: range.startLine });
+    }
     editorRef.current?.setSelections([]);
     surfaceRef.current?.ownerDocument.defaultView?.getSelection()?.removeAllRanges();
   };
@@ -1357,6 +1415,69 @@ function EditableFileSurface({
     });
   };
 
+  const renderAnnotation = (annotation: FileCommentLineAnnotation) => {
+    // Sent comments stay annotated so a failed send can restore them at remapped lines.
+    const entries = promptFileCommentEntries(annotation.metadata.entries, promptCommentIds);
+    if (entries.length === 0) return null;
+    return (
+      <div className="py-1">
+        {entries.map((entry) => (
+          <DiffCommentAnnotation
+            key={entry.id}
+            environmentId={environmentId}
+            projectId={projectId}
+            ownerKey={JSON.stringify([environmentId, composerDraftTarget, relativePath, entry.id])}
+            kind={entry.kind}
+            rangeLabel={formatFileCommentRange(entry.startLine, entry.endLine, messages)}
+            text={entry.text}
+            onCancel={() => removeAnnotationEntry(entry.id)}
+            onComment={(text) => submitAnnotationEntry(entry.id, text)}
+            onDelete={() => removeAnnotationEntry(entry.id)}
+            {...(entry.kind === "draft"
+              ? {
+                  onTextChange: (text: string) => updateAnnotationEntry(entry.id, "draft", text),
+                  secondaryAction: {
+                    label: gt({
+                      context: "verb, quotes selected code into the prompt",
+                    })`Quote`,
+                    icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+                    allowEmpty: true,
+                    onAction: (text: string) => quoteAnnotationEntry(entry.id, text),
+                  },
+                }
+              : {})}
+          />
+        ))}
+      </div>
+    );
+  };
+  if (monaco) {
+    return (
+      <RenderErrorBoundary fallback={<MonacoFallback disable={monaco.disable} />}>
+        <Suspense fallback={<FileSurfaceLoading />}>
+          <MonacoFileEditor
+            key={externalFile.cacheKey}
+            threadRef={threadRef}
+            cwd={cwd}
+            relativePath={relativePath}
+            initialContents={externalFile.contents}
+            theme={resolvedTheme}
+            wordWrap={wordWrap}
+            revealLine={monaco.revealLine}
+            revealRequestId={revealRequestId}
+            onEditorChange={onEditorChange}
+            onChange={changeContents}
+            annotations={lineAnnotations}
+            renderAnnotation={renderAnnotation}
+            onComment={commentSelectedRange}
+            onQuote={quoteSelectedRange}
+            onPair={quoteSelectedRange}
+          />
+        </Suspense>
+      </RenderErrorBoundary>
+    );
+  }
+
   return (
     <EditProvider createEditor={createFileEditor}>
       <div ref={setSurfaceElement} className="flex min-h-0 flex-1">
@@ -1388,49 +1509,7 @@ function EditableFileSurface({
             }}
             selectedLines={selectedRange}
             lineAnnotations={lineAnnotations}
-            renderAnnotation={(annotation) => {
-              // Sent comments stay annotated so a failed send can restore them at remapped lines.
-              const entries = promptFileCommentEntries(
-                annotation.metadata.entries,
-                promptCommentIds,
-              );
-              if (entries.length === 0) return null;
-              return (
-                <div className="py-1">
-                  {entries.map((entry) => (
-                    <DiffCommentAnnotation
-                      key={entry.id}
-                      environmentId={environmentId}
-                      projectId={projectId}
-                      ownerKey={JSON.stringify([
-                        environmentId,
-                        composerDraftTarget,
-                        relativePath,
-                        entry.id,
-                      ])}
-                      kind={entry.kind}
-                      rangeLabel={formatFileCommentRange(entry.startLine, entry.endLine, messages)}
-                      text={entry.text}
-                      onCancel={() => removeAnnotationEntry(entry.id)}
-                      onComment={(text) => submitAnnotationEntry(entry.id, text)}
-                      onDelete={() => removeAnnotationEntry(entry.id)}
-                      {...(entry.kind === "draft"
-                        ? {
-                            secondaryAction: {
-                              label: gt({
-                                context: "verb, quotes selected code into the prompt",
-                              })`Quote`,
-                              icon: <QuoteIcon className="size-3" aria-hidden="true" />,
-                              allowEmpty: true,
-                              onAction: (text: string) => quoteAnnotationEntry(entry.id, text),
-                            },
-                          }
-                        : {})}
-                    />
-                  ))}
-                </div>
-              );
-            }}
+            renderAnnotation={renderAnnotation}
             className="min-h-full"
           />
         </Virtualizer>
@@ -1442,11 +1521,22 @@ function EditableFileSurface({
           toolbarElementRef={toolbarElementRef}
           resolveSelection={resolveEditorSelection}
           onQuote={quoteSelectedRange}
+          onPair={quoteSelectedRange}
           onComment={commentSelectedRange}
         />
       </div>
     </EditProvider>
   );
+}
+
+function MonacoFallback({ disable }: { disable: () => void }) {
+  const gt = useGT();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restore the working editor if the local Monaco chunk or editor failed to load
+  useEffect(() => {
+    disable();
+    toastManager.add({ type: "error", title: gt`Monaco could not load. Switched back to Pierre.` });
+  }, [disable, gt]);
+  return <FileSurfaceLoading />;
 }
 
 function RenderedMarkdownSurface({
@@ -1462,13 +1552,12 @@ function RenderedMarkdownSurface({
   EditableFileSurfaceProps,
   | "resolvedTheme"
   | "composerDraftTarget"
-  | "revealLine"
+  | "monaco"
   | "revealRequestId"
   | "wordWrap"
   | "onPostRender"
   | "onEditorChange"
 > & {
-  threadRef: ScopedThreadRef;
   readOnly: boolean;
   workspaceMutationId: string | null;
 }) {
@@ -1741,6 +1830,26 @@ function FilePreviewPanelContent({
     !renderMermaid &&
     !(isMarkdown && renderMarkdown) &&
     !(tableDelimiter && renderTable);
+  const view = useOwnerWindow();
+  const os = browserClientOs(view.navigator);
+  const supportsMonaco = os !== "iOS" && os !== "Android";
+  const monacoKey = `t3code.monaco:${JSON.stringify([environmentId, cwd])}`;
+  const [monacoEnabled] = useLocalStorage(monacoKey, false, Schema.Boolean);
+  const hostLabel = useEnvironmentLabel(environmentId) ?? environmentId;
+  // A storage quota failure must not trap the user in a broken editor.
+  const setMonacoEnabled = (enabled: boolean) =>
+    writeLocalStorageValue(monacoKey, enabled, false, Schema.Boolean, { keepRejected: true });
+  const disableMonaco = useStableCallback(() => setMonacoEnabled(false));
+  const toggleMonaco = async () => {
+    if (monacoEnabled) return disableMonaco();
+    const confirmed = await requestConfirmDialog(
+      `${hostLabel}\n${cwd}\n\n${m(languageTrustMessage)}`,
+      { confirmLabel: gt`Trust workspace and use Monaco` },
+      view,
+    );
+    if (confirmed) setMonacoEnabled(true);
+  };
+  const practice = useAtomValue(practiceLocationAtom(threadRef));
   const copyableContents =
     previewPath !== null &&
     !isMedia &&
@@ -1773,22 +1882,14 @@ function FilePreviewPanelContent({
   });
   const isCopied = hasCopied && copiedPath === previewPath;
   const contentFocusRef = useRef<HTMLDivElement>(null);
-  const fileEditorRef = useRef<FileEditor | null>(null);
+  const focusFileEditor = useRef<((line: number | null) => void) | null>(null);
   const focusEditorFromContent = () => {
-    const editor = fileEditorRef.current;
     const content = contentFocusRef.current;
-    if (!editor || content === null || content.ownerDocument.activeElement !== content) return;
-    // Without a caret the editor focuses with no selection, so no caret shows and typing
-    // lands on whatever the browser selection held.
-    const hasCaret = Boolean(editor.getViewState().selections?.length);
-    editor.focus(
-      hasCaret
-        ? { preventScroll: true }
-        : { preventScroll: true, lineNumber: revealLine ?? "first-visible" },
-    );
+    if (content && content.ownerDocument.activeElement === content)
+      focusFileEditor.current?.(revealLine);
   };
-  const handleEditorChange = (editor: FileEditor | null) => {
-    fileEditorRef.current = editor;
+  const handleEditorChange = (focus: ((line: number | null) => void) | null) => {
+    focusFileEditor.current = focus;
     focusEditorFromContent();
   };
   const handleEditorChangeStable = useStableCallback(handleEditorChange);
@@ -2001,6 +2102,35 @@ function FilePreviewPanelContent({
               compact
               fileManagerAction={fileManagerAction}
             />
+          ) : null}
+          {practice && practice.environmentId === environmentId && practice.cwd === cwd ? (
+            <FileSurfaceAction
+              label={m(msg("Jump to practice"))}
+              onPress={() =>
+                useRightPanelStore
+                  .getState()
+                  .openFile(threadRef, practice.relativePath, practice.line)
+              }
+            >
+              <MapPinIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
+          {supportsMonaco && monacoEnabled && mayOpenEditor && relativePath ? (
+            <LanguageApproval
+              threadRef={threadRef}
+              cwd={cwd}
+              relativePath={relativePath}
+              hostLabel={hostLabel}
+            />
+          ) : null}
+          {supportsMonaco && showsRawText && mayOpenEditor ? (
+            <FileSurfaceAction
+              label={monacoEnabled ? gt`Switch to Pierre` : gt`Use Monaco editor`}
+              pressed={monacoEnabled}
+              onPress={() => void toggleMonaco()}
+            >
+              <SquareCodeIcon className="size-3.5" />
+            </FileSurfaceAction>
           ) : null}
           {showsRawText ? (
             <FileSurfaceAction
@@ -2375,7 +2505,13 @@ function FilePreviewPanelContent({
             ) : (
               <DiffWorkerPoolProvider>
                 <EditableFileSurface
-                  key={`${threadRef.threadId}:${relativePath}:${resolvedTheme}`}
+                  key={JSON.stringify([environmentId, threadRef.threadId, cwd, relativePath])}
+                  threadRef={threadRef}
+                  monaco={
+                    supportsMonaco && monacoEnabled
+                      ? { revealLine, disable: disableMonaco }
+                      : undefined
+                  }
                   environmentId={environmentId}
                   projectId={projectId}
                   cwd={cwd}

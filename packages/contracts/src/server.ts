@@ -1246,6 +1246,8 @@ export const ServerConfig = Schema.Struct({
   threadFindServerSkills: Schema.optionalKey(Schema.Boolean),
   /** Supports Library settings and queries, even while collection is turned off. */
   artifactLibrary: Schema.optionalKey(Schema.Boolean),
+  projectLanguage: Schema.optionalKey(Schema.Boolean),
+  projectLanguageApproval: Schema.optionalKey(Schema.Boolean),
   featureFlags: Schema.optionalKey(ServerFeatureFlags),
   /** Settings patches may carry `secretProviders`; older servers drop the key without an error. */
   secretProviderSettings: Schema.optionalKey(Schema.Boolean),

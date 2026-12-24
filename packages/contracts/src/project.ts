@@ -517,6 +517,129 @@ export const ProjectReadFileInput = Schema.Struct({
 });
 export type ProjectReadFileInput = typeof ProjectReadFileInput.Type;
 
+// All language requests use zero-based UTF-16 coordinates, including on native clients.
+const ProjectLanguagePosition = Schema.Struct({
+  line: NonNegativeInt,
+  character: NonNegativeInt,
+});
+export type ProjectLanguagePosition = typeof ProjectLanguagePosition.Type;
+
+const ProjectLanguageRange = Schema.Struct({
+  start: ProjectLanguagePosition,
+  end: ProjectLanguagePosition,
+});
+export type ProjectLanguageRange = typeof ProjectLanguageRange.Type;
+
+const languageActions = [
+  "diagnostics",
+  "completion",
+  "hover",
+  "definition",
+  "references",
+  "rename",
+  "format",
+  "quickFix",
+] as const;
+export const ProjectLanguageQuery = Schema.Struct({
+  relativePath: ProjectReadFileInput.fields.relativePath,
+  action: Schema.Literals(languageActions),
+  position: Schema.optionalKey(ProjectLanguagePosition),
+  newName: Schema.optionalKey(NonBlankString.check(Schema.isMaxLength(512))),
+  tabSize: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(32))),
+  insertSpaces: Schema.optionalKey(Schema.Boolean),
+});
+export type ProjectLanguageQuery = typeof ProjectLanguageQuery.Type;
+
+const languageDocument = Schema.String.check(Schema.isMaxLength(1024 * 1024));
+const diagnosticRevision = Schema.optionalKey(NonBlankString.check(Schema.isMaxLength(100)));
+export const ProjectLanguageInput = Schema.Struct({
+  ...ProjectLanguageQuery.fields,
+  action: Schema.Literals([...languageActions, "close"]),
+  cwd: NonBlankString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
+  documentId: NonBlankString.check(Schema.isMaxLength(128)),
+  version: NonNegativeInt,
+  // Omit after the host has acknowledged this exact open document version.
+  contents: Schema.optionalKey(languageDocument),
+  diagnosticRevision,
+  keepOpen: Schema.optionalKey(Schema.Boolean),
+});
+export type ProjectLanguageInput = typeof ProjectLanguageInput.Type;
+
+export const ProjectLanguageApprovalInput = Schema.Struct({
+  threadId: ThreadId,
+  cwd: ProjectLanguageInput.fields.cwd,
+  relativePath: ProjectReadFileInput.fields.relativePath,
+  editorId: ProjectLanguageInput.fields.documentId,
+  language: Schema.Literals(["typescript", "javascript", "python", "go", "rust"]),
+  action: Schema.Literals(["open", "close", "allow", "revoke"]),
+});
+export type ProjectLanguageApprovalInput = typeof ProjectLanguageApprovalInput.Type;
+
+const languageText = Schema.String.check(Schema.isMaxLength(65_536));
+const ProjectLanguageDiagnostic = Schema.Struct({
+  range: ProjectLanguageRange,
+  message: languageText,
+  severity: PositiveInt.check(Schema.isLessThanOrEqualTo(4)),
+});
+export type ProjectLanguageDiagnostic = typeof ProjectLanguageDiagnostic.Type;
+
+const ProjectLanguageCompletion = Schema.Struct({
+  label: languageText,
+  insertText: languageText,
+  detail: Schema.optionalKey(languageText),
+  range: Schema.optionalKey(ProjectLanguageRange),
+  sortText: Schema.optionalKey(languageText),
+});
+
+const ProjectLanguageLocation = Schema.Struct({
+  relativePath: ProjectReadFileInput.fields.relativePath,
+  range: ProjectLanguageRange,
+});
+export type ProjectLanguageLocation = typeof ProjectLanguageLocation.Type;
+
+const ProjectLanguageEdit = Schema.Struct({
+  range: ProjectLanguageRange,
+  newText: languageDocument,
+});
+export type ProjectLanguageEdit = typeof ProjectLanguageEdit.Type;
+
+const languageEdits = Schema.Array(ProjectLanguageEdit).check(Schema.isMaxLength(5_000));
+const ProjectLanguageFix = Schema.Struct({ title: languageText, edits: languageEdits });
+
+const ProjectLanguageUnavailable = Schema.Literals([
+  "unsupported",
+  "missing",
+  "outside-workspace",
+  "failed",
+  "stale",
+  "multiple-files",
+  "incompatible-edit",
+  "pending",
+  "diagnostics-unavailable",
+  "busy",
+  "inactive",
+]);
+export type ProjectLanguageUnavailable = typeof ProjectLanguageUnavailable.Type;
+
+export const ProjectLanguageResult = Schema.Struct({
+  diagnosticRevision,
+  version: NonNegativeInt,
+  unavailable: Schema.optionalKey(ProjectLanguageUnavailable),
+  diagnostics: Schema.optionalKey(
+    Schema.Array(ProjectLanguageDiagnostic).check(Schema.isMaxLength(2_000)),
+  ),
+  completions: Schema.optionalKey(
+    Schema.Array(ProjectLanguageCompletion).check(Schema.isMaxLength(1_000)),
+  ),
+  hover: Schema.optionalKey(languageText),
+  locations: Schema.optionalKey(
+    Schema.Array(ProjectLanguageLocation).check(Schema.isMaxLength(2_000)),
+  ),
+  edits: Schema.optionalKey(languageEdits),
+  fixes: Schema.optionalKey(Schema.Array(ProjectLanguageFix).check(Schema.isMaxLength(100))),
+});
+export type ProjectLanguageResult = typeof ProjectLanguageResult.Type;
+
 export const ProjectReadFileResult = Schema.Struct({
   relativePath: Schema.NonEmptyString,
   contents: Schema.String,

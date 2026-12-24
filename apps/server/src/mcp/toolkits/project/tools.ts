@@ -17,6 +17,8 @@ import {
   ProjectCreatePayload,
   ProjectUpdatePayload,
   ProjectId,
+  ProjectLanguageQuery,
+  ProjectLanguageResult,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -44,6 +46,8 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
+import { LanguageAccess } from "../../../workspace/LanguageApprovals.ts";
+import * as WorkspaceLanguage from "../../../workspace/WorkspaceLanguage.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const shared = {
@@ -73,6 +77,16 @@ const ProjectListTool = Tool.make("t3_project_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const ProjectLanguageTool = Tool.make("t3_project_language", {
+  ...shared,
+  description:
+    "Query a host language server for a saved file in this thread's workspace. Requires a local full-access thread and live user approval for this thread and language in Monaco. Positions are zero-based UTF-16. Returns suggestions only. Never applies edits.",
+  parameters: ProjectLanguageQuery,
+  success: ProjectLanguageResult,
+  dependencies: [...shared.dependencies, WorkspaceLanguage.WorkspaceLanguage, LanguageAccess],
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
   description: "Read one project: workspace and saved scripts.",
@@ -262,6 +276,7 @@ export const ProjectToolkit = Toolkit.make(
   ThreadImportTool,
   ProjectListTool,
   ProjectReadTool,
+  ProjectLanguageTool,
   ProjectCreateTool,
   ProjectUpdateTool,
   ProjectDeleteTool,

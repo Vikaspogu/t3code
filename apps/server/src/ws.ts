@@ -296,6 +296,9 @@ import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalW
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import { AuthSessionRepository } from "./persistence/AuthSessions.ts";
+import * as LanguageApprovals from "./workspace/LanguageApprovals.ts";
+import * as WorkspaceLanguage from "./workspace/WorkspaceLanguage.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -2475,6 +2478,8 @@ export const layerServerConfigWsRpc = (options: {
           threadFindProgressive: true,
           threadFindServerSkills: true,
           artifactLibrary: true,
+          projectLanguage: true,
+          projectLanguageApproval: true,
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
@@ -3560,6 +3565,17 @@ export const layerWsRpc = (
         const layoutCommandApprovalWrites =
           yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const workspaceLanguage = yield* WorkspaceLanguage.WorkspaceLanguage;
+        const languageConnectionId = yield* random.uuidV4().pipe(Effect.orDie);
+        const approvalWrites = yield* LanguageApprovals.LanguageApprovalWrites;
+        const editorAccess = approvalWrites.connect(
+          LanguageApprovals.sessionActive(yield* AuthSessionRepository, currentSessionId),
+        );
+        yield* Effect.addFinalizer(() =>
+          editorAccess.disconnect.pipe(
+            Effect.andThen(workspaceLanguage.disconnect(languageConnectionId)),
+          ),
+        );
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
@@ -4922,6 +4938,18 @@ export const layerWsRpc = (
                     cause,
                   }),
               ),
+            ),
+          [WS_METHODS.projectsLanguage]: (input) =>
+            workspaceLanguage.request(input, languageConnectionId),
+          [WS_METHODS.projectsLanguageApproval]: (input) =>
+            editorAccess.update(
+              input,
+              Effect.gen(function* () {
+                const cwd = yield* threadWorkspaceRoot(input.threadId);
+                if (cwd !== input.cwd) return undefined;
+                const target = yield* workspaceLanguage.resolveTarget(cwd, input.relativePath);
+                return target?.language === input.language ? target.root : undefined;
+              }),
             ),
           [WS_METHODS.projectsReadFile]: (input) =>
             workspaceFileSystem.readFile(input).pipe(
