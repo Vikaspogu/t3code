@@ -275,6 +275,7 @@ import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ArtifactLibrary from "./artifactLibrary/ArtifactLibrary.ts";
+import * as PromptLibraryService from "./promptLibrary/PromptLibraryService.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
@@ -985,7 +986,13 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerPromptLibrary = PromptLibraryService.layer.pipe(
+  Layer.provide(RuntimeLayer.layerProjectService),
+  Layer.provide(T3ProjectFileLoader.layer),
+);
+
+const layerRuntimeDependencies = layerPromptLibrary.pipe(
+  Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   // Git and orchestration can both construct the memoized event sink.

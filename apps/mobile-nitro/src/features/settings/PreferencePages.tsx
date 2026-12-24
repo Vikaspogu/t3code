@@ -15,6 +15,7 @@ import {
 import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { LibrarySettings } from "../library/LibrarySettings.tsx";
+import { PromptLibrarySettings } from "./PromptLibrarySettings.tsx";
 import { openCommandPalette } from "../keyboard/CommandPalette.tsx";
 import { ActionRow, ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
 
@@ -121,6 +122,7 @@ export function GeneralScreen() {
         />
       </GroupedSection>
       <LibrarySettings />
+      <PromptLibrarySettings />
       <GroupedSection
         title={m(msg("Project grouping"))}
         footer={m(msg("Used by Settings → Projects."))}

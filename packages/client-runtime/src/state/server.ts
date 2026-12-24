@@ -82,6 +82,7 @@ import type { RpcSession } from "../rpc/session.ts";
 import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import { bumpPromptLibraryRevision, promptLibraryRevision } from "./promptLibrary.ts";
 import { createArtifactLibraryAtoms } from "./artifactLibrary.ts";
 
 import * as EnvironmentServers from "./environmentServers.ts";
@@ -1323,6 +1324,8 @@ export function createServerEnvironmentAtoms<R, E>(
   );
   const bumpMcpGateway = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => bumpMcpGatewayRevision(registry, environmentId));
+  const bumpPromptLibrary = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
+    Effect.sync(() => bumpPromptLibraryRevision(registry, environmentId));
   const lifecycleStateFamily = Atom.family((environmentId: EnvironmentId) =>
     runtime
       .atom(
@@ -1602,6 +1605,22 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:mcp-gateway-sign-out",
       tag: WS_METHODS.mcpGatewaySignOut,
       onSuccess: ({ environmentId }, registry) => bumpMcpGateway(registry, environmentId),
+    }),
+    promptLibraryList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:prompt-library:list",
+      tag: WS_METHODS.promptLibraryList,
+      staleTimeMs: 30_000,
+      refreshTrigger: ({ environmentId }) => promptLibraryRevision(environmentId),
+    }),
+    promptLibrarySave: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:prompt-library:save",
+      tag: WS_METHODS.promptLibrarySave,
+      onSuccess: ({ environmentId }, registry) => bumpPromptLibrary(registry, environmentId),
+    }),
+    promptLibraryDelete: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:prompt-library:delete",
+      tag: WS_METHODS.promptLibraryDelete,
+      onSuccess: ({ environmentId }, registry) => bumpPromptLibrary(registry, environmentId),
     }),
     providerAuthState: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:provider:auth-state",

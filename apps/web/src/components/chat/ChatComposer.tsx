@@ -106,6 +106,7 @@ import { wslImagePasteReader } from "./composerFocusRedirect";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
+import { expandPromptTemplate } from "@t3tools/shared/promptLibrary";
 import {
   lazy,
   memo,
@@ -2756,6 +2757,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         );
         if (applied) setComposerHighlightedItemId(null);
         return;
+      }
+      return;
+    }
+    if (item.type === "prompt") {
+      const applied = applyPromptReplacement(
+        trigger.rangeStart,
+        trigger.rangeEnd,
+        expandPromptTemplate(item.entry.body, {
+          branch: activeThread?.branch ?? null,
+          project: projectName ?? null,
+          prUrl: threadPullRequests?.[0]?.url ?? null,
+          cwd: gitCwd ?? null,
+        }),
+        { expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd) },
+      );
+      if (applied) {
+        setComposerHighlightedItemId(null);
       }
       return;
     }

@@ -3,6 +3,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import type {
   EnvironmentId,
   ProjectId,
+  PromptLibraryListResult,
   ServerProvider,
   ThreadId,
   ThreadPullRequestLink,
@@ -70,11 +71,18 @@ import {
   formatComposerModelMention,
   rankComposerModelMentions,
 } from "@t3tools/client-runtime/composer-model-mentions";
-import { useAtomRefresh } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import {
+  filterPromptLibraryEntries,
+  expandPromptTemplate,
+  type PromptLibraryVariableContext,
+} from "@t3tools/shared/promptLibrary";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { serverEnvironment } from "../../state/server";
 import { mSource, msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useState } from "react";
 
+const NO_PROMPT_LIBRARY = Atom.make(AsyncResult.initial<PromptLibraryListResult, never>(false));
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import {
@@ -284,6 +292,7 @@ export function resolveComposerCommandSelection(input: {
   readonly draftMessage: string;
   readonly trigger: Pick<ComposerTrigger, "rangeStart" | "rangeEnd">;
   readonly item: ComposerCommandItem;
+  readonly promptContext?: PromptLibraryVariableContext;
 }): { readonly text: string; readonly cursor: number } {
   const { draftMessage, trigger, item } = input;
   let replacement = "";
@@ -297,6 +306,8 @@ export function resolveComposerCommandSelection(input: {
     replacement = `/${item.command.name} `;
   } else if (item.type === "model") {
     replacement = `${formatComposerModelMention(item.option.selection.instanceId, item.option.selection.model)} `;
+  } else if (item.type === "prompt") {
+    replacement = expandPromptTemplate(item.prompt.body, input.promptContext ?? {});
   }
   return replaceTextRange(draftMessage, trigger.rangeStart, trigger.rangeEnd, replacement);
 }
@@ -310,6 +321,8 @@ export function useComposerCommandMenu({
   environments = EMPTY_ENVIRONMENTS,
   linkedEnvironments = NO_LINKED_ENVIRONMENTS,
   currentThreadId = null,
+  activeThreadBranch = null,
+  activeProjectTitle = null,
   projectCwd,
   pullRequestProjectId = null,
   pullRequestRepository = null,
@@ -338,6 +351,8 @@ export function useComposerCommandMenu({
   /** The machines `environmentId` links to, by name, whose threads the picker also offers. */
   readonly linkedEnvironments?: ReadonlyMap<EnvironmentId, string>;
   readonly currentThreadId?: ThreadId | null;
+  readonly activeThreadBranch?: string | null;
+  readonly activeProjectTitle?: string | null;
   readonly projectCwd: string | null;
   readonly pullRequestProjectId?: ProjectId | null;
   readonly pullRequestRepository?: string | null;
@@ -411,6 +426,16 @@ export function useComposerCommandMenu({
     }
     return detectComposerMenuTrigger(draftMessage, selection.end);
   })();
+  const promptLibraryResult = useAtomValue(
+    trigger?.kind === "slash-command" && environmentId
+      ? serverEnvironment.promptLibraryList({
+          environmentId,
+          input: pullRequestProjectId ? { projectId: pullRequestProjectId } : {},
+        })
+      : NO_PROMPT_LIBRARY,
+  );
+  const promptLibraryEntries =
+    AsyncResult.getOrElse(promptLibraryResult, () => null)?.prompts ?? [];
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: trigger?.kind === "path" ? projectCwd : null,
@@ -498,7 +523,18 @@ export function useComposerCommandMenu({
           description: skill.shortDescription ?? skill.description ?? "",
         }));
 
-      return dedupeSlashMenuItems([...commandItems, ...skillItems]);
+      const promptItems: Array<ComposerCommandItem> = filterPromptLibraryEntries(
+        promptLibraryEntries,
+        q,
+      ).map((entry) => ({
+        id: `prompt:${entry.id}`,
+        type: "prompt",
+        prompt: entry,
+        label: `/${entry.slug}`,
+        description: entry.description ?? entry.title,
+      }));
+
+      return dedupeSlashMenuItems([...commandItems, ...promptItems, ...skillItems]);
     }
 
     if (trigger.kind === "skill") {
@@ -885,7 +921,17 @@ export function useComposerCommandMenu({
       return;
     }
 
-    const result = resolveComposerCommandSelection({ draftMessage: text, trigger: active, item });
+    const result = resolveComposerCommandSelection({
+      draftMessage: text,
+      trigger: active,
+      item,
+      promptContext: {
+        branch: activeThreadBranch,
+        project: activeProjectTitle,
+        prUrl: threadPullRequests?.[0]?.url ?? null,
+        cwd: projectCwd ?? null,
+      },
+    });
     setSelection({ start: result.cursor, end: result.cursor });
     onChangeDraftMessage(result.text);
   };

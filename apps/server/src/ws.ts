@@ -246,6 +246,7 @@ import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodi
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as ArtifactLibrary from "./artifactLibrary/ArtifactLibrary.ts";
+import * as PromptLibraryService from "./promptLibrary/PromptLibraryService.ts";
 import { makeSelectionSender } from "./artifactLibrary/ArtifactSelections.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
@@ -3465,6 +3466,7 @@ export const layerWsRpc = (
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
         const artifactLibrary = yield* ArtifactLibrary.ArtifactLibrary;
+        const promptLibrary = yield* PromptLibraryService.PromptLibraryService;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -4633,6 +4635,9 @@ export const layerWsRpc = (
           [WS_METHODS.artifactLibraryManage]: (input) => artifactLibrary.manage(input),
           [WS_METHODS.artifactLibraryRetry]: () => artifactLibrary.retry,
           [WS_METHODS.artifactLibraryRemoval]: (input) => artifactLibrary.removal(input),
+          [WS_METHODS.promptLibraryList]: (input) => promptLibrary.list(input),
+          [WS_METHODS.promptLibrarySave]: (input) => promptLibrary.save(input),
+          [WS_METHODS.promptLibraryDelete]: (input) => promptLibrary.remove(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),

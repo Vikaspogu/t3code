@@ -15,6 +15,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { LibrarySettings } from "../library/LibrarySettings";
+import { PromptLibrarySettings } from "./PromptLibrarySettings";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import { NewThreadSettingsSection, WorkingSectionSettings } from "./ThreadSettingsSections";
 
@@ -62,6 +63,7 @@ export function SettingsProjectGroupingRouteScreen() {
       >
         <LanguageSettingsSection />
         <LibrarySettings />
+        <PromptLibrarySettings />
         <SettingsSection title={gt`Project grouping`}>
           {GROUPING_OPTIONS.map((option, index) => (
             <SettingsChoiceRow

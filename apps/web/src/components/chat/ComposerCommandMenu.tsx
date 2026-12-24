@@ -8,6 +8,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectEntry,
+  type PromptLibraryEntry,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type PullRequestContextMetadata,
@@ -17,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import {
   BlocksIcon,
+  FileTextIcon,
   FolderIcon,
   MessagesSquareIcon,
   PackageIcon,
@@ -111,6 +113,13 @@ export type ComposerCommandItem =
       providerDisplayName: string;
       acpRegistryAgentId: string | undefined;
       acpRegistryIconUrl: string | undefined;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "prompt";
+      entry: PromptLibraryEntry;
       label: string;
       description: string;
     };
@@ -317,6 +326,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onSelect: (item: ComposerCommandItem) => void;
 }) {
   const m = useMessages();
+  const gt = useGT();
   const skillSourceKind =
     props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isSlashSkill =
@@ -395,6 +405,9 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
           className={cn("size-4 shrink-0", pullRequestPresentation.toneClassName)}
         />
       ) : null}
+      {props.item.type === "prompt" ? (
+        <FileTextIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+      ) : null}
       <span className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 max-w-[45%] shrink-0 truncate font-sans text-xs font-medium">
           {isSlashSkill ? (
@@ -428,6 +441,11 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
             kind={skillSourceKind}
             showSkillSuffix={props.triggerKind === "skill"}
           />
+        ) : null}
+        {props.item.type === "prompt" ? (
+          <Badge variant="outline" size="sm">
+            {props.item.entry.source === "project" ? gt`Project` : gt`User`}
+          </Badge>
         ) : null}
       </span>
     </CommandItem>

@@ -579,6 +579,12 @@ const SETTINGS_SEARCH_ITEMS = [
     artifactLibraryOnly: true,
   },
   {
+    id: "prompt-library",
+    title: msg("Prompt Library"),
+    to: "/settings/general",
+    searchTerms: [msg("prompts templates slash commands saved prompts markdown")],
+  },
+  {
     id: "open-items",
     title: msg("Open items"),
     to: "/settings/general",
