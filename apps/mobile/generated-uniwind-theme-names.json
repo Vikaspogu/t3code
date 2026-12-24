@@ -14,5 +14,13 @@
   "zinc-light",
   "zinc-dark",
   "stone-light",
-  "stone-dark"
+  "stone-dark",
+  "orbit-midnight-slate-light",
+  "orbit-midnight-slate-dark",
+  "orbit-ayu-mirage-light",
+  "orbit-ayu-mirage-dark",
+  "orbit-tokyo-night-light",
+  "orbit-tokyo-night-dark",
+  "orbit-catppuccin-light",
+  "orbit-catppuccin-dark"
 ]

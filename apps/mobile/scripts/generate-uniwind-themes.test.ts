@@ -43,6 +43,14 @@ describe("generate mobile Uniwind themes", () => {
       "zinc-dark",
       "stone-light",
       "stone-dark",
+      "orbit-midnight-slate-light",
+      "orbit-midnight-slate-dark",
+      "orbit-ayu-mirage-light",
+      "orbit-ayu-mirage-dark",
+      "orbit-tokyo-night-light",
+      "orbit-tokyo-night-dark",
+      "orbit-catppuccin-light",
+      "orbit-catppuccin-dark",
     ]);
 
     const stylesheet = renderUniwindThemesCSS();

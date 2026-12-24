@@ -412,7 +412,15 @@ describe("built-in themes", () => {
   });
 
   it("keeps the studio theme surfaces visually distinct", () => {
-    const studioIds = new Set(["slate", "zinc", "stone"]);
+    const studioIds = new Set([
+      "slate",
+      "zinc",
+      "stone",
+      "orbit-midnight-slate",
+      "orbit-ayu-mirage",
+      "orbit-tokyo-night",
+      "orbit-catppuccin",
+    ]);
     for (const theme of BUILT_IN_THEMES.filter((definition) => studioIds.has(definition.id))) {
       expect(getThemeModes(theme)).toEqual(["light", "dark"]);
       for (const mode of ["light", "dark"] as const) {
