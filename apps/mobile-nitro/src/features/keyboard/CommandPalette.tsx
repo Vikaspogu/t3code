@@ -64,6 +64,7 @@ import {
   activeNavigationRouteAtom,
   canToggleActiveInspector,
   canToggleActiveSidebar,
+  openFleetMonitor,
   openArtifactLibrary,
   openAppLink,
   openNewChatWithDraft,
@@ -535,6 +536,13 @@ function OpenCommandPaletteContent() {
       });
     }
 
+    actions.push({
+      key: "fleet",
+      kind: "action",
+      title: m(msg("Fleet")),
+      searchTerms: ["fleet", "monitor", "agents", "status", "attention", "dashboard"],
+      run: () => openFleetMonitor(),
+    });
     if (libraryTarget && (activeThreadRef === null || activeThread !== null)) {
       actions.push({
         key: "library",

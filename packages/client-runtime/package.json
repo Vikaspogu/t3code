@@ -166,6 +166,7 @@
     "./state/thread-selection": "./src/state/threadSelection.ts",
     "./state/thread-status": "./src/state/threadStatus.ts",
     "./state/prompt-library": "./src/state/promptLibrary.ts",
+    "./state/fleet-monitor": "./src/state/fleetMonitor.ts",
     "./state/thread-list-environments": "./src/state/threadListEnvironments.ts",
     "./state/thread-outbox": "./src/state/threadOutbox.ts",
     "./state/home-project-scopes": "./src/state/homeProjectScopes.ts",

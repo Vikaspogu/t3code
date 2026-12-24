@@ -255,6 +255,10 @@ export function openScheduledTask(environmentId: EnvironmentId, taskId: Schedule
   );
 }
 
+export function openFleetMonitor(): void {
+  const active = activeTabEntry();
+  if (active) openTabDetail(active.name, "Fleet");
+}
 export function openArtifactLibrary(target: ArtifactLibraryTarget): void {
   const active = activeTabEntry();
   if (active) openTabDetail(active.name, "Library", target);
