@@ -134,6 +134,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.promptLibrarySave]: "promptLibrary",
   [WS_METHODS.promptLibraryDelete]: "promptLibrary",
   [WS_METHODS.serverRefreshUsageRates]: "server",
+  [WS_METHODS.serverGetUsageAttribution]: "server",
   [WS_METHODS.serverSignalProcess]: "server",
   [WS_METHODS.serverReportClientActivity]: "server",
   [WS_METHODS.workflowsSubscribe]: "workflows",

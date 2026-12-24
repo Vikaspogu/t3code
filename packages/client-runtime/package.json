@@ -139,6 +139,7 @@
     "./state/runtime": "./src/state/runtime.ts",
     "./state/artifact-library": "./src/state/artifactLibrary.ts",
     "./state/usage": "./src/state/usage.ts",
+    "./state/usage-attribution": "./src/state/usageAttribution.ts",
     "./state/usage-selection": "./src/state/usageSelection.ts",
     "./state/usage-progress": "./src/state/usageProgress.ts",
     "./state/server": "./src/state/server.ts",

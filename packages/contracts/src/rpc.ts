@@ -481,7 +481,14 @@ import {
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
-import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import {
+  UsageAttributionInput,
+  UsageAttributionSummary,
+  UsagePricing,
+  UsageReadError,
+  UsageSummary,
+  UsageSummaryInput,
+} from "./usage.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -787,6 +794,7 @@ export const WS_METHODS = {
   promptLibrarySave: "prompts.save",
   promptLibraryDelete: "prompts.delete",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetUsageAttribution: "server.getUsageAttribution",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -1530,6 +1538,12 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   payload: Schema.Struct({}),
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetUsageAttributionRpc = Rpc.make(WS_METHODS.serverGetUsageAttribution, {
+  payload: UsageAttributionInput,
+  success: UsageAttributionSummary,
+  error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
 });
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
@@ -3148,6 +3162,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsArtifactLibraryRetryRpc,
   WsArtifactLibraryRemovalRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetUsageAttributionRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,

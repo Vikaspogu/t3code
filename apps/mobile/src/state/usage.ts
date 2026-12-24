@@ -14,6 +14,14 @@ import {
   withoutUsageProviders,
 } from "@t3tools/client-runtime/state/usage";
 import {
+  EMPTY_MERGED_USAGE_ATTRIBUTION,
+  mergeUsageAttribution,
+  refreshUsageAttribution,
+  usageAttributionInputFromUsageWindow,
+  type EnvironmentUsageAttributionStatus,
+  type MergedUsageAttribution,
+} from "@t3tools/client-runtime/state/usage-attribution";
+import {
   resolveUsageAccess,
   unansweredUsageAccessRequests,
 } from "@t3tools/client-runtime/state/usage-access";
@@ -185,7 +193,6 @@ export function useUsage(
         registry: appAtomRegistry,
         server: serverEnvironment,
         presentations: environmentPresentations,
-
         environmentIds: selectedEnvironments
           .filter(
             (environment) =>
@@ -226,6 +233,133 @@ export function useUsage(
     selectedEnvironments,
     isPending: answeredCount === 0 && stillReporting > 0,
     isPartial: answeredCount > 0 && stillReporting > 0,
+    refresh,
+  };
+}
+
+const emptyAttributionAtom = Atom.make((): readonly EnvironmentUsageAttributionStatus[] => []).pipe(
+  Atom.withLabel("mobile-usage:attribution:empty"),
+);
+
+const usageAttributionByWindowAtom = Atom.family((windowKey: string) =>
+  Atom.make((get): readonly EnvironmentUsageAttributionStatus[] => {
+    const input = JSON.parse(windowKey) as UsageSummaryInput;
+    const attributionInput = usageAttributionInputFromUsageWindow(input);
+    const presentations = get(environmentPresentations.presentationsAtom);
+
+    const statuses: EnvironmentUsageAttributionStatus[] = [];
+    for (const [environmentId, presentation] of presentations) {
+      const isConnected = presentation.connection.phase === "connected";
+      const sessionResult = get(environmentSession.sessionStateAtom(environmentId));
+      const access = resolveUsageAccess(
+        {
+          connectionPhase: presentation.connection.phase,
+          session: AsyncResult.getOrElse(sessionResult, () => null),
+          hasSessionError: sessionResult._tag === "Failure",
+        },
+        mSource,
+      );
+      if (!access.canReadDiagnostics) {
+        statuses.push({
+          environmentId,
+          label: presentation.entry.target.label,
+          isPending: access.isPending,
+          isConnected,
+          canReadDiagnostics: false,
+          error: access.error,
+          summary: null,
+        });
+        continue;
+      }
+      const result = get(
+        serverEnvironment.usageAttribution({
+          environmentId,
+          input: attributionInput,
+        }),
+      );
+      statuses.push({
+        environmentId,
+        label: presentation.entry.target.label,
+        isPending: result.waiting,
+        isConnected,
+        canReadDiagnostics: true,
+        error: result._tag === "Failure" ? msg("This environment could not report usage.") : null,
+        summary: AsyncResult.getOrElse(result, () => null),
+      });
+    }
+    return statuses;
+  }).pipe(Atom.withLabel(`mobile-usage:attribution:${windowKey}`)),
+);
+
+export interface UsageAttributionView {
+  readonly merged: MergedUsageAttribution;
+  readonly selectedEnvironments: readonly EnvironmentUsageAttributionStatus[];
+  readonly isPending: boolean;
+  readonly error: string | null;
+  readonly refresh: (nextInput?: UsageSummaryInput) => Promise<void>;
+}
+
+export function useUsageAttribution(
+  input: UsageSummaryInput,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
+  active = true,
+): UsageAttributionView {
+  const windowKey = active
+    ? JSON.stringify({
+        sinceDay: input.sinceDay,
+        untilDay: input.untilDay,
+        timeZone: input.timeZone,
+        sinceTime: input.sinceTime,
+        untilTime: input.untilTime,
+      })
+    : "";
+  const environments = useAtomValueWhileVisible(
+    active ? usageAttributionByWindowAtom(windowKey) : emptyAttributionAtom,
+    use(NativeWorkspaceTabActivityContext)?.active ?? true,
+  );
+  const selectedEnvironments = useMemo(
+    () =>
+      selectedEnvironmentIds === null
+        ? environments
+        : environments.filter(({ environmentId }) => selectedEnvironmentIds.has(environmentId)),
+    [environments, selectedEnvironmentIds],
+  );
+  const merged = useMemo(
+    () => (active ? mergeUsageAttribution(selectedEnvironments) : EMPTY_MERGED_USAGE_ATTRIBUTION),
+    [active, selectedEnvironments],
+  );
+  const answeredCount = selectedEnvironments.filter((entry) => entry.summary !== null).length;
+  const stillReporting = selectedEnvironments.filter(
+    (entry) => entry.summary === null && entry.error === null && entry.canReadDiagnostics,
+  ).length;
+  const isPending = active && answeredCount === 0 && stillReporting > 0;
+  const error =
+    active && !isPending
+      ? (selectedEnvironments.find((entry) => entry.error !== null)?.error ?? null)
+      : null;
+
+  const refresh = (nextInput?: UsageSummaryInput) => {
+    if (!active) return Promise.resolve();
+    const attributionInput = usageAttributionInputFromUsageWindow(nextInput ?? input);
+    return refreshUsageAttribution({
+      registry: appAtomRegistry,
+      server: serverEnvironment,
+      environmentIds: selectedEnvironments
+        .filter(
+          (environment) =>
+            environment.canReadDiagnostics &&
+            readEnvironmentScope(environment.environmentId, AuthDiagnosticsReadScope),
+        )
+        .map(({ environmentId }) => environmentId),
+      input: attributionInput,
+    });
+  };
+
+  return {
+    merged,
+    selectedEnvironments,
+    isPending,
+    error,
     refresh,
   };
 }
