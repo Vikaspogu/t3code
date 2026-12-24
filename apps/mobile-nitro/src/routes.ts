@@ -69,6 +69,7 @@ export type DetailRoutes = AddProjectRoutes & {
   NewChatRepositories: undefined;
   NewChatProject: undefined;
   NewChatEnvironment: undefined;
+  Fleet: undefined;
   Library: ArtifactLibraryTarget;
   LibraryPreview: ArtifactLibraryPreviewTarget;
   Thread: {

@@ -10,6 +10,8 @@ export function isAppModalPage(pathname: string) {
     pathname === "/settings" ||
     pathname.startsWith("/settings/") ||
     pathname === "/usage" ||
+    pathname === "/fleet" ||
+    pathname === "/fleet/" ||
     pathname === "/library" ||
     pathname === "/library/" ||
     pathname === "/open-items" ||

@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
@@ -233,6 +233,7 @@ export function HomeRouteScreen() {
               selectedEnvironmentId,
               selectedProjectKey,
               onEnvironmentChange: setSelectedEnvironmentId,
+              onOpenFleet: () => navigation.dispatch(StackActions.push("Fleet")),
               onOpenLibrary: openLibrary,
               onProjectChange: setSelectedProjectKey,
               ...(hasSelectableThreads && !effectiveSelection.active

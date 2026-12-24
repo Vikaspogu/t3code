@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
   CalendarClockIcon,
@@ -351,6 +352,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             />
           ) : null}
           <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
+          <SidebarUtilityItem
+            icon={<ActivityIcon />}
+            label={gt`Fleet`}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/fleet" });
+            }}
+          />
           {libraryTarget ? (
             <SidebarUtilityItem
               icon={<LibraryIcon />}

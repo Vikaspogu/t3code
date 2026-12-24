@@ -50,6 +50,7 @@ import { NativeChildWorkSheet } from "../features/thread/NativeChildWorkSheet.ts
 import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScreen.tsx";
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
+import { FleetScreen } from "../features/fleet/FleetScreen.tsx";
 import { LibraryScreen, LibraryPreviewScreen } from "../features/library/LibraryScreen.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
@@ -98,6 +99,11 @@ export function detailScreens(m: MessageResolver) {
         options={{ title: m(msg("Environment")) }}
       />
       {addProjectScreens(m)}
+      <DetailStack.Screen
+        name="Fleet"
+        component={FleetScreen}
+        options={{ title: m(msg("Fleet")) }}
+      />
       <DetailStack.Screen
         name="Library"
         component={LibraryScreen}
