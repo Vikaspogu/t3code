@@ -1,6 +1,12 @@
 import type { EditorSelection } from "@pierre/diffs/edit";
-import { useGT } from "gt-react";
-import { MessageCircleIcon, QuoteIcon } from "lucide-react";
+import { msg, useGT, useMessages } from "gt-react";
+import {
+  BookOpenIcon,
+  LightbulbIcon,
+  ListChecksIcon,
+  MessageCircleIcon,
+  QuoteIcon,
+} from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -20,6 +26,7 @@ import {
 } from "~/lib/selectionActions";
 
 import { Button } from "../ui/button";
+import { FileSurfaceAction } from "./fileSurfaceChrome";
 import { usePortalContainer } from "../ui/portal-container";
 
 export interface FileLineSelectionRange {
@@ -126,6 +133,7 @@ export function FileSelectionToolbar({
   toolbarElementRef,
   resolveSelection,
   onQuote,
+  onPair,
   onComment,
 }: {
   readonly container: HTMLElement | null;
@@ -135,12 +143,14 @@ export function FileSelectionToolbar({
   readonly toolbarElementRef?: RefObject<HTMLDivElement | null>;
   readonly resolveSelection: () => ResolvedFileSelection | null;
   readonly onQuote: (range: FileLineSelectionRange) => void;
+  readonly onPair?: (range: FileLineSelectionRange, action: "explain" | "hint" | "check") => void;
   readonly onComment?: (range: FileLineSelectionRange) => void;
 }) {
   const [activeSelection, setActiveSelection] = useState<ActiveFileSelection | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const gt = useGT();
+  const m = useMessages();
   const view = useOwnerWindow();
   const portalContainer = usePortalContainer();
 
@@ -230,17 +240,14 @@ export function FileSelectionToolbar({
     if (toolbarElementRef) toolbarElementRef.current = node;
   };
 
-  const handleQuote = () => {
+  const act = (action: "quote" | "comment" | "explain" | "hint" | "check") => {
     // A keystroke can change the selection before the pending refresh replaces this snapshot.
     const range = resolveSelection()?.range;
     dismiss();
-    if (range) onQuote(range);
-  };
-
-  const handleComment = () => {
-    const range = resolveSelection()?.range;
-    dismiss();
-    if (range) onComment?.(range);
+    if (!range) return;
+    if (action === "quote") onQuote(range);
+    else if (action === "comment") onComment?.(range);
+    else onPair?.(range, action);
   };
 
   return createPortal(
@@ -267,7 +274,7 @@ export function FileSelectionToolbar({
         size="sm"
         variant="ghost"
         aria-label={gt`Quote selection in composer`}
-        onClick={handleQuote}
+        onClick={() => act("quote")}
       >
         <QuoteIcon aria-hidden="true" />
         {gt({ context: "verb, quotes selected code into the prompt" })`Quote`}
@@ -278,12 +285,25 @@ export function FileSelectionToolbar({
           size="sm"
           variant="ghost"
           aria-label={gt`Comment on selection`}
-          onClick={handleComment}
+          onClick={() => act("comment")}
         >
           <MessageCircleIcon aria-hidden="true" />
           {gt({ context: "verb, adds a comment on selected code" })`Comment`}
         </Button>
       ) : null}
+      {onPair && (
+        <>
+          <FileSurfaceAction label={m(msg("Explain selection"))} onPress={() => act("explain")}>
+            <BookOpenIcon className="size-3.5" />
+          </FileSurfaceAction>
+          <FileSurfaceAction label={m(msg("Give me a hint"))} onPress={() => act("hint")}>
+            <LightbulbIcon className="size-3.5" />
+          </FileSurfaceAction>
+          <FileSurfaceAction label={m(msg("Check my work"))} onPress={() => act("check")}>
+            <ListChecksIcon className="size-3.5" />
+          </FileSurfaceAction>
+        </>
+      )}
     </div>,
     portalContainer ?? view.document.body,
   );

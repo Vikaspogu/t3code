@@ -22,6 +22,9 @@ import { requiredScopesForServerSettingsPatch } from "./settings.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  // Language servers can run project build tools as the environment owner.
+  [WS_METHODS.projectsLanguage]: AuthTerminalOperateScope,
+  [WS_METHODS.projectsLanguageApproval]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsPreviewRemoval]: AuthOrchestrationOperateScope,
   [WS_METHODS.artifactLibraryList]: AuthOrchestrationReadScope,
   [WS_METHODS.artifactLibraryRead]: AuthOrchestrationReadScope,
@@ -175,6 +178,17 @@ export function clientRpcRequiredScopes(
     return method === WS_METHODS.artifactLibrarySave && savesWorkspaceFile(input)
       ? [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthFilesystemReadScope]
       : [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.projectsLanguageApproval) {
+    return [
+      AuthOrchestrationOperateScope,
+      AuthTerminalOperateScope,
+      AuthFilesystemReadScope,
+      AuthOrchestrationReadScope,
+    ];
+  }
+  if (method === WS_METHODS.projectsLanguage) {
+    return [AuthTerminalOperateScope, AuthFilesystemReadScope];
   }
   if (method === WS_METHODS.projectsPreviewRemoval) {
     return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];

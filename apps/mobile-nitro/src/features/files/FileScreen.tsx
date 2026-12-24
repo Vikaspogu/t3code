@@ -1,3 +1,6 @@
+import { createMobileCodeActions } from "@t3tools/client-runtime/mobile-workspace-language";
+import { practiceLocationAtom } from "@t3tools/client-runtime/workspaceLanguage";
+import { serverEnvironment } from "../../state/server.ts";
 import { artifactLibraryWorkspaceSource } from "@t3tools/client-runtime/state/artifact-library";
 import { useSaveToLibrary } from "../library/SaveToLibrary.tsx";
 import { projectEntryPath } from "@t3tools/client-runtime/project-entry-path";
@@ -33,7 +36,7 @@ import {
   useCanUseSplitInspector,
   useOptionalSplitView,
 } from "../../navigation/splitView.ts";
-import { copyText } from "../../platform/native.ts";
+import { copyText, randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrl } from "../../state/assets.ts";
 import { useFilesystemReadAccess } from "../../state/filesystem.ts";
@@ -49,7 +52,7 @@ import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { alert } from "../../ui/uikit.ts";
+import { alert, chooseOption, confirm } from "../../ui/uikit.ts";
 import { ListMessage } from "../forge/ForgeUI.tsx";
 import {
   EMPTY_REVIEW_COMMENT_SELECTION,
@@ -409,17 +412,73 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
       pending: pendingRange,
     });
   };
-  const quoteSelection = () => {
-    if (activeTarget === null) return;
-    if (!addReviewComment(threadRef, activeTarget, "")) {
+  const addToDraft = (text: string) => {
+    if (activeTarget === null) return false;
+    if (!addReviewComment(threadRef, activeTarget, text)) {
       alert(
         m(msg("Too many context items")),
         m(msg("Remove some context from the draft and try again.")),
       );
-      return;
+      return false;
     }
     clearSelection();
     setQuotedCount((count) => count + 1);
+    return true;
+  };
+  const practice = useAtomValue(practiceLocationAtom(threadRef));
+  const jump = (destination: string, line: number) => {
+    clearSelection();
+    navigation.push("ThreadFile", { ...threadRef, path: destination, line });
+  };
+  const codeActions = useMemo(
+    () =>
+      createMobileCodeActions({
+        ...threadRef,
+        cwd,
+        relativePath: path,
+        target: activeTarget,
+        file,
+      }),
+    [cwd, threadRef, path, activeTarget, file],
+  );
+  useEffect(() => {
+    if (!codeActions) return;
+    const unsubscribe = navigation.addListener("blur", codeActions.cancel);
+    return () => {
+      unsubscribe();
+      codeActions.cancel();
+    };
+  }, [codeActions, navigation]);
+  const languageConfig = serverEnvironment.configValueAtom(threadRef.environmentId);
+  const languagePermission = projectEnvironment.language.permissionAtom(threadRef.environmentId);
+  const languageSupported = useAtomValue(
+    languageConfig,
+    (config) => config?.projectLanguage === true,
+  );
+  const languagePermitted = useAtomValue(languagePermission);
+  const showCodeActions = (mode: "selection" | "problems") => {
+    void codeActions?.open(
+      {
+        registry: appAtomRegistry,
+        command: projectEnvironment.language,
+        config: languageConfig,
+        permission: languagePermission,
+        focused: () => navigation.isFocused(),
+        randomUUID,
+        addToDraft,
+        jump,
+        m,
+        alert,
+        confirm,
+        choose: (title, choices) => {
+          void chooseOption(
+            title,
+            choices.map((choice) => ({ title: choice.title, selected: false })),
+          ).then((index) => choices[index]?.onPress());
+        },
+      },
+      mode,
+    );
   };
   const commentSelection = () => {
     if (activeTarget === null) return;
@@ -478,6 +537,26 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
       icon: "doc.on.doc",
       onPress: () => copyText(path),
     },
+    ...(codeActions?.canQuery && languageSupported && languagePermitted
+      ? [
+          {
+            id: "problems",
+            title: m(msg("Problems")),
+            icon: "exclamationmark.triangle",
+            onPress: () => showCodeActions("problems"),
+          },
+        ]
+      : []),
+    ...(practice && practice.environmentId === threadRef.environmentId && practice.cwd === cwd
+      ? [
+          {
+            id: "practice",
+            title: m(msg("Jump to practice")),
+            icon: "arrow.uturn.backward",
+            onPress: () => jump(practice.relativePath, practice.line),
+          },
+        ]
+      : []),
     ...(save ? [save] : []),
     ...(previewsHtml ? urlMenuItems(htmlUrl, m) : []),
     ...(file === null
@@ -609,6 +688,16 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
                     )}`,
                   )}
             </Text>
+            {codeActions ? (
+              <Pressable
+                onPress={() => showCodeActions("selection")}
+                layout={{ height: 32, alignItems: "center", justifyContent: "center" }}
+              >
+                <Text fontSize={13} fontWeight="semibold" color={theme.primaryText}>
+                  {m(msg("Code actions"))}
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={clearSelection}
               layout={{ width: 32, height: 32, alignItems: "center", justifyContent: "center" }}
@@ -624,7 +713,7 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
                 tone="primary"
                 compact
                 fullWidth
-                onPress={quoteSelection}
+                onPress={() => addToDraft("")}
               />
             </View>
             <View layout={{ flex: 1 }}>

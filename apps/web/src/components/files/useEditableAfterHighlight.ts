@@ -24,10 +24,10 @@ function needsWorkerHighlight(workerPool: WorkerPoolManager | undefined, file: F
 
 /** Enable editing only after worker highlighting renders; active edit sessions highlight on the main
  * thread. */
-export function useEditableAfterHighlight(file: FileContents) {
+export function useEditableAfterHighlight(file: FileContents, enabled = true) {
   const workerPool = useWorkerPool();
   const [highlightedFile, setHighlightedFile] = useState<FileContents | null>(null);
-  const needsHighlight = needsWorkerHighlight(workerPool, file);
+  const needsHighlight = enabled && needsWorkerHighlight(workerPool, file);
   const ready = !needsHighlight || highlightedFile === file;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- primes the worker pool's highlight cache for this file and falls back to plain text if it fails

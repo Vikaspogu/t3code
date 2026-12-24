@@ -219,6 +219,7 @@ export function ReviewSelectionActionBar(props: {
   readonly bottomInset: number;
   readonly action: ReviewSelectionActionState | null;
   readonly onClear: () => void;
+  readonly onCodeActions?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const action = props.action;
@@ -288,6 +289,22 @@ export function ReviewSelectionActionBar(props: {
               </Text>
             ) : null}
           </View>
+          {props.onCodeActions ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Code actions`}
+              hitSlop={6}
+              className="h-8 w-9 items-center justify-center rounded-full bg-subtle-strong"
+              onPress={props.onCodeActions}
+            >
+              <SymbolView
+                name="ellipsis"
+                size={16}
+                tintColorClassName="accent-foreground"
+                type="monochrome"
+              />
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt`Clear line selection`}

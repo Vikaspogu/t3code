@@ -183,6 +183,8 @@ import * as TaskFolders from "./workspace/TaskFolders.ts";
 import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import * as LanguageApprovals from "./workspace/LanguageApprovals.ts";
+import * as WorkspaceLanguage from "./workspace/WorkspaceLanguage.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as VcsAutomaticFetchInterval from "./vcs/VcsAutomaticFetchInterval.ts";
@@ -640,6 +642,13 @@ const layerWorkspace = Layer.mergeAll(
   WorkspacePaths.layer,
   layerWorkspaceEntries,
   layerWorkspaceFileSystem,
+  LanguageApprovals.layer,
+  WorkspaceLanguage.layer.pipe(
+    Layer.provide(layerResourceDiagnostics),
+    Layer.provide(
+      Layer.mergeAll(WorkspacePaths.layer, layerKnownWorkspaces, layerWorkspaceFileSystem),
+    ),
+  ),
   WorkspaceFolders.layer.pipe(
     Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
   ),

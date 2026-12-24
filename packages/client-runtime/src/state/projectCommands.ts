@@ -339,6 +339,19 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
+    languageApproval: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:language-approval",
+      tag: WS_METHODS.projectsLanguageApproval,
+      scheduler: projectScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.editorId]),
+      },
+    }),
+    language: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:language",
+      tag: WS_METHODS.projectsLanguage,
+    }),
     writeFile: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:write-file",
       tag: WS_METHODS.projectsWriteFile,
