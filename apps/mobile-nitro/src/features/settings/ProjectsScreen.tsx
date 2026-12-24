@@ -1,3 +1,4 @@
+import { prepareLibraryRemoval } from "../library/removal.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -190,12 +191,22 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
     return {
       confirmTitle: removal.confirmationMessage,
       onArm: () => armedRemovals.current.set(key, removal),
-      onConfirm: () => {
+      onConfirm: async () => {
+        if (pending) return;
         const armed = armedRemovals.current.get(key) ?? removal;
-        void runAll(targets, (member) =>
+        setPending(true);
+        const confirmation = await prepareLibraryRemoval(m, targets);
+        setPending(false);
+        if (!confirmation) return;
+        await runAll(targets, (member) =>
           runAtomCommand(appAtomRegistry, projectEnvironment.delete, {
             environmentId: member.environmentId,
-            input: { projectId: member.id, force: true, ...armed.confirmedThreads(member) },
+            input: {
+              projectId: member.id,
+              force: true,
+              ...armed.confirmedThreads(member),
+              ...confirmation(member),
+            },
           }),
         ).then((removed) => {
           if (removed && targets.length === members.length) navigation.goBack();

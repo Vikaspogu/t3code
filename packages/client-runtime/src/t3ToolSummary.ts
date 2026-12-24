@@ -1183,6 +1183,17 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "artifact-search":
+      label = done ? resolve(msg`Searched the Library`) : resolve(msg`Tried to search the Library`);
+      break;
+    case "artifact-read":
+      label = done ? resolve(msg`Read a Library item`) : resolve(msg`Tried to read a Library item`);
+      break;
+    case "artifact-save":
+      label = done
+        ? resolve(msg`Saved to the Library`)
+        : resolve(msg`Tried to save to the Library`);
+      break;
     case "tool-search": {
       const count = selected.length;
       label = done

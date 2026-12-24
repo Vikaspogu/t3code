@@ -77,6 +77,42 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("buildThreadActionItems", () => {
+  it("keeps request-only Library matches beside threads and out of action and submenu searches", () => {
+    const threadSearchItems = buildThreadActionItems({
+      threads: [makeThread({ title: "Increase cache" })],
+      projectByKey: new Map(),
+      icon: null,
+      runThread: async () => undefined,
+    });
+    const libraryGroups = ["Artifacts", "Agent commands"].map((label) => ({
+      value: label,
+      label,
+      items: [
+        {
+          kind: "action" as const,
+          value: label,
+          searchTerms: [],
+          title: "gcloud container clusters resize",
+          icon: null,
+          run: async () => undefined,
+        },
+      ],
+    }));
+    const search = (query: string, isInSubmenu = false) =>
+      filterCommandPaletteGroups({
+        activeGroups: [],
+        query,
+        isInSubmenu,
+        projectSearchItems: [],
+        threadSearchItems,
+        libraryGroups,
+      }).map((group) => group.label);
+    expect(search("increase cache")).toEqual(["Threads", "Artifacts", "Agent commands"]);
+    expect(search("increase cache", true)).toEqual([]);
+    expect(search(">increase cache")).toEqual([]);
+    expect(search("")).toEqual([]);
+  });
+
   it("orders groups by their best match, so a strong thread is not under a weak action", () => {
     const action = (value: string, title: string) => ({
       kind: "action" as const,

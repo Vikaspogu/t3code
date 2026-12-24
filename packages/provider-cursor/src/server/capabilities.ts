@@ -44,6 +44,7 @@ export const CursorProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
+    artifactLibraryChannel: "prompt",
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
     supportsBackgroundWait: true,

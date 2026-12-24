@@ -1,3 +1,4 @@
+import { SaveMessageButton } from "../library/SaveToLibrary";
 import { useAtomValue } from "@effect/atom-react";
 import {
   linkPastedSecretReferences,
@@ -1902,6 +1903,7 @@ function ThreadHomeWidgetUnsupported() {
 
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function ThreadAutomationMessageRow(props: {
+  readonly saveButton: ReactNode;
   readonly environmentId: EnvironmentId;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
@@ -2010,6 +2012,7 @@ function ThreadAutomationMessageRow(props: {
           <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
             {props.timestampLabel}
           </Text>
+          {props.saveButton}
           <UserMessageCopyButton
             text={props.text}
             onBeforeCopy={props.onCancelPendingWorkRowCopy}
@@ -2268,6 +2271,12 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
             tintColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
+          />
+          <SaveMessageButton
+            environmentId={props.environmentId}
+            threadId={props.threadId}
+            message={message}
+            color={iconSubtleColor}
           />
           <AssistantShareButton
             text={renderedText}
@@ -2797,6 +2806,14 @@ function renderFeedEntry(
       const rowId = `automation:${message.id}`;
       return (
         <ThreadAutomationMessageRow
+          saveButton={
+            <SaveMessageButton
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              message={message}
+              color={iconSubtleColor}
+            />
+          }
           environmentId={props.environmentId}
           text={presentation.text}
           context={message.context}
@@ -3136,6 +3153,12 @@ function renderFeedEntry(
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
+              <SaveMessageButton
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                message={message}
+                color={iconSubtleColor}
+              />
               {renderedText.trim().length > 0 ? (
                 <UserMessageCopyButton
                   text={renderedText}

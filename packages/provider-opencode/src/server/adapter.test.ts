@@ -151,6 +151,7 @@ const isErrSess = (e: { providerSession: { status: string } }) =>
 const setUserTools = Effect.fn("setUserTools")(function* (
   threadId: ThreadId,
   tools: Partial<McpProviderSessionTools>,
+  artifactLibraryEnabled = () => false,
 ) {
   yield* (yield* McpProviderSessions.McpProviderSessions).set({
     environmentId: EnvironmentId.make("environment-opencode-test"),
@@ -160,6 +161,7 @@ const setUserTools = Effect.fn("setUserTools")(function* (
     endpoint: "http://t3.invalid/mcp",
     authorizationHeader: "Bearer test",
     browserToolsAvailable: false,
+    artifactLibraryEnabled,
     tools: { ...EMPTY_MCP_PROVIDER_SESSION_TOOLS, ...tools },
   });
 });
@@ -1287,6 +1289,31 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
     }),
   );
 
+  it.effect.each([true, false])(
+    "refreshes Library guidance on an owned OpenCode connection (%s)",
+    (owned) =>
+      Effect.gen(function* () {
+        let enabled = false;
+        const suffix = `library-${owned}`;
+        yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {}, () => enabled);
+        const prompts: Array<string> = [];
+        const { thread } = yield* openHarness({
+          suffix,
+          ...(owned ? { exitCode: Effect.never } : {}),
+          sdk: { mcp: { add: async () => ok({}) } },
+          session: {
+            promptAsync: async (input: Record<string, unknown>) => {
+              prompts.push(String(input.system));
+              return ok(true);
+            },
+          },
+        });
+        enabled = true;
+        yield* thread.startTurn("Read the runbook.");
+        assert.equal(prompts[0]?.includes("search_artifacts"), owned);
+      }),
+  );
+
   it.effect(
     "adds user MCP servers only to owned servers and normalizes running usage and overflow",
     () =>
@@ -1554,6 +1581,8 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           ["pwd", "pwd", "pwd", "pwd", "sleep 60", "sleep 90", "vp test"],
         );
         assert.equal(cmds[2]?.output, "/repo\n");
+        assert.equal(cmds[2]?.commandExecutionEvidence, "unknown");
+        assert.isUndefined(cmds[3]?.commandExecutionEvidence);
         assert.equal(cmds[3]?.output, "Command failed");
         assert.equal(cmds[6]?.exitCode, 1);
         assert.equal(

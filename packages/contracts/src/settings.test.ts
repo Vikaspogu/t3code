@@ -12,12 +12,15 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  applyServerSettingsWirePatch,
+  diffServerSettingsWire,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   resolveReportedProviderEnabled,
   ServerSettings,
+  ServerSettingsFullWire,
   ServerSettingsPatch,
   withIdleCompaction,
 } from "./settings.ts";
@@ -25,6 +28,7 @@ import {
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
+const decodeServerSettingsWire = Schema.decodeSync(ServerSettingsFullWire);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
 const decodeProviderInstanceEnvironment = Schema.decodeSync(ProviderInstanceEnvironment);
 // The environment variable shape builds released before secret references decode.
@@ -37,6 +41,18 @@ const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+
+it("keeps Library collection off for existing servers and propagates opt-in and reset", () => {
+  expect(DEFAULT_SERVER_SETTINGS.enableArtifactLibrary).toBe(false);
+  expect(decodeServerSettingsWire({}).enableArtifactLibrary).toBe(false);
+  const enabled = decodeServerSettings(decodeServerSettingsPatch({ enableArtifactLibrary: true }));
+  const update = diffServerSettingsWire(DEFAULT_SERVER_SETTINGS, enabled);
+  expect(update.set).toEqual({ enableArtifactLibrary: true });
+  const current = applyServerSettingsWirePatch(DEFAULT_SERVER_SETTINGS, update);
+  expect(current.enableArtifactLibrary).toBe(true);
+  const reset = diffServerSettingsWire(current, DEFAULT_SERVER_SETTINGS);
+  expect(applyServerSettingsWirePatch(current, reset).enableArtifactLibrary).toBe(false);
+});
 
 describe("storage cleanup settings", () => {
   it("keeps cleanup disabled for existing installations", () => {

@@ -1887,7 +1887,10 @@ function timelineRowEntries(
     const foldRetainedIds = deriveFoldRetainedAssistantEntryIds(entries);
     shown = entries.filter((entry, index) => {
       if (entry.kind !== "message") {
-        return workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds);
+        return (
+          entry.id === input.revealedMessageId ||
+          workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds)
+        );
       }
       const { message } = entry;
       return (
@@ -1904,6 +1907,7 @@ function timelineRowEntries(
     shown = entries.filter(
       (entry) =>
         entry.kind !== "work" ||
+        entry.id === input.revealedMessageId ||
         !workEntryHiddenByToolCallVisibility(entry.entry, visibility) ||
         // Keep deferred-turn anchors so their fold stays reachable even when tool calls are hidden.
         entry.entry.projectedItem?.item.deferredWork?.deferredTurn === true,
@@ -2171,6 +2175,7 @@ export function deriveMessagesTimelineRows(
       for (const entry of group.entries) {
         if (
           entry.kind === "work" &&
+          entry.id !== input.revealedMessageId &&
           !workShownAsFinalAnswerOnly(entry, input.pendingApprovalRequestIds) &&
           !workEntryDisplayIndicatesToolFailure(entry.entry)
         )
@@ -2204,6 +2209,7 @@ export function deriveMessagesTimelineRows(
       const entry = timelineEntries[index]!;
       if (
         entry.kind !== "work" ||
+        entry.id === input.revealedMessageId ||
         isHiddenDeferredTurnAnchor(entry.entry) ||
         entry.entry.tone === "error" ||
         entry.entry.sourceActivityKind === "runtime.error" ||
@@ -2470,7 +2476,11 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
-    if (timelineEntry.kind === "work" && isHiddenDeferredTurnAnchor(timelineEntry.entry)) {
+    if (
+      timelineEntry.kind === "work" &&
+      timelineEntry.id !== input.revealedMessageId &&
+      isHiddenDeferredTurnAnchor(timelineEntry.entry)
+    ) {
       continue;
     }
 
@@ -2568,7 +2578,9 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "work") {
+      // A Library jump needs a mountable row for the exact execution, outside any tool group.
       if (
+        timelineEntry.id === input.revealedMessageId ||
         isPendingApproval(timelineEntry.entry) ||
         (timelineEntry.entry.itemType === "error" &&
           timelineEntry.entry.toolLifecycleStatus === "failed") ||
@@ -2596,6 +2608,7 @@ export function deriveMessagesTimelineRows(
           if (
             !nextEntry ||
             nextEntry.kind !== "work" ||
+            nextEntry.id === input.revealedMessageId ||
             standaloneTrailingWorkEntryIds.has(nextEntry.id) ||
             isHiddenDeferredTurnAnchor(nextEntry.entry) ||
             nextEntry.entry.sourceActivityKind === "context-compaction" ||

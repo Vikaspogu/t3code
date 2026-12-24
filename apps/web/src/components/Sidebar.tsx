@@ -130,6 +130,7 @@ import {
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isMacPlatform } from "~/lib/utils";
+import { confirmThreadRemoval } from "./library/removal";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -316,6 +317,7 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
+import { useLibrarySearch } from "./library/useLibrarySearch";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { TooltipProvider, Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
@@ -1267,6 +1269,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    confirmAndDeleteThread,
   } = useThreadActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -1918,11 +1921,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return match ? [[key, match] as const] : [];
     }),
   );
+  const library = useLibrarySearch(threadSearchQuery);
+  const libraryItems = library.groups.flatMap((group) => group.items);
   const searchResultKeys = showRecentSearches
     ? recentSearches
-    : threadSearchResults.map((thread) =>
-        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-      );
+    : [
+        ...threadSearchResults.map((thread) =>
+          scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        ),
+        ...libraryItems.map((item) => item.value),
+      ];
 
   // Reads the highlight without following it, so a move does not render the sidebar.
   const missingSearchHighlightKey = useStore(searchHighlight, ({ key }) =>
@@ -2138,6 +2146,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToThread(ref);
     if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
   });
+  const selectLibraryResult = useStableCallback((index: number) => {
+    const item = libraryItems[index - threadSearchResults.length];
+    if (!item) return;
+    useSearchQueryHistoryStore.getState().remember(threadSearchQuery);
+    void item.run();
+  });
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape" && !showThreadList) {
@@ -2169,6 +2183,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       const result = threadSearchResults[activeIndex];
       if (result) selectThreadSearchResult(result);
+      else selectLibraryResult(activeIndex);
     }
   };
 
@@ -3643,24 +3658,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value !== "delete") return;
-      if (confirmThreadDelete) {
-        const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(
-            [
-              gt`${plural(
-                { count },
-                {
-                  one: part`Delete ${{ count }} thread?`,
-                  other: part`Delete ${{ count }} threads?`,
-                },
-              )}`,
-              gt`This permanently clears conversation history for these threads.`,
-            ].join("\n"),
-            { variant: "destructive" },
-          ),
-        );
-        if (confirmed._tag === "Failure" || !confirmed.value) return;
-      }
+      const confirmed = await settlePromise(() =>
+        confirmThreadRemoval(
+          actionTargets,
+          confirmThreadDelete,
+          [
+            gt`${plural(
+              { count },
+              {
+                one: part`Delete ${{ count }} thread?`,
+                other: part`Delete ${{ count }} threads?`,
+              },
+            )}`,
+            gt`This permanently clears conversation history for these threads.`,
+          ].join("\n"),
+          messages,
+        ),
+      );
+      if (confirmed._tag === "Failure" || !confirmed.value) return;
       if (
         !checkThreadOperations(
           threadKeys.flatMap((threadKey) => {
@@ -4004,19 +4019,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "delete": {
-            if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
-                  [
-                    gt`Delete thread "${{ title: thread.title }}"?`,
-                    gt`This permanently clears conversation history for this thread.`,
-                  ].join("\n"),
-                  { variant: "destructive" },
-                ),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
-            const result = await deleteThread(threadRef);
+            const result = await confirmAndDeleteThread(threadRef, thread.title);
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);
               toastManager.add(
@@ -4228,6 +4231,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               onSearchKeyDown={handleThreadSearchKeyDown}
               isSearching={isSearchingThreads}
               searchResultKeys={searchResultKeys}
+              libraryEnabled={library.target !== null}
               searchHighlight={searchHighlight}
               onClearSearch={clearThreadSearch}
             />
@@ -4395,7 +4399,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             </>
           ) : null}
           {isSearchingThreads ? (
-            threadSearchResults.length > 0 ? (
+            searchResultKeys.length > 0 ? (
               <DndContext
                 sensors={dndSensors}
                 autoScroll={false}
@@ -4406,6 +4410,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 <SidebarThreadSearchResults
                   listRef={searchResultsListRef}
                   results={threadSearchResults}
+                  libraryGroups={library.groups}
+                  onSelectLibrary={selectLibraryResult}
                   resultKeys={searchResultKeys}
                   highlight={searchHighlight}
                   lostHighlightKey={lostSearchHighlightKey}
@@ -4431,11 +4437,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 role="status"
                 className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground"
               >
-                {threadSearch.isPending
-                  ? gt`Searching thread messages…`
-                  : threadSearch.failed
-                    ? gt`Couldn't search thread messages`
-                    : gt`No threads found`}
+                {library.pending
+                  ? gt`Searching…`
+                  : threadSearch.isPending
+                    ? gt`Searching thread messages…`
+                    : threadSearch.failed
+                      ? gt`Couldn't search thread messages`
+                      : library.target
+                        ? gt`No results found`
+                        : gt`No threads found`}
               </p>
             )
           ) : null}

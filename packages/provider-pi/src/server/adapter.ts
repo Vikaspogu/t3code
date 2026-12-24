@@ -1613,6 +1613,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               title: toolName,
               type: "command_execution",
               input: recordString(args, "command") ?? "",
+              ...(completed && event["isError"] === false && exitCode === undefined
+                ? { commandExecutionEvidence: "succeeded" as const }
+                : {}),
               ...commandDescription(args),
               ...(outputText.length > 0 ? { output: outputText } : {}),
               ...(exitCode === undefined ? {} : { exitCode }),

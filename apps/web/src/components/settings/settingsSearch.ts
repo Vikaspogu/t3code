@@ -66,6 +66,7 @@ export interface SettingsSearchItem {
   readonly secretProvidersOnly?: boolean;
   /** Shown when Tools is available on a connected environment. */
   readonly mcpGatewayOnly?: boolean;
+  readonly artifactLibraryOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -99,6 +100,7 @@ export interface SettingsSearchAvailability {
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
   readonly hasMcpGatewayEnvironment?: boolean;
+  readonly hasArtifactLibraryEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -569,6 +571,12 @@ const SETTINGS_SEARCH_ITEMS = [
         "collapsed pinned summary needs you failed new working priority preview conversation organization hermes provider instances connected disabled offline",
       ),
     ],
+  },
+  {
+    id: "artifact-library",
+    title: msg("Enable Artifact Library"),
+    to: "/settings/general",
+    artifactLibraryOnly: true,
   },
   {
     id: "open-items",
@@ -1963,6 +1971,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.artifactLibraryOnly || availability.hasArtifactLibraryEnvironment === true) &&
       (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
   );
 }

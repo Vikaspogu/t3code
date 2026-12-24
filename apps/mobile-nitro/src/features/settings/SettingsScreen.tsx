@@ -236,6 +236,7 @@ function settingsSections(input: {
           icon: "gearshape",
           title: m(msg("General")),
           terms: [
+            msg("Enable Artifact Library"),
             msg({ context: "settings search keyword" })`language`,
             msg({ context: "settings search keyword" })`locale`,
             msg({ context: "settings search keyword" })`project grouping`,

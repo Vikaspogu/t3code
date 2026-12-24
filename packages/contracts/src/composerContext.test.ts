@@ -118,6 +118,15 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
     label: "vps",
     environmentId: "environment-vps",
   },
+  artifact: {
+    ...base,
+    kind: "artifact",
+    label: "Cache v7",
+    environmentId: "environment-1",
+    projectId: "project-1",
+    artifactId: "plan-1",
+    artifactVersion: 7,
+  },
   response: {
     ...base,
     kind: "response",

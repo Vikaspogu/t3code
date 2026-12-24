@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
+import * as ArtifactLibrary from "../artifactLibrary/ArtifactLibrary.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -308,18 +309,20 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(ArtifactLibrary.layer),
   Layer.provide(layerPeersAndHandoff),
 );
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
-const claudeSystemAppend = () => {
+const claudeSystemAppend = (artifactLibraryEnabled = false) => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
       instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
       model: "claude-opus-5-5",
     },
     nativeThreadId: "context-budget",
+    artifactLibraryEnabled,
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
@@ -327,11 +330,11 @@ const claudeSystemAppend = () => {
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
-const codexAdditionalContext = () =>
+const codexAdditionalContext = (artifactLibrary = false) =>
   Object.values(
     buildCodexAdditionalContext(
       { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
+      { browser: true, device: true, artifactLibrary },
     ),
   )
     .map((entry) => entry.value)
@@ -353,6 +356,29 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
           ["send_to_user", { "anthropic/alwaysLoad": true }],
         ]);
       }),
+  );
+
+  it.effect("gates all three Library schemas and adds one bounded section only on opt-in", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const gated = mcp.tools.filter(
+        ({ annotations }) =>
+          Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+          McpInvocationContext.hiddenWhileArtifactLibraryOff,
+      );
+      expect(gated.map(({ tool }) => tool.name).toSorted()).toEqual([
+        "read_artifact",
+        "save_artifact",
+        "search_artifacts",
+      ]);
+      for (const build of [claudeSystemAppend, codexAdditionalContext]) {
+        const off = build(false);
+        const on = build(true);
+        expect(off).not.toContain("search_artifacts");
+        expect(on.match(/## T3 Code Artifact Library/g)).toHaveLength(1);
+        expect(utf8Bytes(on) - utf8Bytes(off)).toBeLessThan(4_000);
+      }
+    }),
   );
 
   // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth

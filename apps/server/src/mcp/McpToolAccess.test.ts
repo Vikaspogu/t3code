@@ -1,5 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -16,6 +20,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -27,6 +33,17 @@ import * as Stream from "effect/Stream";
 import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeMessage,
+  makeThread,
+  messageUpdatedEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as ArtifactLibrary from "../artifactLibrary/ArtifactLibrary.ts";
+import { makeSelectionSender } from "../artifactLibrary/ArtifactSelections.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as AuthSessions from "../persistence/AuthSessions.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -708,4 +725,215 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
       "reads_as_caller acts as its calling thread",
     );
   }),
+);
+
+it.effect(
+  "limits Library tools to the active project and an exact user selection on this turn",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const sink = yield* EventSink.EventSinkV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const library = yield* ArtifactLibrary.ArtifactLibrary;
+      const server = yield* McpServer.McpServer;
+      const remote = ProjectId.make("other-project");
+      const source = ThreadId.make("other-thread");
+      yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+      VALUES (${projectId},'Local','/local','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'),
+       (${remote},'Other','/other','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`;
+      const runId = RunId.make(`run:${fullAccessThreadId}`);
+      const messageId = MessageId.make(`msg:${fullAccessThreadId}`);
+      const message = makeMessage(fullAccessThreadId, messageId, EPOCH, { role: "user", runId });
+      yield* sink.write({
+        events: [
+          threadCreatedEvent("source", makeThread(source, EPOCH, { projectId: remote })),
+          messageUpdatedEvent("first", message),
+        ],
+      });
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* library.drain;
+      const item = yield* library.save({
+        threadId: source,
+        operationId: "other-save",
+        source: { kind: "content", name: "forecast.md", text: "orchard forecast" },
+      });
+      yield* library.drain;
+      const local: McpInvocationContext.McpInvocationScope = {
+        ...fullAccess,
+        artifactLibrary: true,
+        capabilities: new Set(["orchestration", "artifact-library"]),
+      };
+      const invoke = (name: string, args: Record<string, unknown>, scope = local) =>
+        server
+          .callTool({ name, arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          );
+      const read = { id: item.id, version: item.version };
+      const proxy = { ...local, toolExposure: "deferred-proxy" as const };
+      const discover = (enabled: boolean) =>
+        invoke(
+          "tool_search",
+          { query: "search_artifacts read_artifact save_artifact" },
+          { ...proxy, artifactLibrary: enabled },
+        );
+      expect((yield* discover(false)).structuredContent).toEqual({ tools: [] });
+      expect((yield* discover(true)).structuredContent).toMatchObject({
+        tools: expect.arrayContaining(
+          ["search_artifacts", "read_artifact", "save_artifact"].map((name) =>
+            expect.objectContaining({ name, inputSchema: expect.anything() }),
+          ),
+        ),
+      });
+      for (const scope of [
+        fullAccess,
+        clientCaller("full-access"),
+        { ...local, thread: ended.thread },
+        { ...local, client: { ...clientCaller("full-access").client!, linked: true } },
+      ]) {
+        const result = yield* invoke("read_artifact", read, scope).pipe(Effect.result);
+        if (result._tag === "Failure") expect(result.failure.message).toContain("not found");
+        else expect(result.success.isError).toBe(true);
+      }
+      expect(
+        (yield* invoke("search_artifacts", { query: "orchard" })).structuredContent,
+      ).toMatchObject({ items: [] });
+      expect((yield* invoke("read_artifact", { ...read, environmentId: "other" })).isError).toBe(
+        true,
+      );
+      const sessionId = AuthSessionId.make("selected-from-here");
+      const time = yield* DateTime.now;
+      const session = {
+        sessionId,
+        subject: "reader",
+        method: "browser-session-cookie" as const,
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        client: {
+          label: null,
+          ipAddress: null,
+          userAgent: null,
+          deviceType: "desktop" as const,
+          os: null,
+          browser: null,
+        },
+        issuedAt: time,
+        expiresAt: DateTime.add(time, { minutes: 10 }),
+      };
+      const sessions = yield* AuthSessions.make;
+      yield* sessions.create(session);
+      const record = {
+        kind: "artifact" as const,
+        version: 1 as const,
+        contextId: ComposerContextId.make("selected"),
+        label: "Forecast",
+        artifactId: item.id,
+        artifactVersion: item.version,
+        projectId: remote,
+        environmentId: here,
+      };
+      const selected = {
+        ...message,
+        context: { version: 1 as const, records: [record] },
+        text: formatComposerContextReference(record),
+      };
+      const send = yield* makeSelectionSender(library);
+      const update = (id: string, value: typeof message) =>
+        sink.write({ events: [messageUpdatedEvent(id, value)] });
+      yield* update("untrusted", selected);
+      expect((yield* invoke("read_artifact", read)).isError).toBe(true);
+      yield* update("unbound", { ...selected, text: "@Forecast" }).pipe(
+        send(session, { ...selected, text: "@Forecast" }),
+      );
+      expect((yield* invoke("read_artifact", read)).isError).toBe(true);
+      yield* Effect.gen(function* () {
+        yield* settings.updateSettings({ enableArtifactLibrary: false });
+        yield* library.drain;
+        yield* settings.updateSettings({ enableArtifactLibrary: true });
+        yield* library.drain;
+        yield* update("expired", selected);
+      }).pipe(send(session, selected));
+      expect((yield* invoke("read_artifact", read)).isError).toBe(true);
+      yield* update("trusted", selected).pipe(send(session, selected));
+      expect(yield* sql`SELECT * FROM artifact_turn_selections`).toHaveLength(1);
+      const chosen = yield* invoke("read_artifact", read);
+      expect(chosen.isError, JSON.stringify(chosen.content)).not.toBe(true);
+      expect(chosen.structuredContent).toEqual(
+        expect.objectContaining({
+          markdown: "orchard forecast",
+          item: expect.objectContaining(read),
+        }),
+      );
+      expect((yield* invoke("read_artifact", { id: item.id })).isError).toBe(true);
+      expect(
+        (yield* invoke("read_artifact", read, { ...local, thread: plan.thread })).isError,
+      ).toBe(true);
+      const save = { operationId: "agent-forecast", name: "forecast.md", text: "New month" };
+      expect(
+        (yield* invoke("save_artifact", { ...save, id: item.id, baseVersion: 1 })).isError,
+      ).toBe(true);
+      expect(
+        (yield* invoke("save_artifact", { ...save, createSeparately: true, from: read })).isError,
+      ).toBe(true);
+      expect(chosen.structuredContent).not.toHaveProperty("versions");
+      expect(chosen.structuredContent).not.toHaveProperty("approvedVersions");
+      const copy = {
+        ...selected,
+        context: { version: 1 as const, records: [{ ...record, createSeparately: true as const }] },
+      };
+      yield* update("explicit-copy", copy).pipe(send(session, copy));
+      const create = { ...save, createSeparately: true, from: read };
+      const copied = yield* invoke("save_artifact", create);
+      expect(copied.isError, JSON.stringify(copied.content)).not.toBe(true);
+      expect(copied.structuredContent).toMatchObject({ item: { projectId, version: 1 } });
+      expect((yield* invoke("save_artifact", create)).structuredContent).toEqual(
+        copied.structuredContent,
+      );
+      yield* library.drain;
+      const [saved] = (yield* library.list({ projectId, query: "month" })).items;
+      expect(saved!.id).not.toBe(item.id);
+      expect(
+        (yield* invoke(
+          "tool_call",
+          { name: "search_artifacts", arguments: { query: "month" } },
+          proxy,
+        )).structuredContent,
+      ).toMatchObject({ items: [{ id: saved!.id }] });
+      const revise = {
+        ...save,
+        id: saved!.id,
+        baseVersion: 1,
+        operationId: "update",
+        text: "July",
+      };
+      expect((yield* invoke("save_artifact", revise)).structuredContent).toMatchObject({
+        item: { version: 2 },
+      });
+      const stale = yield* invoke("save_artifact", { ...revise, operationId: "other-turn" });
+      expect(stale.isError).toBe(true);
+      expect(JSON.stringify(stale.content)).toContain("version_conflict");
+      expect((yield* invoke("read_artifact", { id: saved!.id })).structuredContent).toMatchObject({
+        markdown: "July",
+        versions: [1, 2],
+      });
+      expect((yield* library.read(read)).markdown).toBe("orchard forecast");
+      yield* sessions.revoke({ sessionId, revokedAt: time });
+      expect((yield* invoke("read_artifact", read)).isError).toBe(true);
+      yield* settings.updateSettings({ enableArtifactLibrary: false });
+      expect((yield* invoke("search_artifacts", { query: "orchard" })).isError).toBe(true);
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* library.drain;
+      expect(yield* sql`SELECT 1 FROM artifact_turn_selections`).toHaveLength(0);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          McpHttpServer.layerArtifactLibraryToolkit,
+          McpHttpServer.layerToolSearch,
+        ).pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(ArtifactLibrary.layer),
+          Layer.provideMerge(makeSeededThreadsLayer()),
+        ),
+      ),
+    ),
 );

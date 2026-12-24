@@ -1,3 +1,4 @@
+import { artifactLibraryDraftReference } from "@t3tools/client-runtime/state/artifact-library";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import {
@@ -863,6 +864,33 @@ describe("mobile composer drafts", () => {
     expect(clearComposerDraftContentState(restored, draftKey)[draftKey]?.context).toBeUndefined();
     setComposerDraftText(draftKey, "Fix next");
     expect(getComposerDraftSnapshot(draftKey).context).toBeUndefined();
+  });
+
+  it("persists a Library reference only while its chip is in the draft", () => {
+    const key = "environment-1:library";
+    const reference = artifactLibraryDraftReference(
+      EnvironmentId.make("environment-1"),
+      {
+        id: "plan",
+        projectId: ProjectId.make("source"),
+        threadId: ThreadId.make("origin"),
+        turnItemId: "source",
+        kind: "plan",
+        title: "Cache",
+        version: 7,
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+      true,
+    );
+    expect(insertComposerDraftContext(key, reference)).toBe(true);
+    const draft = getComposerDraftSnapshot(key);
+    const restored = decodePersistedComposerState(
+      JSON.parse(JSON.stringify({ schemaVersion: 1, drafts: { [key]: draft } })),
+    ).drafts[key];
+    expect(restored?.text).toContain(reference.text);
+    expect(restored?.context).toEqual(reference.context);
+    setComposerDraftText(key, "@Cache");
+    expect(getComposerDraftSnapshot(key).context).toBeUndefined();
   });
 
   it("keeps one photo when its cut chip is pasted back into the draft", () => {

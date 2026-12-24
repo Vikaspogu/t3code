@@ -1,6 +1,7 @@
 import "~/index.css";
 
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { artifactLibraryDraftReference } from "@t3tools/client-runtime/state/artifact-library";
+import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { expect, it } from "vite-plus/test";
 
@@ -35,7 +36,17 @@ it("shows quotes, file mentions, context references and skills as chips", async 
     label: "Terminal 1",
   });
   const environment = formatInlineContextReference(environmentContextReference(buildHost));
-  const prompt = `${quote("Cache the parsed config.")} vs ${quote("Retry on 503.", "Also on 429?")} in [package.json](package.json) and [file.txt](C:\\dir\\file.txt) per ${terminal} on ${environment} with $review-pr please`;
+  const artifact = artifactLibraryDraftReference(buildHost.environmentId, {
+    id: "plan",
+    projectId: ProjectId.make("project"),
+    threadId: ThreadId.make("thread"),
+    turnItemId: "source",
+    kind: "plan",
+    title: "Cache plan",
+    version: 7,
+    updatedAt: "2026-01-01T00:00:00Z",
+  });
+  const prompt = `${quote("Cache the parsed config.")} vs ${quote("Retry on 503.", "Also on 429?")} in [package.json](package.json) and [file.txt](C:\\dir\\file.txt) per ${terminal} on ${environment} with ${artifact.text} $review-pr please`;
 
   await using screen = await render(
     <CollapsedComposerPromptPreview
@@ -45,7 +56,7 @@ it("shows quotes, file mentions, context references and skills as chips", async 
       ]}
       contextRecords={composerContextRecordsFromDraft({
         terminalContexts: [],
-        environmentContexts: [buildHost],
+        environmentContexts: [buildHost, ...artifact.context.records],
       })}
       theme="light"
     />,
@@ -62,6 +73,7 @@ it("shows quotes, file mentions, context references and skills as chips", async 
     "file.txt",
     "Terminal 1",
     "Build host",
+    "v7 Cache plan",
     "Review PR",
   ]);
   expect(
@@ -71,7 +83,7 @@ it("shows quotes, file mentions, context references and skills as chips", async 
   ).toEqual(["Terminal 1"]);
   expect(chips.every((chip) => chip.querySelector("svg") !== null)).toBe(true);
   expect(container.textContent).toBe(
-    "Cache the parsed config. vs Also on 429? in package.json and file.txt per Terminal 1 on Build host with Review PR please",
+    "Cache the parsed config. vs Also on 429? in package.json and file.txt per Terminal 1 on Build host with v7 Cache plan Review PR please",
   );
   // The row is one tap target that expands the composer, so chips stay inert.
   expect(container.querySelector("button, a, [tabindex]")).toBeNull();

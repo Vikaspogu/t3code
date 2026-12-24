@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
@@ -1039,6 +1040,28 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
         modelSelection: fallbackModel,
       });
       expect(launched[0]?.modelSelection).toEqual(fallbackModel);
+    }),
+  ),
+);
+
+it.effect("an agent cannot confirm removal of permanently kept work with force", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { projectId, call, built } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched: [],
+      });
+      const sql = yield* SqlClient.SqlClient.pipe(Effect.provideContext(built));
+      yield* sql`INSERT INTO artifact_plan_versions
+        (thread_id, project_id, item_id, source_sequence, updated_at, size_bytes, digest, artifact_id, version, title, kept, detached)
+        VALUES ('', ${projectId}, 'retained:1', 1, '2026-01-01T00:00:00.000Z', 42, 'digest', 'artifact', 1, 'Report', 1, 1)`;
+
+      const refused = yield* call("t3_project_delete", { projectId, force: true });
+      expect(refused.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringMatching(/kept artifacts/i),
+      });
+      expect(yield* sql`SELECT title FROM artifact_plan_versions`).toEqual([{ title: "Report" }]);
     }),
   ),
 );

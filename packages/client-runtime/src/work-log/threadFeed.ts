@@ -102,6 +102,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import { mSource, msg, plural, part, type M, type Msg } from "gt-i18n";
 import { runStopReasonLabel } from "../contractLabels.ts";
+import type { ThreadStructureTurnItem } from "../state/models.ts";
 import {
   IDLE_COMPACTION_TITLES,
   IDLE_COMPACTING_LABELS,
@@ -1488,6 +1489,24 @@ export function failedFeedRunIds(
   return failed;
 }
 
+function commandMatchesSource(item: ThreadStructureTurnItem, sourceId: string) {
+  return (
+    (item.type === "command_execution" || item.type === "dynamic_tool") && item.id === sourceId
+  );
+}
+
+export function threadTurnItemMatchesSource(
+  item: ThreadStructureTurnItem,
+  sourceId: string,
+): boolean {
+  if (item.type === "user_message" || item.type === "assistant_message") {
+    return item.messageId === sourceId;
+  }
+  return (
+    (item.type === "proposed_plan" && item.id === sourceId) || commandMatchesSource(item, sourceId)
+  );
+}
+
 export function threadFeedEntryMatchesSource(
   entry: {
     readonly type: string;
@@ -1500,8 +1519,11 @@ export function threadFeedEntryMatchesSource(
   if (entry.type === "message") return entry.id === sourceId;
   if (entry.type === "sent-message") return entry.itemId === sourceId;
   if (entry.type !== "activity-group") return false;
-  const item = entry.activities?.[0]?.projectedItem.item;
-  return item?.type === "proposed_plan" && item.id === sourceId;
+  return (
+    entry.activities?.some(({ projectedItem }) =>
+      threadTurnItemMatchesSource(projectedItem.item, sourceId),
+    ) ?? false
+  );
 }
 
 /**
@@ -2449,6 +2471,7 @@ export function deriveThreadFeedPresentation(
   > = [];
   const retainedFeedIndices: number[] = [];
   const { toolCallVisibility, revealedMessageId } = display;
+  let revealedCommand: ThreadFeedActivityGroup | undefined;
   const windowsHost = display.windowsHost ?? false;
   const isWorking = activeWorkStartedAt !== null && latestRun?.status !== "preparing";
   const activeRunId = unsettledRunId(latestRun);
@@ -2502,6 +2525,34 @@ export function deriveThreadFeedPresentation(
     if (runId !== null) {
       if (!firstEntryByRun.has(runId)) firstEntryByRun.set(runId, index);
       lastEntryByRun.set(runId, index);
+    }
+    if (entry.type === "activity-group" && revealedMessageId !== null) {
+      const selected = entry.activities.findIndex(({ projectedItem: { item } }) =>
+        commandMatchesSource(item, revealedMessageId),
+      );
+      if (selected >= 0) {
+        // A jump reveals one execution, even when its neighbors are hidden or folded together.
+        const target = entry.activities[selected]!;
+        for (const activities of [
+          entry.activities.slice(0, selected),
+          [target],
+          entry.activities.slice(selected + 1),
+        ]) {
+          const first = activities[0];
+          if (!first) continue;
+          const group = { ...entry, id: first.id, createdAt: first.createdAt, activities };
+          if (first === target) revealedCommand = group;
+          const shown =
+            first === target || toolCallVisibility === "showAll"
+              ? group
+              : activityGroupForVisibility(group, toolCallVisibility);
+          if (shown) {
+            retainedFeed.push(shown);
+            retainedFeedIndices.push(index);
+          }
+        }
+        continue;
+      }
     }
     if (
       entry.type === "activity-group" &&
@@ -2711,6 +2762,10 @@ export function deriveThreadFeedPresentation(
         compactionItemRunIds.has(entry.runId) &&
         isResumeCompactionAnswerGroup(entry))
     ) {
+      continue;
+    }
+    if (entry === revealedCommand) {
+      result.push(entry);
       continue;
     }
     const agentRun = agentRunByEntry.get(entry.id);

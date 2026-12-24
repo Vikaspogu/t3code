@@ -838,6 +838,7 @@ export default function ChatView(props: ChatViewProps) {
   // thread once more before the route's params change.
   const routeCitationHref = useLocation({ select: selectAssistantCitationHref });
   const routeCitationKey = useLocation({ select: selectAssistantCitationKey });
+  const librarySource = useLocation({ select: (location) => location.state.librarySource });
   // A pop-out's quote is its own: the URL belongs to the main window.
   const popoutCitation = useThreadPopoutStore((state) =>
     poppedOut ? state.citations[routeThreadKey] : undefined,
@@ -853,7 +854,11 @@ export default function ChatView(props: ChatViewProps) {
     locationCitation.environmentId === environmentId &&
     locationCitation.threadId === threadId
       ? { citation: locationCitation, key: citationActivation }
-      : null
+      : !poppedOut &&
+          librarySource?.environmentId === environmentId &&
+          librarySource.threadId === threadId
+        ? { citation: librarySource, key: librarySource.key, command: librarySource.command }
+        : null
   ) as AssistantCitationRequest | null;
   useSideChatCitationReveal(
     embedded || poppedOut ? null : routeThreadRef,

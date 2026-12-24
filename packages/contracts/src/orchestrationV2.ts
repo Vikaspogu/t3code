@@ -50,6 +50,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
+import { ArtifactCommandOutcome } from "./artifactLibrary.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -430,6 +431,7 @@ export const OrchestrationV2ToolCapabilities = Schema.Struct({
   emitsToolCompleted: Schema.Boolean,
   emitsToolOutput: Schema.Boolean,
   supportsMcpTools: Schema.Boolean,
+  artifactLibraryChannel: Schema.optional(Schema.Literals(["system", "prompt", "extension"])),
   supportsDynamicToolCallbacks: Schema.Boolean,
   /** The agent can mark background work it resumes from, so the thread holds as waiting. */
   supportsBackgroundWait: Schema.optional(Schema.Boolean),
@@ -2331,6 +2333,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       outputOmitted: Schema.optional(Schema.Boolean),
       outputIndicatesFailure: Schema.optional(Schema.Boolean),
       exitCode: Schema.optional(Schema.Int),
+      // Present only when the adapter can confirm execution independently of console text.
+      commandExecutionEvidence: Schema.optionalKey(ArtifactCommandOutcome),
       /** Set when the command is a monitor, so background work lists it as a monitor. */
       monitor: Schema.optional(Schema.Boolean),
       /** The provider wakes the agent when this command finishes after its turn. */
@@ -2489,6 +2493,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("dynamic_tool"),
       toolName: Schema.NullOr(TrimmedNonEmptyString),
+      // A background launch can succeed before the command itself has an outcome.
+      commandExecutionEvidence: Schema.optionalKey(ArtifactCommandOutcome),
       viewedImagePath: Schema.optional(TrimmedNonEmptyString),
       /** Read when the tool finished, so clients reserve the image's space before it loads. */
       viewedImageDimensions: Schema.optional(AssetImageDimensions),

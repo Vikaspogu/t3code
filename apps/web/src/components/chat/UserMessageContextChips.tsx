@@ -20,6 +20,7 @@ import {
   isImageAttachment,
   isVideoAttachment,
 } from "../../types";
+import { ArtifactContextChip } from "../ArtifactContextChip";
 import { EnvironmentContextChip } from "../EnvironmentContextChip";
 import { ThreadContextChip } from "../ThreadContextChip";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
@@ -431,6 +432,13 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
         ) : (
           <UnavailableUserMessageContextChip {...context} />
         ),
+    },
+    {
+      kind: "artifact",
+      canRender: (record) => record.kind === "artifact",
+      render: (record, context) => (
+        <ArtifactContextChip label={record.label} copyMarkdown={context.copyMarkdown} />
+      ),
     },
     {
       kind: "environment",

@@ -299,6 +299,7 @@ const setup = Effect.fnUntraced(function* (
       bootstrap: unused,
       finishClone: unused,
       update: unused,
+      previewRemoval: unused,
       delete: unused,
       getByWorkspaceRoot: unused,
       workspaceScanDirectory: unused,

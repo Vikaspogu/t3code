@@ -97,6 +97,7 @@ export const ClaudeProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
+    artifactLibraryChannel: "system",
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: true,
     supportsBackgroundWait: true,

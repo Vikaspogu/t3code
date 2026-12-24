@@ -30,7 +30,10 @@ type MuseToolPresentation = {
   readonly status: OrchestrationV2TurnItemStatus;
   readonly title: string | null;
 } & (
-  | Fields<"command_execution", "type" | "input" | "output" | "exitCode" | "description">
+  | Fields<
+      "command_execution",
+      "type" | "input" | "output" | "exitCode" | "description" | "commandExecutionEvidence"
+    >
   | Fields<"file_change", "type" | "fileName" | "oldStr" | "newStr" | "diffStr">
   | Fields<"web_search", "type" | "patterns" | "results">
   | Fields<"dynamic_tool", "type" | "toolName" | "input" | "output">
@@ -92,11 +95,23 @@ export function museToolPresentation(
   const output = detail ? [detail, text].filter(Boolean).join("\n") : text;
 
   if (isMuseCommand(item)) {
+    const agentCommand =
+      item.kind === "toolCall" && /^(?:shell|bash|powershell|exec_command)$/i.test(toolName);
+    const execution = !agentCommand
+      ? undefined
+      : item.exitCode !== undefined
+        ? item.exitCode === 0
+          ? "succeeded"
+          : "failed"
+        : item.status === "completed"
+          ? "succeeded"
+          : undefined;
     return {
       ...shared,
       type: "command_execution",
       ...commandDescription(args),
       input: item.commandText ?? stringArg("command", "cmd") ?? item.args ?? "",
+      ...(execution === undefined ? {} : { commandExecutionEvidence: execution }),
       output,
       ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }),
     };

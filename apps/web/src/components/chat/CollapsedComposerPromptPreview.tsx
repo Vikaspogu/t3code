@@ -20,6 +20,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { splitPromptIntoComposerSegments } from "@t3tools/client-runtime/composer-editor/mentions";
 import { composerFileNeedsReattach } from "~/composerDraftStore";
+import { ArtifactContextChip } from "../ArtifactContextChip";
 import type {
   ComposerDraftContextRecord,
   ComposerDraftContextRecords,
@@ -34,7 +35,7 @@ type Theme = "light" | "dark";
 
 // Upload progress and PR state stay with the editor, so the row shows each reference by kind.
 const CONTEXT_REFERENCE_ICONS: Record<
-  ComposerDraftContextRecord["kind"],
+  Exclude<ComposerDraftContextRecord["kind"], "artifact">,
   (label: string, theme: Theme) => ReactElement
 > = {
   image: () => <ImageIcon />,
@@ -107,6 +108,9 @@ function renderSegments(
         );
       case "context-reference": {
         const entry = resolvedContextRecord(props.contextRecords, segment.kind, segment.contextId);
+        if (entry?.kind === "artifact") {
+          return <ArtifactContextChip key={key} label={entry.record.label} />;
+        }
         return entry ? (
           <ContextChipShell
             key={key}

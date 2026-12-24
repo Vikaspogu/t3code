@@ -10,6 +10,7 @@ import {
   GuestShareId,
   NonNegativeInt,
   PositiveInt,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
@@ -29,6 +30,7 @@ export const COMPOSER_CONTEXT_KINDS = [
   "skill",
   "thread",
   "environment",
+  "artifact",
   "response",
 ] as const;
 export type KnownComposerContextKind = (typeof COMPOSER_CONTEXT_KINDS)[number];
@@ -246,6 +248,23 @@ export const EnvironmentContextRecord = Schema.Struct({
 });
 export type EnvironmentContextRecord = typeof EnvironmentContextRecord.Type;
 
+export const ArtifactContextRecord = Schema.Struct({
+  ...recordBase,
+  kind: Schema.Literal("artifact"),
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  artifactVersion: PositiveInt,
+  createSeparately: Schema.optionalKey(Schema.Literal(true)),
+});
+export type ArtifactContextRecord = typeof ArtifactContextRecord.Type;
+
+export const EnvironmentReferenceRecord = Schema.Union([
+  EnvironmentContextRecord,
+  ArtifactContextRecord,
+]);
+export type EnvironmentReferenceRecord = typeof EnvironmentReferenceRecord.Type;
+
 /**
  * An earlier assistant response the user is replying to. Only its identity and opening travel:
  * the agent rereads the rest by item id, so a reply costs the same however long the response is.
@@ -301,6 +320,7 @@ export const KnownComposerContextRecord = Schema.Union([
   SkillContextRecord,
   ThreadContextRecord,
   EnvironmentContextRecord,
+  ArtifactContextRecord,
   ResponseContextRecord,
 ]);
 export type KnownComposerContextRecord = typeof KnownComposerContextRecord.Type;

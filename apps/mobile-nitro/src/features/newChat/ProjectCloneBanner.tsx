@@ -1,3 +1,4 @@
+import { prepareLibraryRemoval } from "../library/removal.ts";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { projectCloneProgressSummary } from "@t3tools/client-runtime/contract-labels";
 import {
@@ -60,12 +61,19 @@ export function ProjectCloneBanner(props: {
         reportFailure: false,
       }),
     );
-  const remove = () =>
-    void runCloneAction(m(msg("Failed to remove project")), () =>
-      runAtomCommand(appAtomRegistry, projectEnvironment.delete, ref, { reportFailure: false }),
-    ).then((removed) => {
-      if (removed) leaveNewChatProject(project.environmentId, project.id);
-    });
+  const remove = async () => {
+    const confirmation = await prepareLibraryRemoval(m, [project], project.title);
+    if (!confirmation) return;
+    const removed = await runCloneAction(m(msg("Failed to remove project")), () =>
+      runAtomCommand(
+        appAtomRegistry,
+        projectEnvironment.delete,
+        { ...ref, input: { ...ref.input, ...confirmation(project) } },
+        { reportFailure: false },
+      ),
+    );
+    if (removed) leaveNewChatProject(project.environmentId, project.id);
+  };
 
   if (clone.phase === "running") {
     return (

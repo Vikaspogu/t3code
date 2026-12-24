@@ -1,3 +1,5 @@
+import { useLibrarySearch } from "../library/LibrarySearch.tsx";
+import { artifactLibraryTarget } from "@t3tools/client-runtime/state/artifact-library";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
@@ -62,6 +64,7 @@ import {
   activeNavigationRouteAtom,
   canToggleActiveInspector,
   canToggleActiveSidebar,
+  openArtifactLibrary,
   openAppLink,
   openNewChatWithDraft,
   openTabDetail,
@@ -124,6 +127,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   threadRows: "text.alignleft",
   environments: "desktopcomputer",
   scheduledTasks: "clock",
+  library: "doc.text",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   triage: "stethoscope",
@@ -398,6 +402,29 @@ function OpenCommandPaletteContent() {
     [search.matches],
   );
 
+  const enabledLibraries = useAtomValue(
+    serverEnvironment.artifactLibrary.enabledEnvironmentIdsAtom(searchEnvironmentIds),
+  );
+  const libraryFilter = useAtomValue(
+    preferencesAtom,
+    (prefs) => prefs.threadListFilters.environmentId,
+  );
+  const activeLibraryId = activeThreadRef?.environmentId ?? draftEnvironmentId ?? libraryFilter;
+  const libraryTarget = useMemo(
+    () =>
+      artifactLibraryTarget(
+        activeLibraryId === null
+          ? enabledLibraries
+          : enabledLibraries.filter((id) => id === activeLibraryId),
+        activeThread,
+      ),
+    [activeLibraryId, activeThread, enabledLibraries],
+  );
+  const libraryResults = useLibrarySearch(
+    activeLibraryId ??
+      (libraryTarget && !libraryTarget.pickEnvironment ? libraryTarget.environmentId : null),
+    query,
+  );
   const items = useMemo((): CommandPaletteItem[] => {
     const runCommand = (cmd: HardwareKeyboardCommand) => paletteCommandRunner?.(cmd);
     const actions: CommandPaletteItem[] = [
@@ -508,6 +535,15 @@ function OpenCommandPaletteContent() {
       });
     }
 
+    if (libraryTarget && (activeThreadRef === null || activeThread !== null)) {
+      actions.push({
+        key: "library",
+        kind: "action",
+        title: m(msg("Library")),
+        searchTerms: ["artifacts", "plans", "commands", "history"],
+        run: () => openArtifactLibrary(libraryTarget),
+      });
+    }
     if (boringSidebarEnabled !== null) {
       actions.push({
         key: "toggleBoringSidebar",
@@ -662,6 +698,7 @@ function OpenCommandPaletteContent() {
     return [...actions, ...projectItems, ...threadItems];
   }, [
     activeThread,
+    libraryTarget,
     activeThreadRef,
     boringSidebarEnabled,
     canMoveWorkspace,
@@ -715,8 +752,19 @@ function OpenCommandPaletteContent() {
       search.query === query.trim() ? contentMatchByKey : undefined,
     );
     const activeKey = activeThread ? scopedKey(activeThread.environmentId, activeThread.id) : null;
-    return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
-  }, [activeThread, contentMatchByKey, items, messageMatchKeys, now, query, search.query]);
+    return query.trim()
+      ? [...ranked, ...libraryResults]
+      : ranked.filter((item) => item.key !== activeKey);
+  }, [
+    activeThread,
+    contentMatchByKey,
+    items,
+    libraryResults,
+    messageMatchKeys,
+    now,
+    query,
+    search.query,
+  ]);
 
   const selectedIndex = Math.max(
     0,
@@ -835,11 +883,20 @@ function OpenCommandPaletteContent() {
       });
     } else {
       results.forEach((item, index) => {
-        if (item.fromMessages && !results[index - 1]?.fromMessages) {
+        const section =
+          item.sectionTitle ??
+          (item.fromMessages && !results[index - 1]?.fromMessages
+            ? m(msg("In messages"))
+            : libraryResults.length &&
+                item.kind === "thread" &&
+                results[index - 1]?.kind !== "thread"
+              ? m(msg("Threads"))
+              : null);
+        if (section) {
           rows.push({
             type: "section",
-            key: `section:messages:${item.key}`,
-            data: { title: m(msg("In messages")) },
+            key: `section:${item.key}`,
+            data: { title: section },
           });
         }
         const match = item.fromMessages ? contentMatchByKey.get(item.key) : undefined;
@@ -868,7 +925,16 @@ function OpenCommandPaletteContent() {
       }
     }
     return rows;
-  }, [contentMatchByKey, m, query, results, search.failed, search.isPending, selectedIndex]);
+  }, [
+    contentMatchByKey,
+    libraryResults.length,
+    m,
+    query,
+    results,
+    search.failed,
+    search.isPending,
+    selectedIndex,
+  ]);
 
   useEffect(() => {
     dataSource.replaceData(listItems);

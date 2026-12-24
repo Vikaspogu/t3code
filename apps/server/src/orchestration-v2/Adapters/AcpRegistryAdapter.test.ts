@@ -965,6 +965,46 @@ describe("AcpRegistryAdapter", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect.each([
+    ["github-copilot-cli", "tool_search"],
+    ["gemini", "tool_call"],
+    ["claude-acp", "ToolSearch"],
+  ] as const)("uses the registry agent's Library discovery route for %s", ([agentId, discovery]) =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const threadId = ThreadId.make("thread-library");
+      const instanceId = ProviderInstanceId.make("acp-library");
+      let enabled = false;
+      yield* sessions.set({
+        threadId,
+        environmentId: EnvironmentId.make("local"),
+        providerInstanceId: instanceId,
+        providerSessionId: "library-session",
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        artifactLibraryEnabled: () => enabled,
+      });
+      const reg = yield* openRegistryHarness({
+        threadId,
+        instanceId,
+        settings: agentId,
+        continuationEnabled: false,
+        runtime: { onPrompt: () => Effect.succeed(END_TURN) },
+      });
+      const prompt = Effect.fnUntraced(function* () {
+        yield* reg.thread.turn("Update our runbook.");
+        return JSON.stringify(reg.controller().prompts().at(-1)?.prompt);
+      });
+      assert.notInclude(yield* prompt(), "search_artifacts");
+      enabled = true;
+      const refreshed = yield* prompt();
+      assert.include(refreshed, "search_artifacts");
+      assert.include(refreshed, discovery);
+      assert.notInclude(yield* prompt(), "search_artifacts");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("configures HTTP, ACP, and stdio MCP transports plus thread env per agent", () =>
     Effect.gen(function* () {
       const selfInvocation = yield* resolveSelfInvocation();

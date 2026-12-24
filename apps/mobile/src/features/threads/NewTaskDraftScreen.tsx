@@ -1,3 +1,4 @@
+import { prepareLibraryRemoval } from "../library/removal";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
@@ -246,9 +247,11 @@ export function NewTaskDraftScreen(props: {
   const removeClonedProject = async () => {
     if (!selectedProject) return;
     const removed = selectedProject;
+    const confirmation = await prepareLibraryRemoval(m, [removed], removed.title);
+    if (!confirmation) return;
     const result = await deleteProject({
       environmentId: removed.environmentId,
-      input: { projectId: removed.id },
+      input: { projectId: removed.id, ...confirmation(removed) },
     });
     if (AsyncResult.isFailure(result)) {
       const error = Cause.squash(result.cause);

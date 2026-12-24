@@ -1,3 +1,7 @@
+import type {
+  ArtifactLibraryTarget,
+  ArtifactLibraryPreviewTarget,
+} from "@t3tools/client-runtime/state/artifact-library";
 import type { ScheduledTaskTemplate } from "@t3tools/client-runtime/scheduled-task-templates";
 import type { IssueCandidatesTarget } from "@t3tools/client-runtime/state/issues";
 import type { DefaultBranchConfirmableAction } from "@t3tools/client-runtime/state/vcs";
@@ -65,7 +69,10 @@ export type DetailRoutes = AddProjectRoutes & {
   NewChatRepositories: undefined;
   NewChatProject: undefined;
   NewChatEnvironment: undefined;
+  Library: ArtifactLibraryTarget;
+  LibraryPreview: ArtifactLibraryPreviewTarget;
   Thread: {
+    readonly focusTurnItemId?: string;
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly title: string;
@@ -382,7 +389,7 @@ export type SettingsRoutes = {
   OverflowUsage: undefined;
 };
 
-export type UsageRoutes = {
+export type UsageRoutes = DetailRoutes & {
   Usage: undefined;
   UsageAccount: {
     readonly accountKey: string;

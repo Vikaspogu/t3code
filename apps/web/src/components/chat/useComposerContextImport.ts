@@ -522,6 +522,9 @@ export function useComposerContextImport(input: {
           rewritten.set(record.contextId, imported.contextId);
           break;
         }
+        case "artifact":
+          // Pasted metadata cannot grant access to a Library revision.
+          break;
         case "environment": {
           // A machine means the same machine from any thread, so a pasted one is kept,
           // but not in an answer to an agent's question, which carries no machines.

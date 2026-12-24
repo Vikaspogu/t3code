@@ -68,6 +68,7 @@ const HermesProviderCapabilitiesV2 = {
   },
   tools: {
     ...AcpCapabilities.tools,
+    artifactLibraryChannel: undefined,
     exposesToolItemIds: false,
     emitsToolStarted: false,
     emitsToolCompleted: false,

@@ -115,6 +115,7 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
+  ProjectRemovalPreviewError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
   ServerProviderSkillError,
@@ -244,6 +245,8 @@ import {
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
+import * as ArtifactLibrary from "./artifactLibrary/ArtifactLibrary.ts";
+import { makeSelectionSender } from "./artifactLibrary/ArtifactSelections.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import { providerRuntimeInstructionsForDriver } from "./provider/RuntimeInstructions.ts";
@@ -2469,6 +2472,7 @@ export const layerServerConfigWsRpc = (options: {
           threadFind: true,
           threadFindProgressive: true,
           threadFindServerSkills: true,
+          artifactLibrary: true,
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
@@ -3243,6 +3247,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         | ServerSettings.ServerSettingsService
         | DocumentText.DocumentText
       >();
+      const withSelections = yield* makeSelectionSender(
+        Option.getOrUndefined(yield* Effect.serviceOption(ArtifactLibrary.ArtifactLibrary)),
+      );
       const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -3301,6 +3308,13 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                       )
                   ).pipe(
                     Effect.provide(intakeContext),
+                    withSelections(
+                      currentSession,
+                      command.type === "queued-run.edit" ||
+                        (command.type === "message.dispatch" && !command.guestMessageId)
+                        ? command
+                        : undefined,
+                    ),
                     Effect.provideService(
                       CanRememberProjectApproval,
                       currentSession.scopes.includes(AuthSettingsWriteScope),
@@ -3450,6 +3464,7 @@ export const layerWsRpc = (
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
+        const artifactLibrary = yield* ArtifactLibrary.ArtifactLibrary;
 
         const providerSessionsV2 = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
@@ -3457,6 +3472,7 @@ export const layerWsRpc = (
         const agentMcpServers = yield* AgentMcpServers.AgentMcpServers;
         const analytics = yield* AnalyticsService.AnalyticsService;
         const originProps = clientAnalyticsProps;
+        const withSelections = yield* makeSelectionSender(artifactLibrary);
         const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -3709,7 +3725,12 @@ export const layerWsRpc = (
         const mutateProject = Effect.fn("ws.projects.mutate")(function* (
           mutation: ProjectMutation,
         ) {
-          return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
+          return yield* mutateProjectWithClone(
+            projectService,
+            projectCloneTracker,
+            mutation,
+            currentSessionId,
+          );
         });
 
         const handlers = RemainingWsRpcGroup.of({
@@ -3974,7 +3995,10 @@ export const layerWsRpc = (
                         createdBy: "user",
                         creationSource: input.creationSource ?? "web",
                       });
-                    }).pipe(Effect.provide(intakeContext)),
+                    }).pipe(
+                      Effect.provide(intakeContext),
+                      withSelections(currentSession, input.initialMessage),
+                    ),
                   )
                   .pipe(
                     // A resumed launch is a retry of one already counted.
@@ -4423,8 +4447,23 @@ export const layerWsRpc = (
               return { providers };
             },
           ),
-          [WS_METHODS.providerGetRuntimeInstructions]: (input) =>
-            Effect.succeed(providerRuntimeInstructionsForDriver(input.driver)),
+          [WS_METHODS.providerGetRuntimeInstructions]: Effect.fn("Provider.getRuntimeInstructions")(
+            function* (input) {
+              const instance =
+                serverSettings.artifactLibraryEnabled === true
+                  ? (yield* providerInstances.listInstances).find(
+                      (provider) => provider.driverKind === input.driver && provider.enabled,
+                    )
+                  : undefined;
+              const channel = instance
+                ? yield* instance.orchestrationAdapter.getCapabilities().pipe(
+                    Effect.map((caps) => caps.tools.artifactLibraryChannel),
+                    Effect.orElseSucceed(() => undefined),
+                  )
+                : undefined;
+              return providerRuntimeInstructionsForDriver(input.driver, channel);
+            },
+          ),
           [WS_METHODS.providerConsumeResetCredit]:
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (input) {
@@ -4588,6 +4627,12 @@ export const layerWsRpc = (
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
+          [WS_METHODS.artifactLibraryList]: (input) => artifactLibrary.list(input, currentSession),
+          [WS_METHODS.artifactLibraryRead]: (input) => artifactLibrary.read(input),
+          [WS_METHODS.artifactLibrarySave]: (input) => artifactLibrary.save(input),
+          [WS_METHODS.artifactLibraryManage]: (input) => artifactLibrary.manage(input),
+          [WS_METHODS.artifactLibraryRetry]: () => artifactLibrary.retry,
+          [WS_METHODS.artifactLibraryRemoval]: (input) => artifactLibrary.removal(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
@@ -4890,12 +4935,30 @@ export const layerWsRpc = (
                   }),
               ),
             ),
+          [WS_METHODS.projectsPreviewRemoval]: (input) =>
+            projectService.previewRemoval(input, currentSessionId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectRemovalPreviewError({
+                    ...(cause._tag === "ProjectInvalidError" && cause.code !== undefined
+                      ? { code: cause.code }
+                      : {}),
+                    message:
+                      cause._tag === "ProjectInvalidError"
+                        ? cause.message
+                        : "Could not review kept artifacts for this project.",
+                  }),
+              ),
+            ),
           [WS_METHODS.projectsMutate]: (mutation) =>
             startup.enqueueCommand(mutateProject(mutation)).pipe(
               Effect.mapError(
                 (cause) =>
                   new ProjectMutationError({
                     commandId: mutation.commandId,
+                    ...(cause._tag === "ProjectInvalidError" && cause.code !== undefined
+                      ? { code: cause.code }
+                      : {}),
                     message:
                       cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
                         ? cause.message
@@ -4943,6 +5006,7 @@ export const layerWsRpc = (
             Effect.fnUntraced(function* (input) {
               const path = yield* Path.Path;
               if (
+                input.resource._tag === "artifact-version" ||
                 input.resource._tag === "attachment" ||
                 input.resource._tag === "native-app-icon" ||
                 input.resource._tag === "environment-theme-background" ||
@@ -4953,7 +5017,10 @@ export const layerWsRpc = (
                   path.isAbsolute(input.resource.path) &&
                   !isNetworkPath(input.resource.path))
               ) {
-                return yield* issueAssetUrl({ resource: input.resource });
+                return yield* issueAssetUrl({
+                  resource: input.resource,
+                  sessionId: currentSessionId,
+                });
               }
               if (input.resource._tag === "draft-workspace-file") {
                 return yield* issueAssetUrl({

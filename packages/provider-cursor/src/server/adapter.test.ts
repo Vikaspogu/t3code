@@ -117,6 +117,7 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
   threadId: ThreadId,
   options: {
     readonly browserToolsAvailable?: boolean;
+    readonly artifactLibraryEnabled?: boolean;
     readonly capabilities?: ReadonlyArray<string>;
   } = {},
 ) {
@@ -129,6 +130,7 @@ const seedMcpSession = Effect.fn("CursorTest.seedMcpSession")(function* (
     endpoint: "http://127.0.0.1:43123/mcp",
     authorizationHeader: "Bearer synthetic-cursor-token",
     browserToolsAvailable: options.browserToolsAvailable ?? true,
+    artifactLibraryEnabled: () => options.artifactLibraryEnabled === true,
     ...(options.capabilities === undefined
       ? {}
       : { capabilities: new Set(options.capabilities as ReadonlyArray<"device" | "preview">) }),
@@ -570,7 +572,10 @@ describe("CursorAdapter", () => {
       let outage = false;
 
       const setDeviceAccess = (device: boolean) =>
-        seedMcpSession(threadId, { capabilities: device ? ["device", "preview"] : [] });
+        seedMcpSession(threadId, {
+          capabilities: device ? ["device", "preview"] : [],
+          artifactLibraryEnabled: device,
+        });
 
       const { harness, thread } = yield* openCursorHarness({
         threadId,
@@ -687,11 +692,12 @@ describe("CursorAdapter", () => {
           sent.includes("## T3 Code orchestration"),
           sent.includes("## T3 Code devices"),
           sent.includes("## T3 Code browser"),
+          sent.includes("search_artifacts"),
           sent.includes("<runtime_info>"),
         ] as const;
       });
       const told = (orch: boolean, dev: boolean, runtime: boolean) =>
-        [orch, dev, dev, runtime] as const;
+        [orch, dev, dev, dev, runtime] as const;
 
       yield* setDeviceAccess(true);
       assert.deepEqual(yield* send(), told(false, true, true));
@@ -788,10 +794,8 @@ describe("CursorAdapter", () => {
         rolledBack.providerThread.nativeThreadRef?.nativeId,
         priorThread.nativeThreadRef?.nativeId,
       );
-      assert.deepEqual(
-        yield* send(false, false, { model: "gemini-4-neon" }),
-        told(true, true, true),
-      );
+      assert.deepEqual(yield* send(false, false, { model: "grok-4.5" }), told(true, true, true));
+      assert.include(sentMessages.at(-1)!, "as grok-4.5");
 
       // A team MCP policy blocks T3's server; an outage retry leaves the block to be found next turn.
       teamBlocksT3 = true;
@@ -1511,6 +1515,7 @@ describe("CursorAdapter", () => {
           item.type === "command_execution" && item.status === "completed" ? [item] : [],
         );
       assert.lengthOf(completedCommands, 1);
+      assert.equal(completedCommands[0]?.commandExecutionEvidence, "succeeded");
       assert.equal(completedCommands[0]?.output, chunks.join("").slice(-256 * 1024));
     }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
   );

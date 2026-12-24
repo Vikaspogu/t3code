@@ -988,6 +988,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
+    readonly artifactLibraryEnabled?: boolean;
     readonly homeWidgetsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
@@ -1033,6 +1034,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
+              artifactLibrary: input.artifactLibraryEnabled === true,
               nativeSubagents: input.subscriptionSharing !== true,
               homeWidgets: input.homeWidgetsAvailable === true,
             },
@@ -5162,6 +5164,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         )(function* (
           context: ActiveCodexTurnContext,
           item: Extract<CodexSchema.V2ThreadItem, { type: "commandExecution" }>,
+          phase: "started" | "completed",
         ) {
           const updatedAt = yield* DateTime.now;
           const status = codexItemStatus(item.status);
@@ -5193,6 +5196,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             completedAt,
           };
           const declined = item.status === "declined";
+          // The protocol defaults a missing source to agent. A PTY interaction can send
+          // arbitrary input to an already running command and is not another execution.
+          const agentCommand =
+            item.source === undefined ||
+            item.source === "agent" ||
+            item.source === "unifiedExecStartup";
+          const execution =
+            phase !== "completed" || !agentCommand
+              ? undefined
+              : item.status === "completed"
+                ? "succeeded"
+                : item.status === "failed" && item.exitCode != null
+                  ? "failed"
+                  : undefined;
           const autoReviewDenial = declined ? context.autoReviewDenials?.get(item.id) : undefined;
           if (declined) context.autoReviewDenials?.delete(item.id);
           const output =
@@ -5217,6 +5234,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ...(declined ? { toolNonExecutionKind: "declined" } : {}),
             type: "command_execution",
             input: item.command,
+            ...(execution === undefined ? {} : { commandExecutionEvidence: execution }),
             ...(output === null || output === undefined ? {} : { output }),
             ...(item.exitCode === null || item.exitCode === undefined
               ? {}
@@ -6748,7 +6766,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     : {}),
                 });
               }
-              const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
+              const artifacts = yield* buildCommandExecutionArtifacts(
+                context,
+                payload.item,
+                "started",
+              );
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
@@ -6900,7 +6922,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return [true, updated] as const;
                 },
               );
-              const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
+              const artifacts = yield* buildCommandExecutionArtifacts(
+                context,
+                payload.item,
+                "completed",
+              );
               const item = payload.item;
               // Untracking can let an update close this dispatch fiber. Hand the wake to
               // the server queue before accepting an interruption.
@@ -9256,6 +9282,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
+              artifactLibraryEnabled: mcpSession?.artifactLibraryEnabled?.() === true,
               homeWidgetsAvailable: Option.exists(
                 yield* Effect.serviceOption(FeatureFlags.FeatureFlags),
                 (flags) => flags.homeWidgets,

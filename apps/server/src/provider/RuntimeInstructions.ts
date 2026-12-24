@@ -1,5 +1,10 @@
-import type { ProviderDriverKind, ServerProviderRuntimeInstructions } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ToolCapabilities,
+  ProviderDriverKind,
+  ServerProviderRuntimeInstructions,
+} from "@t3tools/contracts";
 import {
+  artifactLibraryInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -37,10 +42,34 @@ const BROWSER_DRIVERS = new Set<ProviderDriverKind>([
 
 export function providerRuntimeInstructionsForDriver(
   driver: ProviderDriverKind,
+  libraryChannel?: OrchestrationV2ToolCapabilities["artifactLibraryChannel"],
 ): ServerProviderRuntimeInstructions {
-  if (!ORCHESTRATED_DRIVERS.has(driver)) return { sections: [] };
-
   const sections = [];
+  if (libraryChannel) {
+    const delivery =
+      libraryChannel === "system"
+        ? "system prompt"
+        : libraryChannel === "extension"
+          ? "Pi extension"
+          : "prompt";
+    const exposure =
+      driver === "codex"
+        ? "codex"
+        : driver === "pi"
+          ? "deferred"
+          : driver === "claudeAgent"
+            ? "claude"
+            : driver === "antigravity" || driver === "kiro" || driver === "fx"
+              ? "deferred-proxy"
+              : undefined;
+    sections.push({
+      id: "t3_code_artifact_library",
+      title: `Artifact Library (${WHEN_MCP_ATTACHED}, ${delivery}. Start a new session if guidance hasn't refreshed.)`,
+      content: artifactLibraryInstructions(exposure),
+    });
+  }
+  if (!ORCHESTRATED_DRIVERS.has(driver)) return { sections };
+
   const harness = HARNESS_LABELS[driver as keyof typeof HARNESS_LABELS];
   if (harness !== undefined) {
     sections.push({

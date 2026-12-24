@@ -82,6 +82,7 @@ import type { RpcSession } from "../rpc/session.ts";
 import { mSource, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import { bumpMcpGatewayRevision, mcpGatewayRevision } from "./mcpGatewayRevision.ts";
+import { createArtifactLibraryAtoms } from "./artifactLibrary.ts";
 
 import * as EnvironmentServers from "./environmentServers.ts";
 import {
@@ -1529,6 +1530,7 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
+    artifactLibrary: createArtifactLibraryAtoms(runtime, configValueAtom),
     skillMentionsAtom,
     runStorageCleanup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-storage-cleanup",

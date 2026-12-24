@@ -30,7 +30,7 @@ import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
-import { readLocalApi } from "../../localApi";
+import { confirmThreadRemoval } from "../library/removal";
 import {
   hostRightPanel,
   rightPanelHostRef,
@@ -221,20 +221,18 @@ export default function SideThreadPane(props: {
 
   const deleteSideChat = async () => {
     if (!canOperate || shell === null || deleting) return;
-    if (confirmThreadDelete) {
-      const api = readLocalApi();
-      if (!api) return;
-      const confirmed = await settlePromise(() =>
-        api.dialogs.confirm(
-          [
-            gt`Delete side chat "${{ title: shell.title }}"?`,
-            gt`This permanently clears its conversation history.`,
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
-      );
-      if (confirmed._tag === "Failure" || !confirmed.value) return;
-    }
+    const confirmed = await settlePromise(() =>
+      confirmThreadRemoval(
+        [{ environmentId: parentRef.environmentId, id: threadId }],
+        confirmThreadDelete,
+        [
+          gt`Delete side chat "${{ title: shell.title }}"?`,
+          gt`This permanently clears its conversation history.`,
+        ].join("\n"),
+        m,
+      ),
+    );
+    if (confirmed._tag === "Failure" || !confirmed.value) return;
     setDeleting(true);
     const result = await deleteThread({
       environmentId: parentRef.environmentId,

@@ -40,6 +40,7 @@ export const AcpProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
+    artifactLibraryChannel: "prompt",
     supportsMcpTools: false,
     supportsDynamicToolCallbacks: false,
   },

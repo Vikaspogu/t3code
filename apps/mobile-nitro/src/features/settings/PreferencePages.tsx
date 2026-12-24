@@ -14,6 +14,7 @@ import {
 } from "../../state/preferences.ts";
 import type { ComposerEnterBehavior, FollowUpBehavior } from "../../state/preferences.logic.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
+import { LibrarySettings } from "../library/LibrarySettings.tsx";
 import { openCommandPalette } from "../keyboard/CommandPalette.tsx";
 import { ActionRow, ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
 
@@ -119,6 +120,7 @@ export function GeneralScreen() {
           onPress={() => navigation.navigate("Language")}
         />
       </GroupedSection>
+      <LibrarySettings />
       <GroupedSection
         title={m(msg("Project grouping"))}
         footer={m(msg("Used by Settings → Projects."))}

@@ -151,6 +151,43 @@ it("keeps historical plan detail accessible from its paged turn item", () => {
   expect(messageFoldRunId(entries, item.id, presented)).toBe(runId);
 });
 
+it.each(["showAll", "hideSuccessful", "hideAll", "zen"] as const)(
+  "reveals the selected execution in a collapsed group with %s",
+  (toolCallVisibility) => {
+    const execution = { ...command(), id: TurnItemId.make("second-command"), ordinal: 2 };
+    const monitor = {
+      ...base("monitor", "2026-06-20T00:00:02.000Z", 3),
+      type: "dynamic_tool" as const,
+      toolName: "Monitor",
+      input: { command: "check status" },
+      output: { taskId: "running" },
+    };
+    const feed = buildThreadFeed(
+      [userMessage(), command(), execution, monitor, assistantMessage()].map((item, index) =>
+        projected(item, index),
+      ),
+    );
+    const cache = createThreadFeedCache();
+    const present = (source: string | null) =>
+      deriveThreadFeedPresentation(feed, null, new Set(), new Set(), null, false, cache, {
+        toolCallVisibility,
+        revealedMessageId: source === null ? null : MessageId.make(source),
+      });
+    for (const item of [execution, monitor]) {
+      expect(feed.some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(true);
+      expect(messageFoldRunId(feed, item.id, [])).toBe(runId);
+      const rows = present(item.id);
+      expect(rows.filter((entry) => threadFeedEntryMatchesSource(entry, item.id))).toMatchObject([
+        { type: "activity-group", activities: [{ projectedItem: { item } }] },
+      ]);
+      expect(rows.some((entry) => threadFeedEntryMatchesSource(entry, command().id))).toBe(false);
+      expect(present(null).some((entry) => threadFeedEntryMatchesSource(entry, item.id))).toBe(
+        false,
+      );
+    }
+  },
+);
+
 it("finds text an agent sent with send_to_user by its item id", () => {
   const item: OrchestrationV2TurnItem = {
     ...base("sent-draft", "2026-08-29T00:00:00.000Z", 1),

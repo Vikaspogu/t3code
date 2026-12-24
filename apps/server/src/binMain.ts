@@ -5,6 +5,16 @@ import { enableCliCompileCache } from "./cliCompileCache.ts";
 // paths dispatch before the full CLI module graph (seconds of evaluation) loads.
 export async function runCliCommand() {
   const command = process.argv[2];
+  if (command === "__artifact-text") {
+    const { readArtifactText } = await import("./provider/artifactText.ts");
+    try {
+      const result = await readArtifactText(process.argv[3]!);
+      process.stdout.write(`${result.status}\n${result.text}`);
+    } catch {
+      process.exitCode = 2;
+    }
+    return;
+  }
   if (process.argv.length === 3 && (command === "--version" || command === "-v")) {
     // SSH setup probes the installed version; it needs neither the socket guards nor Effect.
     const { printCliVersion } = await import("./cliVersion.ts");

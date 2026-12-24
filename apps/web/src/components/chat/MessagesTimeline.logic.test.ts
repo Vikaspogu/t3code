@@ -12,6 +12,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { mSource } from "gt-react";
 import {
   deriveTimelineEntriesFromVisibleTurnItems,
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
@@ -30,6 +31,7 @@ import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
+  timelineTurnFoldRunIdsByEntryId,
   liveAnswerPreview,
   deriveMessagesTimelineRowsWithState,
   type MessagesTimelineRow,
@@ -38,6 +40,45 @@ import {
 } from "./MessagesTimeline.logic";
 
 describe("deriveMessagesTimelineRows", () => {
+  it.each(["showAll", "hideAll", "zen"] as const)(
+    "isolates the exact Library command in %s",
+    (toolCallVisibility) => {
+      const createdAt = "2026-03-01T00:00:00.000Z";
+      const timelineEntries = ["first", "selected", "last"].map((id): TimelineEntry => ({
+        id,
+        kind: "work",
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          runId: RunId.make("run"),
+          label: "pwd",
+          tone: "tool",
+          itemType: "command_execution",
+          toolLifecycleStatus: "completed",
+        },
+      }));
+      const input = {
+        timelineEntries,
+        toolCallVisibility,
+        revealedMessageId: MessageId.make("selected"),
+        isWorking: false,
+      };
+      const fold = timelineTurnFoldRunIdsByEntryId(input, mSource).get("selected");
+      const rows = deriveMessagesTimelineRows({
+        ...input,
+        expandedRunIds: new Set(fold ? [fold] : []),
+        activeTurnStartedAt: null,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      expect(rows.find((row) => row.id === "selected")).toMatchObject({
+        kind: "work",
+        groupedEntries: [{ id: "selected" }],
+      });
+    },
+  );
+
   it.each(["waiting"] as const)(
     "groups approval and user-input requests with commands without expanding them when %s",
     (status) => {

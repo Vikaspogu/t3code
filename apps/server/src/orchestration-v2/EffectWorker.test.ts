@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -24,9 +26,13 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
+import * as ArtifactLibrary from "../artifactLibrary/ArtifactLibrary.ts";
+import { ResourceCleanupService } from "./ResourceCleanupService.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -118,6 +124,65 @@ function makeExecutorLayer(input: {
     Layer.provide(Layer.merge(baseRuntime, overrides)),
   );
 }
+
+it.effect(
+  "a pending Library keep protects its attachment even when cleanup skips the reference check",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO artifact_plan_versions (project_id,thread_id,item_id,source_sequence,updated_at,size_bytes,attachment_id,keep_pending,version,kind)
+      VALUES ('project',${threadId},'upload',0,'2026-01-01T00:00:00Z',6,'pending',1,1,'file')`;
+      const removed: string[] = [];
+      const cleanup = yield* ResourceCleanupService;
+      const executorLayer = makeExecutorLayer({ decorateThreads: (threads) => threads }).pipe(
+        Layer.provide(
+          Layer.succeed(ResourceCleanupService, {
+            ...cleanup,
+            cleanupAttachments: (ids) =>
+              Effect.sync(() => {
+                removed.push(...ids);
+              }),
+          }),
+        ),
+      );
+      const timestamp = DateTime.formatIso(yield* DateTime.now);
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* executor.execute(
+          {
+            id: "cleanup",
+            threadId,
+            commandId: CommandId.make("cleanup"),
+            request: { type: "attachment.cleanup", attachmentIds: ["pending", "released"] },
+            status: "running",
+            attemptCount: 1,
+            availableAt: timestamp,
+            leaseOwner: "worker",
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            completedAt: null,
+            lastError: null,
+          },
+          { willRetry: false },
+        );
+      }).pipe(Effect.provide(executorLayer));
+      assert.deepEqual(removed, ["released"]);
+    }).pipe(
+      Effect.provide(
+        ArtifactLibrary.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              SqlitePersistence.layerMemory,
+              ServerSettings.layerTest(),
+              ServerConfig.layerTest("/work", { prefix: "artifact-cleanup-" }),
+              NodeCrypto.layer,
+            ),
+          ),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    ),
+);
 
 it.effect(
   "a 429 delays only that provider and retries rotate parents at the configured capacity",

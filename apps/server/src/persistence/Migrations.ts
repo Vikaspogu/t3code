@@ -528,6 +528,12 @@ const migrationEntries = [
     () => import("./Migrations/195_ProviderAutoUpdateReleases.ts"),
   ],
   [196, "ScheduledTaskCreatedFrom", () => import("./Migrations/196_ScheduledTaskCreatedFrom.ts")],
+  [197, "ArtifactLibrary", () => import("./Migrations/197_ArtifactLibrary.ts")],
+  [198, "ArtifactCommands", () => import("./Migrations/198_ArtifactCommands.ts")],
+  [199, "ArtifactFiles", () => import("./Migrations/199_ArtifactFiles.ts")],
+  [200, "ArtifactSearch", () => import("./Migrations/200_ArtifactSearch.ts")],
+  [201, "ArtifactVersions", () => import("./Migrations/201_ArtifactVersions.ts")],
+  [202, "ArtifactSelections", () => import("./Migrations/202_ArtifactSelections.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

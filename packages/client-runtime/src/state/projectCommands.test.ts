@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  ProjectId,
+  ProjectRemovalPreviewInput,
   type ProjectWriteFileInput,
   type ReviewDiffPreviewInput,
   WS_METHODS,
@@ -10,10 +12,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
+import { makeAtomRuntime } from "../../testkit/story/Runner.ts";
+import * as Story from "../../testkit/story/Story.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
@@ -26,11 +31,116 @@ import type * as RpcSession from "../rpc/session.ts";
 import { createProjectEnvironmentAtoms } from "./projectCommands.ts";
 import { createReviewEnvironmentAtoms } from "./review.ts";
 
+const decodePreviewInput = Schema.decodeUnknownSync(ProjectRemovalPreviewInput);
+
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("project-commands"),
   label: "Project commands",
   httpBaseUrl: "https://project-commands.example.test",
   wsBaseUrl: "wss://project-commands.example.test",
+});
+
+it.effect("preflights all grouped removals and binds the decision to each server", () => {
+  const first = Story.Host.define("one", { httpBaseUrl: "https://one.example.test" });
+  const second = Story.Host.define("two", { httpBaseUrl: "https://two.example.test" });
+  const hosts = [first, second];
+  const projectId = ProjectId.make("same");
+  const members = hosts.map(({ environmentId }) => ({ environmentId, id: projectId }));
+  return Story.make({ name: "project-removal", hosts })(
+    ...hosts.flatMap((host) => [
+      Story.Client.registerBearer(host),
+      Story.Client.awaitConnected(host),
+    ]),
+    Story.do("cancel, reject a stale group, and confirm a fresh warning", (state) =>
+      Effect.gen(function* () {
+        const runtime = yield* makeAtomRuntime(state);
+        const projects = createProjectEnvironmentAtoms(runtime, {
+          projectAtom: () => Atom.make(null),
+        });
+        const registry = state.atomRegistry;
+        let changed = false;
+        const deleted: unknown[] = [];
+        for (const host of hosts) {
+          const server = state.host(host);
+          const commandId = `delete-${host.environmentId}`;
+          server.setRpcHandler(WS_METHODS.projectsPreviewRemoval, ({ socket, request }) =>
+            Effect.sync(() => {
+              const input = decodePreviewInput(request.payload);
+              const recheck = input.keptItemsConfirmation && input.offset === undefined;
+              if (recheck && changed && host === second) {
+                socket.sendExitFail(request.id, {
+                  _tag: "ProjectRemovalPreviewError",
+                  message: "Changed",
+                });
+                return;
+              }
+              socket.sendExitSuccess(request.id, {
+                commandId,
+                keptItemsConfirmation: `ref-${host.environmentId}`,
+                titles: recheck ? [] : [`${host.environmentId}-${input.offset}`],
+                nextOffset: host === first && input.offset === 0 ? 1 : null,
+              });
+            }),
+          );
+          server.setRpcHandler(WS_METHODS.projectsMutate, ({ socket, request }) =>
+            Effect.sync(() => {
+              deleted.push(request.payload);
+              socket.sendExitFail(request.id, {
+                _tag: "ProjectMutationError",
+                commandId,
+                message: "Rejected",
+              });
+            }),
+          );
+        }
+        const errors: unknown[] = [];
+        const prepare = (approve: boolean) =>
+          Effect.promise(() =>
+            projects.prepareRemoval(
+              registry,
+              members,
+              () => Atom.make(true),
+              (titles) => {
+                expect(titles).toEqual([
+                  `${first.environmentId}-0`,
+                  `${first.environmentId}-1`,
+                  `${second.environmentId}-0`,
+                ]);
+                return approve;
+              },
+              (error) => errors.push(error),
+            ),
+          );
+        expect(yield* prepare(false)).toBeNull();
+        expect(errors).toHaveLength(0);
+        changed = true;
+        expect(yield* prepare(true)).toBeNull();
+        expect(errors).toHaveLength(1);
+        expect(deleted).toHaveLength(0);
+
+        changed = false;
+        const confirmed = yield* prepare(true);
+        expect(confirmed).not.toBeNull();
+        for (const member of members) {
+          yield* projects.delete
+            .run(registry, {
+              environmentId: member.environmentId,
+              input: { projectId, force: true, ...confirmed!(member) },
+            })
+            .pipe(Effect.flip);
+        }
+        expect(deleted).toEqual(
+          hosts.map(({ environmentId }) => ({
+            type: "project.delete",
+            projectId,
+            force: true,
+            commandId: `delete-${environmentId}`,
+            keptItemsConfirmation: `ref-${environmentId}`,
+          })),
+        );
+      }),
+    ),
+  );
 });
 
 it.effect("saving a file refreshes uncommitted diffs of the repositories that contain it", () =>

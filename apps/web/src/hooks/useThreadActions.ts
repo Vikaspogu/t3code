@@ -31,6 +31,7 @@ import { useRouter } from "@tanstack/react-router";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
+import { confirmThreadRemoval } from "../components/library/removal";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -1261,30 +1262,26 @@ export function useThreadActions() {
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
     const permissionFailure = threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
-    const localApi = readLocalApi();
-    const resolved = resolveThreadTarget(target);
-
-    if (confirmThreadDelete && localApi) {
-      const title =
-        resolved?.thread.title ?? knownTitle ?? readArchivedThreadShell(target)?.title ?? null;
-      const confirmationResult = await settlePromise(() =>
-        localApi.dialogs.confirm(
-          [
-            title === null
-              ? m(msg('Delete thread "this thread"?'))
-              : m(msg`Delete thread "${{ title }}"?`),
-            m(msg("This permanently clears conversation history for this thread.")),
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
-      );
-      if (confirmationResult._tag === "Failure") {
-        return confirmationResult;
-      }
-      if (!confirmationResult.value) {
-        return AsyncResult.success(undefined);
-      }
-    }
+    const title =
+      resolveThreadTarget(target)?.thread.title ??
+      knownTitle ??
+      readArchivedThreadShell(target)?.title ??
+      null;
+    const confirmed = await settlePromise(() =>
+      confirmThreadRemoval(
+        [{ environmentId: target.environmentId, id: target.threadId }],
+        confirmThreadDelete,
+        [
+          title === null
+            ? m(msg('Delete thread "this thread"?'))
+            : m(msg`Delete thread "${{ title }}"?`),
+          m(msg("This permanently clears conversation history for this thread.")),
+        ].join("\n"),
+        m,
+      ),
+    );
+    if (confirmed._tag === "Failure") return confirmed;
+    if (!confirmed.value) return AsyncResult.success(undefined);
 
     return deleteThread(target);
   };

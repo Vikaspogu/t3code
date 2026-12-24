@@ -347,7 +347,7 @@ function cursorToolFailed(toolCall: ToolCall): boolean {
   }
   // The SDK reports a shell command that exits non-zero as a success.
   if (toolCall.type === "shell" && toolCall.result?.status === "success") {
-    return toolCall.result.value.exitCode !== 0;
+    return (toolCall.result.value.exitCode ?? 0) !== 0;
   }
   return toolCall.type === "mcp" && toolCall.result?.status === "success"
     ? toolCall.result.value.isError
@@ -737,7 +737,7 @@ function nestedToolCallFromEnvelope(
           result: nestedToolResult(call.result, (value) => ({
             stdout: typeof value.stdout === "string" ? value.stdout : "",
             stderr: typeof value.stderr === "string" ? value.stderr : "",
-            exitCode: typeof value.exitCode === "number" ? value.exitCode : 0,
+            ...(typeof value.exitCode === "number" ? { exitCode: value.exitCode } : {}),
             signal: typeof value.signal === "string" ? value.signal : "",
             executionTime: typeof value.executionTime === "number" ? value.executionTime : 0,
           })),
@@ -1098,6 +1098,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           readonly orchestration: boolean;
           readonly device: boolean;
           readonly browser: boolean;
+          readonly library: boolean;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
         } | null>(null);
@@ -1714,8 +1715,16 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 type: "command_execution",
                 input: toolCall.args.command,
                 ...(outputText.length === 0 ? {} : { output: outputText }),
-                ...(toolCall.result?.status === "success"
-                  ? { exitCode: toolCall.result.value.exitCode }
+                ...(toolCall.result?.status === "success" && input.completed
+                  ? {
+                      exitCode: toolCall.result.value.exitCode,
+                      commandExecutionEvidence:
+                        toolCall.result.value.exitCode === undefined
+                          ? "unknown"
+                          : toolCall.result.value.exitCode === 0
+                            ? "succeeded"
+                            : "failed",
+                    }
                   : {}),
               };
               break;
@@ -2628,6 +2637,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                   orchestration: false,
                   device: false,
                   browser: false,
+                  library: false,
                   backgroundWait: false,
                   runtime: undefined,
                 });
@@ -3034,10 +3044,12 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
           hasBrowserTools: boolean,
+          hasArtifactLibrary: boolean,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
             readonly browser: boolean;
+            readonly library: boolean;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
           },
@@ -3060,9 +3072,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
+            hasArtifactLibrary,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
+            artifactLibraryInstructionsDelivered: delivered.library,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });
@@ -3158,6 +3172,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     orchestration: turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1,
                     device: false,
                     browser: false,
+                    library: false,
                     backgroundWait: false,
                     runtime: undefined,
                   };
@@ -3199,6 +3214,8 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
               const hasBrowserTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("preview") === true;
+              const hasArtifactLibrary =
+                mcpServers !== undefined && mcpSession?.artifactLibraryEnabled?.() === true;
               // A replay resends the stopped request as written, T3 instructions included.
               const { message, prompt, runtimeInstructions } =
                 resume === "native"
@@ -3221,6 +3238,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                         mcpServers,
                         hasDeviceTools,
                         hasBrowserTools,
+                        hasArtifactLibrary,
                         delivered,
                         dropped?.text,
                       );
@@ -3265,6 +3283,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 mcpServers,
                 hasDeviceTools,
                 hasBrowserTools,
+                hasArtifactLibrary,
                 message,
                 prompt,
                 runtimeInstructions,
@@ -3279,6 +3298,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               mcpServers,
               hasDeviceTools,
               hasBrowserTools,
+              hasArtifactLibrary,
               message,
               prompt,
               runtimeInstructions,
@@ -3319,6 +3339,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
                 device: !compacted && hasDeviceTools,
                 browser: !compacted && hasBrowserTools,
+                library: !compacted && hasArtifactLibrary,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
@@ -3885,6 +3906,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                     orchestration: false,
                     device: false,
                     browser: false,
+                    library: false,
                     backgroundWait: false,
                     runtime: undefined,
                   }),

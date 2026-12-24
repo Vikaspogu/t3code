@@ -862,6 +862,21 @@ export const layerAssetRoute = HttpRouter.add(
     if (!asset) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
+    if (asset.kind === "artifact-version") {
+      const headers = assetResponseHeaders(asset.fileName, asset);
+      headers["Cache-Control"] = "private, no-store";
+      headers["Referrer-Policy"] = "no-referrer";
+      if (!asset.download && asset.mimeType === "text/html") {
+        headers["Content-Security-Policy"] =
+          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
+      }
+      return bytesOrHeadResponse(
+        asset.bytes,
+        headers,
+        request.method === "HEAD" ? "HEAD" : "GET",
+        headers["Content-Type"],
+      );
+    }
     if (asset.kind === "bytes") {
       const digest = yield* Digest.Digest;
       const hash = yield* digest.digestHex(Digest.sha256, asset.bytes);

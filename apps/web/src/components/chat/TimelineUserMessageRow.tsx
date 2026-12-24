@@ -71,6 +71,7 @@ import {
   SnapShotAttachmentDetails,
 } from "./SnapShotAttachmentDetails";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
+import { SaveMessageToLibrary } from "../library/SaveToLibrary";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
 import { PierreEntryIcon } from "./PierreEntryIcon";
@@ -1120,6 +1121,11 @@ function UserTimelineRow({
             variant="ghost"
           />
         )}
+        <SaveMessageToLibrary
+          threadRef={ctx.threadRef}
+          message={row.message}
+          projectedItem={row.projectedItem}
+        />
         {promptLink !== null && (
           <MessageCopyButton
             text={promptLink}

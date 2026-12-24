@@ -1134,6 +1134,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       readonly mcp: boolean;
       readonly deviceToolsAvailable: boolean;
       readonly browserToolsAvailable?: boolean;
+      readonly artifactLibraryEnabled?: boolean;
       readonly agentFeedback?: "off" | "on-request" | "auto";
     }) => {
       const opts = ClaudeAdapter.makeClaudeQueryOptions({
@@ -1149,6 +1150,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           : {}),
         deviceToolsAvailable: input.deviceToolsAvailable,
         browserToolsAvailable: input.browserToolsAvailable ?? false,
+        artifactLibraryEnabled: input.artifactLibraryEnabled ?? false,
         agentFeedback: input.agentFeedback ?? "off",
         environment: {},
       });
@@ -1198,6 +1200,14 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       );
     }
     assert.deepEqual(await subagentContext({ mcp: true, deviceToolsAvailable: false }), []);
+    for (const mcp of [false, true]) {
+      const context = await subagentContext({
+        mcp,
+        deviceToolsAvailable: false,
+        artifactLibraryEnabled: true,
+      });
+      assert.equal(JSON.stringify(context).includes("select:mcp__t3-code__search_artifacts"), mcp);
+    }
     assert.deepEqual(
       await subagentContext({
         mcp: false,
@@ -5184,6 +5194,7 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
         status: "completed",
         input: "Get-ChildItem",
         output: "README.md",
+        commandExecutionEvidence: "succeeded",
       });
     }).pipe(Effect.provide(layerAdapterTest)),
   );
@@ -6896,6 +6907,36 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "refreshes Library guidance on an idle Claude query without interrupting background work",
+    () =>
+      Effect.gen(function* () {
+        let enabled = false;
+        let serverListening = false;
+        const h = yield* makeClaudeHarness({
+          query: { hasListeningServer: Effect.sync(() => serverListening) },
+        });
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set(makeMcpSession(h.threadId, { artifactLibraryEnabled: () => enabled }));
+        const hasGuidance = Effect.fnUntraced(function* () {
+          yield* h.startTurn("Review the runbook.");
+          yield* h.finishTurn();
+          return JSON.stringify(h.claude.latestOptions()?.systemPrompt).includes(
+            "search_artifacts",
+          );
+        });
+        assert.isFalse(yield* hasGuidance());
+        enabled = true;
+        serverListening = true;
+        assert.isFalse(yield* hasGuidance());
+        assert.equal(h.claude.closeCount(), 0);
+        serverListening = false;
+        assert.isTrue(yield* hasGuidance());
+        enabled = false;
+        assert.isFalse(yield* hasGuidance());
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("only changes Claude prompt suggestions when the query can safely resume", () =>
     Effect.gen(function* () {
       let serverListening = true;
@@ -8563,6 +8604,54 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             includeSubagents: true,
           }),
         );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([true, false])(
+    "ties Monitor execution to its own background task (linked=%s)",
+    (linked) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const id = "toolu_monitor";
+        const task = { taskId: "monitor-task", toolUseId: linked ? id : "different-call" };
+        const launches = () =>
+          h.harness
+            .turnItems()
+            .filter((item) => item.type === "dynamic_tool" && item.nativeItemRef?.nativeId === id);
+        yield* h.startTurn("Watch this test");
+        yield* h.claude.emitAll([
+          F.assistantToolUse({ id, name: "Monitor", input: { command: "./watch" } }),
+          F.taskStarted({ ...task, taskType: "local_bash", isBackgrounded: true }),
+          F.toolResult(
+            { toolUseId: id, content: "Monitor started" },
+            { toolUseResult: { taskId: task.taskId } },
+          ),
+          F.result({ result: "Launched" }),
+        ]);
+        yield* h.awaitTerminal(1);
+        const launch = launches().at(-1);
+        assert.isDefined(launch);
+        assert.equal(launch?.status, "completed");
+        if (linked) assert.deepInclude(launch, { commandExecutionEvidence: "unknown" });
+        else assert.notProperty(launch, "commandExecutionEvidence");
+        yield* h.claude.emitAndWait(
+          F.taskNotification({ ...task, status: "failed", summary: "Exit code 0" }),
+        );
+        if (linked) {
+          yield* h.harness.awaitEventOf(
+            "turn_item.updated",
+            ({ turnItem }) =>
+              turnItem.id === launch?.id &&
+              turnItem.type === "dynamic_tool" &&
+              turnItem.commandExecutionEvidence === "failed",
+          );
+          assert.deepInclude(launches().at(-1), {
+            id: launch?.id,
+            runId: launch?.runId,
+            status: "completed",
+            commandExecutionEvidence: "failed",
+          });
+        } else assert.notProperty(launches().at(-1), "commandExecutionEvidence");
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 

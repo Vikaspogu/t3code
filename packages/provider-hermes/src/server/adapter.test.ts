@@ -723,6 +723,8 @@ describe("HermesAdapterV2 G1 lifecycle", () => {
       });
       const capabilities = yield* adapter.getCapabilities();
       expect(capabilities.threads.canRollbackThread).toBe(false);
+      expect(capabilities.tools.supportsMcpTools).toBe(false);
+      expect(capabilities.tools.artifactLibraryChannel).toBeUndefined();
       expect(capabilities.turns.supportsInterrupt).toBe(false);
       expect(capabilities.streaming.streamsAssistantText).toBe(false);
       expect(capabilities.approvals.supportsCommandApproval).toBe(false);

@@ -29,6 +29,7 @@ export interface CommandPaletteItem {
 }
 
 export interface CommandPaletteResult extends CommandPaletteItem {
+  readonly sectionTitle?: string;
   /** Listed because its messages match; the row shows the message snippet. */
   readonly fromMessages?: boolean;
   /** Title ranges the query matched, for highlighting. */

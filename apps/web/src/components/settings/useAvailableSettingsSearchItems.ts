@@ -110,5 +110,8 @@ export function useAvailableSettingsSearchItems() {
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
     hasMcpGatewayEnvironment,
+    hasArtifactLibraryEnvironment: environments.some(
+      (entry) => entry.serverConfig?.artifactLibrary === true,
+    ),
   });
 }

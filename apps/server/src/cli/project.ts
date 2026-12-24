@@ -54,6 +54,7 @@ type ProjectCliDispatchCommand = ProjectMutation;
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 const isProjectServiceNotEmptyError = Schema.is(ProjectService.ProjectNotEmptyError);
+const isProjectInvalid = Schema.is(ProjectService.ProjectInvalidError);
 
 export class ProjectCommandIdGenerationError extends Schema.TaggedError<ProjectCommandIdGenerationError>()(
   "ProjectCommandIdGenerationError",
@@ -181,6 +182,15 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
   }
 }
 
+export class KeptItemsConfirmationRequired extends Schema.TaggedError<KeptItemsConfirmationRequired>()(
+  "KeptItemsConfirmationRequired",
+  { projectId: ProjectId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Review and confirm deletion of permanently kept artifacts in Project Settings. --force cannot confirm this.";
+  }
+}
+
 export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyError>()(
   "ProjectNotEmptyError",
   {
@@ -225,6 +235,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
   ProjectNotEmptyError,
+  KeptItemsConfirmationRequired,
   ProjectPathEmptyError,
   ProjectPathTrailingWhitespaceError,
 ]);
@@ -628,6 +639,14 @@ const projectRemoveCommand = Command.make("remove", {
           projectId: project.id,
           force: flags.force,
         }).pipe(
+          Effect.catchIf(
+            (cause) =>
+              (isProjectInvalid(cause) && cause.code === "kept_items_confirmation_required") ||
+              (isEnvironmentRequestInvalidError(cause) &&
+                cause.reason === "kept_items_confirmation_required"),
+            (cause) =>
+              Effect.fail(new KeptItemsConfirmationRequired({ projectId: project.id, cause })),
+          ),
           Effect.catchIf(
             (cause) =>
               isProjectServiceNotEmptyError(cause) ||

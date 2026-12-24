@@ -507,10 +507,10 @@ export interface AcpAdapterFlavor {
   >["_meta"];
   readonly mcpOverHttp?: boolean;
   /**
-   * The agent has no tool search of its own, so T3 lists optional tools on demand.
-   * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that freeze tools per turn.
+   * `true` lists optional tools on demand. `"proxy"` keeps a fixed core set plus `tool_search`
+   * and `tool_call`. Claude handles discovery itself through native ToolSearch.
    */
-  readonly deferMcpTools?: boolean | "proxy";
+  readonly deferMcpTools?: boolean | "proxy" | "claude";
   readonly normalizeSessionUpdate?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => EffectAcpSchema.SessionNotification;
@@ -1135,7 +1135,7 @@ interface AcpMcpContext {
 }
 
 function mcpToolExposureMode(
-  deferMcpTools: boolean | "proxy" | undefined,
+  deferMcpTools: AcpAdapterFlavor["deferMcpTools"],
 ): McpProviderSession.McpToolExposureMode | undefined {
   if (deferMcpTools === "proxy") return "deferred-proxy";
   return deferMcpTools === true ? "deferred" : undefined;
@@ -1231,7 +1231,7 @@ export function acpMcpContext(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
   self: SelfInvocation,
   mcpOverHttp: boolean | undefined,
-  deferMcpTools: boolean | "proxy" | undefined,
+  deferMcpTools: AcpAdapterFlavor["deferMcpTools"],
   callLauncher: string | undefined,
   resolveCommand: (server: string, command: string) => string = (_server, command) => command,
 ): AcpMcpContext {
@@ -11179,12 +11179,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           sessionId: string,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
-          const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
+          const toolExposure =
+            flavor.deferMcpTools === "claude"
+              ? "claude"
+              : mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
+            hasArtifactLibrary: mcpSession?.artifactLibraryEnabled?.() === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =

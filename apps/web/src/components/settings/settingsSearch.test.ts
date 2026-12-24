@@ -102,6 +102,22 @@ describe("searchSettings", () => {
     }
   });
 
+  it("offers the Library switch only when a server supports it", () => {
+    for (const supported of [false, true]) {
+      const available = filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: false,
+        canManageLocalBackend: false,
+        isWslSettingsRowVisible: false,
+        hasThreadAutoSettlement: false,
+        hasArtifactLibraryEnvironment: supported,
+      });
+      const matches = searchSettings("Artifact Library", available);
+      expect(matches.some((item) => item.id === "artifact-library")).toBe(supported);
+    }
+  });
+
   it("finds settings by the section heading they sit under", () => {
     const ids = (query: string) => searchSettings(query).map((item) => item.id);
     expect(ids("creation")).toEqual(

@@ -27,6 +27,7 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "issues",
   "background-wait",
+  "artifact-library",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -178,6 +179,7 @@ export interface McpInvocationScope {
   readonly threadGroups?: boolean;
   /** True while Labs → Open items is on here; `/mcp` reads it per request. Unset is off. */
   readonly openItems?: boolean;
+  readonly artifactLibrary?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -279,6 +281,17 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.threadGroups === true;
+};
+
+export const hiddenWhileArtifactLibraryOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.artifactLibrary === true &&
+    scope.thread !== undefined &&
+    scope.client === undefined &&
+    scope.capabilities.has("artifact-library")
+  );
 };
 
 /** `McpSchema.EnabledWhen` for local thread/CLI Open items tools: hidden from subagents, linked callers, and while Open items is off. */

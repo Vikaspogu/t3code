@@ -1,3 +1,4 @@
+import { prepareLibraryRemoval } from "../library/removal";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, T, useGT, plural, part } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -270,6 +271,8 @@ function ProjectOverviewContent(props: {
         void (async () => {
           setIsRemoving(true);
           if (!checkRemovalAccess(members)) return;
+          const confirmation = await prepareLibraryRemoval(m, members);
+          if (!confirmation) return;
           for (const member of members) {
             if (!checkRemovalAccess([member])) return;
             const result = await deleteProject({
@@ -278,6 +281,7 @@ function ProjectOverviewContent(props: {
                 projectId: member.id,
                 force: true,
                 ...plan.confirmedThreads(member),
+                ...confirmation(member),
               },
             });
             if (result._tag === "Failure") {

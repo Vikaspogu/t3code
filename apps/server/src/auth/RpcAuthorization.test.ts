@@ -49,6 +49,33 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("guards Library lists and previews like thread history on both sides", () => {
+    for (const method of [WS_METHODS.artifactLibraryList, WS_METHODS.artifactLibraryRead]) {
+      expect(clientRpcRequiredScopes(method, undefined)).toEqual([AuthOrchestrationReadScope]);
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+  });
+
+  it("requires history access for file changes and additional filesystem permission for a checkout", () => {
+    const write = [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+    for (const method of [
+      WS_METHODS.artifactLibrarySave,
+      WS_METHODS.artifactLibraryManage,
+      WS_METHODS.artifactLibraryRetry,
+    ]) {
+      expect(clientRpcRequiredScopes(method, {})).toEqual(write);
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.artifactLibrarySave, {
+        source: { kind: "workspace", path: "report.md" },
+      }),
+    ).toEqual([...write, AuthFilesystemReadScope]);
+    expect(clientRpcRequiredScopes(WS_METHODS.artifactLibraryRemoval, {})).toEqual([
+      AuthOrchestrationReadScope,
+    ]);
+  });
+
   it("requires operate permission on both sides for an explicit historical lookup", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.openItemsLookup, undefined)).toEqual([
       AuthOrchestrationOperateScope,
@@ -149,6 +176,42 @@ it("requires operate permission for tool updates even alongside a read-only chec
   );
   expect(requiredScopeForDeviceList({ updateTool: "hub" })).toBe(AuthOrchestrationOperateScope);
 });
+
+it.effect.each([
+  { scopes: [AuthOrchestrationReadScope], missing: AuthOrchestrationOperateScope },
+  { scopes: [AuthOrchestrationOperateScope], missing: AuthOrchestrationReadScope },
+])("rejects protected removal previews and confirmations without $missing", ({ scopes, missing }) =>
+  Effect.gen(function* () {
+    const methods = [WS_METHODS.projectsPreviewRemoval, WS_METHODS.projectsMutate] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof methods)[number]> =>
+          !(methods as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    const handlers = group.toLayer({
+      [WS_METHODS.projectsPreviewRemoval]: () => Effect.die("unauthorized preview"),
+      [WS_METHODS.projectsMutate]: () => Effect.die("unauthorized mutation"),
+    });
+    const client = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer(scopes))),
+    );
+    const projectId = ProjectId.make("protected");
+    const denied = { _tag: "EnvironmentAuthorizationError", requiredPermission: missing };
+    expect(
+      yield* client[WS_METHODS.projectsPreviewRemoval]({ projectId }).pipe(Effect.flip),
+    ).toMatchObject(denied);
+    expect(
+      yield* client[WS_METHODS.projectsMutate]({
+        type: "project.delete",
+        commandId: CommandId.make("delete"),
+        projectId,
+        force: true,
+        keptItemsConfirmation: "ref",
+      }).pipe(Effect.flip),
+    ).toMatchObject(denied);
+  }).pipe(Effect.scoped),
+);
 
 describe("RPC scope middleware", () => {
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
@@ -504,6 +567,13 @@ describe("settings mutation authorization", () => {
         },
       });
       expect(handled).toBe(2);
+      const libraryUpdate = { patch: { enableArtifactLibrary: true } };
+      expect(clientRpcRequiredScopes(WS_METHODS.serverUpdateSettings, libraryUpdate)).toEqual([
+        AuthSettingsWriteScope,
+      ]);
+      expect(
+        yield* client[WS_METHODS.serverUpdateSettings](libraryUpdate).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
           patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },

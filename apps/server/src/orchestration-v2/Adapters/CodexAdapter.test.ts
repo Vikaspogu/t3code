@@ -201,6 +201,7 @@ describe("CodexAdapter runtime policy", () => {
                   : { options: [{ id: "reasoningEffort", value: reasoningEffort }] }),
               },
               ...(hasT3Mcp === undefined ? {} : { hasT3Mcp }),
+              artifactLibraryEnabled: reasoningEffort === "high",
             });
 
             assert.deepEqual(params.collaborationMode, {
@@ -214,6 +215,12 @@ describe("CodexAdapter runtime policy", () => {
             // Some Responses providers reject `detailed`; `auto` is the most detailed a model supports.
             assert.equal(params.summary, "auto");
             assert.equal(params.additionalContext !== undefined, hasT3Mcp === true);
+            assert.equal(
+              params.additionalContext?.["t3_code_artifact_library"]?.value.includes(
+                "search_artifacts",
+              ) ?? false,
+              hasT3Mcp && reasoningEffort === "high",
+            );
           }
         }
       }),
@@ -4262,6 +4269,50 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
       assert.equal(retryItems[2]?.status, "completed");
       assert.equal(retryItems[2]?.title, "Provider recovered");
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "distinguishes completed agent commands from user shells and terminal interactions",
+    () =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "codex-command-source",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                for (const source of [
+                  "agent",
+                  "unifiedExecStartup",
+                  "userShell",
+                  "unifiedExecInteraction",
+                ]) {
+                  yield* controller.emitItem({
+                    phase: "completed",
+                    threadId,
+                    turnId,
+                    item: {
+                      type: "commandExecution",
+                      id: source,
+                      source,
+                      command: "pwd",
+                      cwd: "/workspace",
+                      status: "completed",
+                      commandActions: [],
+                      exitCode: source === "agent" ? null : 0,
+                    },
+                  });
+                }
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        yield* thread.turn("Where am I?");
+        const commands = harness.turnItems().filter((item) => item.type === "command_execution");
+        assert.deepEqual(
+          commands.map((item) => item.commandExecutionEvidence),
+          ["succeeded", "succeeded", undefined, undefined],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("marks a command Auto-review denied as declined with the reviewer's reason", () =>

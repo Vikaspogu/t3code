@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
+  LibraryIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -53,6 +54,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { OpenItemsBoardButton } from "../openItems/OpenItemsPopover";
+import { useLibraryTarget } from "../library/useLibraryTarget";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -254,6 +256,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const { target: libraryTarget } = useLibraryTarget();
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const conversationOrganizationEnabled = useClientSettings(
@@ -348,6 +351,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             />
           ) : null}
           <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
+          {libraryTarget ? (
+            <SidebarUtilityItem
+              icon={<LibraryIcon />}
+              label={gt`Library`}
+              onClick={() => {
+                closeMobileSidebar();
+                void navigate({ to: "/library", state: { library: libraryTarget } });
+              }}
+            />
+          ) : null}
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}

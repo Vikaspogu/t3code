@@ -1,3 +1,5 @@
+import { showThreadSearchEmptyState } from "@t3tools/client-runtime/state/artifact-library";
+import { LibrarySearchResults, useLibrarySearch } from "../library/LibrarySearch";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -168,6 +170,7 @@ interface HomeScreenProps {
     HomeListFilterMenuEnvironment & Pick<WorkspaceEnvironment, "connectionState">
   >;
   readonly searchActive?: boolean;
+  readonly libraryEnvironmentId: EnvironmentId | null;
   readonly searchQuery: string;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly selectedProjectKey: string | null;
@@ -467,6 +470,11 @@ export function HomeScreen(props: HomeScreenProps) {
     projectRefs: scopedProjectGroup?.projectRefs ?? null,
     query: props.searchQuery,
   });
+  const libraryResults = useLibrarySearch(
+    props.visible ? props.libraryEnvironmentId : null,
+    props.searchQuery,
+  );
+  const showThreadEmpty = showThreadSearchEmptyState(threadSearch, libraryResults);
   const handleSettleThread = props.onSettleThread;
   const handleSnoozeThread = props.onSnoozeThread;
   const handleUnsnoozeThread = props.onUnsnoozeThread;
@@ -1066,7 +1074,11 @@ export function HomeScreen(props: HomeScreenProps) {
     />
   );
 
-  if (!hasAnyThreads && (!conversation || conversation.filter.lens === "all")) {
+  if (
+    !hasAnyThreads &&
+    libraryResults.length === 0 &&
+    (!conversation || conversation.filter.lens === "all")
+  ) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
@@ -1168,6 +1180,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
+      <LibrarySearchResults rows={libraryResults} hasThreads={visibleThreads.length > 0} />
       {showActiveFilterEmptyAboveRetainedRows ? (
         <View className={cn("pt-2 pb-1", sidebarSurface ? "px-3" : "px-5")}>
           <EmptyState
@@ -1223,7 +1236,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (Platform.OS === "android" && threadListItems.length === 0 && libraryResults.length === 0) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
@@ -1298,7 +1311,9 @@ export function HomeScreen(props: HomeScreenProps) {
                 }
                 // Rows inset their own content, so the card needs the same inset to clear the edges.
                 ListEmptyComponent={
-                  <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  showThreadEmpty ? (
+                    <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  ) : null
                 }
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}

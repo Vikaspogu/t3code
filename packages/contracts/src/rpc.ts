@@ -7,6 +7,18 @@ import {
 } from "./orchestrationV2.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
+  ArtifactLibraryError,
+  ArtifactLibraryListInput,
+  ArtifactLibraryListResult,
+  ArtifactLibraryReadInput,
+  ArtifactLibraryReadResult,
+  ArtifactLibrarySaveInput,
+  ArtifactLibraryItem,
+  ArtifactLibraryManageInput,
+  ArtifactLibraryRemovalInput,
+  ArtifactLibraryRemovalResult,
+} from "./artifactLibrary.ts";
+import {
   AgentMcpServers,
   AgentToolsList,
   AgentToolsListError,
@@ -576,7 +588,14 @@ import {
   SourceControlSignInResult,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
-import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  Project,
+  ProjectMutation,
+  ProjectMutationError,
+  ProjectRemovalPreview,
+  ProjectRemovalPreviewError,
+  ProjectRemovalPreviewInput,
+} from "./project.ts";
 
 export const WS_METHODS = {
   ...ORBIT_VOICE_METHODS,
@@ -587,6 +606,7 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsMutate: "projects.mutate",
+  projectsPreviewRemoval: "projects.previewRemoval",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
@@ -748,6 +768,12 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
+  artifactLibraryList: "artifactLibrary.list",
+  artifactLibraryRead: "artifactLibrary.read",
+  artifactLibrarySave: "artifactLibrary.save",
+  artifactLibraryManage: "artifactLibrary.manage",
+  artifactLibraryRetry: "artifactLibrary.retry",
+  artifactLibraryRemoval: "artifactLibrary.removal",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -1428,6 +1454,42 @@ const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
   error: Schema.Union([ServerPrepareTriageError, EnvironmentAuthorizationError]),
 });
 
+const WsArtifactLibrarySaveRpc = Rpc.make(WS_METHODS.artifactLibrarySave, {
+  payload: ArtifactLibrarySaveInput,
+  success: ArtifactLibraryItem,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsArtifactLibraryManageRpc = Rpc.make(WS_METHODS.artifactLibraryManage, {
+  payload: ArtifactLibraryManageInput,
+  success: Schema.Void,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsArtifactLibraryRetryRpc = Rpc.make(WS_METHODS.artifactLibraryRetry, {
+  payload: Schema.Struct({}),
+  success: Schema.Void,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsArtifactLibraryRemovalRpc = Rpc.make(WS_METHODS.artifactLibraryRemoval, {
+  payload: ArtifactLibraryRemovalInput,
+  success: ArtifactLibraryRemovalResult,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsArtifactLibraryListRpc = Rpc.make(WS_METHODS.artifactLibraryList, {
+  payload: ArtifactLibraryListInput,
+  success: ArtifactLibraryListResult,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsArtifactLibraryReadRpc = Rpc.make(WS_METHODS.artifactLibraryRead, {
+  payload: ArtifactLibraryReadInput,
+  success: ArtifactLibraryReadResult,
+  error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
@@ -1932,6 +1994,12 @@ const WsProjectsWriteFileRpc = Rpc.make(WS_METHODS.projectsWriteFile, {
   payload: ProjectWriteFileInput,
   success: ProjectWriteFileResult,
   error: Schema.Union([ProjectWriteFileError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsPreviewRemovalRpc = Rpc.make(WS_METHODS.projectsPreviewRemoval, {
+  payload: ProjectRemovalPreviewInput,
+  success: ProjectRemovalPreview,
+  error: Schema.Union([ProjectRemovalPreviewError, EnvironmentAuthorizationError]),
 });
 
 const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
@@ -3043,6 +3111,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
+  WsArtifactLibraryListRpc,
+  WsArtifactLibraryReadRpc,
+  WsArtifactLibrarySaveRpc,
+  WsArtifactLibraryManageRpc,
+  WsArtifactLibraryRetryRpc,
+  WsArtifactLibraryRemovalRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
@@ -3146,6 +3220,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsProjectsPreviewRemovalRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,

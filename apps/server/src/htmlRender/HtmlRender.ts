@@ -31,6 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { ArtifactLibrary } from "../artifactLibrary/ArtifactLibrary.ts";
 import { openMediaFile } from "../assets/MediaFile.ts";
 import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
@@ -560,6 +561,7 @@ const make = Effect.gen(function* () {
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const threadViewers = yield* ThreadViewers.ThreadViewers;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const library = Option.getOrUndefined(yield* Effect.serviceOption(ArtifactLibrary));
   const services = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >();
@@ -751,12 +753,27 @@ const make = Effect.gen(function* () {
             },
             reference,
           )
-          .pipe(Effect.as(reference));
+          .pipe(
+            Effect.andThen(
+              library
+                ? library
+                    .publishHtml({
+                      threadId: input.threadId,
+                      attachmentId,
+                      title: baseReference.title,
+                      sizeBytes: new TextEncoder().encode(html).length,
+                    })
+                    .pipe(Effect.mapError((cause) => new HtmlRenderStoreError({ cause })))
+                : Effect.void,
+            ),
+            Effect.as(reference),
+          );
       }),
       // An interrupted publish must leave neither an attachment nor a recoverable reference.
       Effect.onError(() =>
         Effect.all(
           [
+            library?.abortHtml(attachmentId) ?? Effect.void,
             fileSystem.remove(filePath, { force: true }).pipe(Effect.ignore),
             mcpSessions.takeHtmlRender(input.threadId, input, baseReference).pipe(Effect.ignore),
           ],

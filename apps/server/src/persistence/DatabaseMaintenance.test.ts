@@ -282,6 +282,10 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
               '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z', '{"text":"needle"}'
             )
           `;
+          yield* sql`INSERT INTO artifact_plan_versions(thread_id,item_id,source_sequence,updated_at,size_bytes,
+              digest,artifact_id,version,title,search_text,index_status)
+            VALUES ('thread-1','saved-file',1,'2026-09-01',123,'owned','kept',1,'Report','report','full')`;
+          yield* sql`INSERT INTO artifact_search(rowid,text) VALUES(1,'obsolete')`;
           // An index that drifted from its rows, as a renumbering VACUUM would leave it.
           yield* sql`
             INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search)
@@ -333,6 +337,12 @@ it.layer(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer)))
           const sql = yield* SqlClient.SqlClient;
           assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 2 }]);
           assert.deepEqual(yield* sql`PRAGMA freelist_count`, [{ freelist_count: 0 }]);
+          assert.deepEqual(yield* sql`SELECT digest,index_status FROM artifact_plan_versions`, [
+            { digest: "owned", index_status: "indexing" },
+          ]);
+          assert.isEmpty(
+            yield* sql`SELECT 1 FROM artifact_search WHERE artifact_search MATCH 'obsolete'`,
+          );
           assert.deepEqual(yield* sql`SELECT value FROM retained_data`, [{ value: "keep" }]);
           assert.deepEqual(
             yield* sql`

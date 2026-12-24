@@ -74,6 +74,7 @@ import {
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
 import { useMcpServerIcon } from "./McpServerIconsContext";
+import { AssistantCitationSource } from "./AssistantCitationSource";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -86,7 +87,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
 }) {
-  const { workspaceRoot, routeThreadKey } = use(TimelineRowCtx);
+  const { workspaceRoot, routeThreadKey, citationRequest, listRef } = use(TimelineRowCtx);
   const gt = useGT();
   const nonEmptyEntries = groupedEntries.filter(
     (entry) => entry.itemType !== "reasoning" || workEntryIsVisibleInGroup(entry),
@@ -108,7 +109,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
     );
   }
 
-  return (
+  const activity = (
     <section aria-label={gt`Activity`}>
       {nonEmptyEntries.map((workEntry) => (
         <SimpleWorkEntryRow
@@ -120,6 +121,17 @@ export const WorkGroupSection = memo(function WorkGroupSection({
         />
       ))}
     </section>
+  );
+  if (citationRequest?.citation.messageId !== anchorKey) return activity;
+  return (
+    <AssistantCitationSource
+      messageId={citationRequest.citation.messageId}
+      itemKey={anchorKey}
+      request={citationRequest}
+      listRef={listRef}
+    >
+      {activity}
+    </AssistantCitationSource>
   );
 });
 

@@ -1,3 +1,4 @@
+import { artifactLibraryDraftReference } from "@t3tools/client-runtime/state/artifact-library";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import {
@@ -834,6 +835,44 @@ describe("composerDraftStore environment contexts", () => {
   const vps = environmentContextRecord(EnvironmentId.make("environment-vps"), "Hetzner [vps]");
 
   beforeEach(resetComposerDraftStore);
+
+  it("keeps the selected Library version and separate-copy choice in the draft and message", () => {
+    const reference = artifactLibraryDraftReference(
+      TEST_ENVIRONMENT_ID,
+      {
+        id: "plan",
+        projectId: ProjectId.make("source"),
+        threadId: ThreadId.make("origin"),
+        turnItemId: "source",
+        kind: "plan",
+        title: "Cache",
+        version: 7,
+        updatedAt: "2026-01-01T00:00:00Z",
+      },
+      true,
+    );
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadRef, "Update");
+    store.addEnvironmentContexts(threadRef, reference.context.records, { insertAtCaret: false });
+    const hydrated = useComposerDraftStore.persist.getOptions().merge!(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+      useComposerDraftStore.getInitialState(),
+    );
+    const restored = hydrated.draftsByThreadKey[scopedThreadKey(threadRef)];
+    expect(restored?.prompt).toBe(`Update ${reference.text} `);
+    expect(
+      buildMessageContext({
+        terminalContexts: [],
+        reviewComments: [],
+        previewAnnotations: [],
+        environmentContexts: restored?.environmentContexts ?? [],
+      }),
+    ).toEqual(reference.context);
+    store.setEnvironmentContexts(threadRef, []);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt?.trim()).toBe("Update");
+  });
 
   it("mentions a machine once, survives persistence, and sends only its identity", () => {
     const store = useComposerDraftStore.getState();

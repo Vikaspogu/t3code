@@ -50,10 +50,13 @@ import {
   type ThreadFeedEntry,
   type ThreadFeedLatestRun,
   type WorkRowCopyCoordinator,
+  messageFoldRunId,
+  threadFeedEntryMatchesSource,
   threadFeedRunIsUnsettled,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   AuthOrchestrationOperateScope,
+  MessageId,
   isProviderNativeSubagentThread,
   type RunId,
   type ScopedThreadRef,
@@ -717,7 +720,18 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     setAccessory(null);
   }
   const hideAccessory = useCallback(() => setAccessory(null), []);
+  const libraryEnabled = useAtomValue(serverEnvironment.artifactLibrary.enabledAtom(environmentId));
   const activityMenuItems = [
+    ...(libraryEnabled && projectId && !inspectorPreview
+      ? [
+          {
+            id: "library",
+            title: m(msg("Library")),
+            icon: "doc.text",
+            onPress: () => navigation.push("Library", { environmentId, projectId, threadId }),
+          },
+        ]
+      : []),
     ...(canShowSideChats
       ? [
           {
@@ -1373,6 +1387,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               })}
         />
         <ThreadTimelinePane
+          focusTurnItemId={inspectorPreview ? undefined : routeParams.focusTurnItemId}
           threadRef={threadRef}
           projection={projection}
           guestShare={guestShare}
@@ -1469,6 +1484,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 }
 
 interface ThreadTimelinePaneProps {
+  readonly focusTurnItemId: string | undefined;
   readonly threadRef: ScopedThreadRef;
   readonly projection: ThreadStructure | null;
   readonly guestShare: ReturnType<typeof useThreadGuestShare>;
@@ -1494,6 +1510,7 @@ interface ThreadTimelinePaneProps {
  */
 const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelinePaneProps) {
   const {
+    focusTurnItemId,
     threadRef,
     projection,
     guestShare,
@@ -1532,6 +1549,34 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     loading: historyLoading,
     error: historyError,
   } = useAtomValue(environmentThreadDetails.historyAtom(threadRef));
+  const [sourceAnchor, setSourceAnchor] = useState<{
+    readonly type: EntryCellType;
+    readonly key: string;
+  } | null>(null);
+  const needsSource =
+    focusTurnItemId !== undefined &&
+    sourceAnchor === null &&
+    projection !== null &&
+    !items.some(
+      ({ item }) =>
+        item.id === focusTurnItemId ||
+        ((item.type === "user_message" || item.type === "assistant_message") &&
+          item.messageId === focusTurnItemId),
+    ) &&
+    (hasMoreHistory || items.some(({ item }) => item.deferredWork?.deferredTurn === true));
+  useEffect(() => {
+    if (!needsSource || historyLoading || historyError !== null) return;
+    // Nitro draws a continuous list, so it must not request a detached page.
+    void runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.loadEarlierHistory,
+      {
+        environmentId,
+        input: { threadId, throughEntryId: focusTurnItemId },
+      },
+      { reportFailure: false },
+    );
+  }, [needsSource, environmentId, threadId, focusTurnItemId, historyLoading, historyError]);
   const toolCallVisibility = useAtomValue(preferencesAtom, (p) => p.toolCallVisibility);
   const openAtLastUserMessage = useAtomValue(
     preferencesAtom,
@@ -1570,7 +1615,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
   const [expandedRows, setExpandedRows] = useState<ReadonlySet<string>>(new Set());
   // Latched from the first rows: the user message the thread opens at, or null for its end.
   const [openAnchorKey, setOpenAnchorKey] = useState<string | null | undefined>(() =>
-    openAtLastUserMessage ? undefined : null,
+    openAtLastUserMessage && !focusTurnItemId ? undefined : null,
   );
   const [rows] = useState(
     () =>
@@ -1684,7 +1729,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       feedCache,
       {
         toolCallVisibility,
-        revealedMessageId: null,
+        revealedMessageId: focusTurnItemId ? MessageId.make(focusTurnItemId) : null,
         windowsHost,
         hasSubagents,
         environmentId,
@@ -1693,6 +1738,21 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       m,
       locale,
     );
+    if (focusTurnItemId && sourceAnchor === null) {
+      const source = presented.find((entry) =>
+        threadFeedEntryMatchesSource(entry, focusTurnItemId),
+      );
+      if (source) {
+        // oxlint-disable-next-line react/set-state-in-effect -- Give the native list its anchor before supplying the matching row.
+        setSourceAnchor({ type: entryCellType(source), key: source.id });
+        return;
+      }
+      const fold = messageFoldRunId(feed, focusTurnItemId, presented, latestRun);
+      if (fold && !foldExpansion.getState().expandedRuns.has(fold)) {
+        foldExpansion.toggle(fold);
+        return;
+      }
+    }
     foldExpansion.syncPresentedFolds(presented);
     const unsettledRunId = threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null;
     const failedRunIds = failedFeedRunIds(feed, latestRun, feedCache);
@@ -1807,7 +1867,6 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     // Setup and pending rows can arrive before the feed; only its own rows decide the anchor.
     if (openAnchorKey === undefined && presented.length > 0) {
       const anchor = openAtLastUserMessage ? lastUserMessage : undefined;
-      // oxlint-disable-next-line react/set-state-in-effect -- The feed is built here for the native List; its first rows decide the opening anchor once.
       setOpenAnchorKey(anchor?.key ?? null);
       // The anchor reaches the list before its first rows, so it never paints the end first.
       if (anchor) return;
@@ -1940,6 +1999,8 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     historyError,
     historyLoading,
     items,
+    focusTurnItemId,
+    sourceAnchor,
     openAnchorKey,
     openAtLastUserMessage,
     latestRun,
@@ -2025,7 +2086,11 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         dataSource={rows}
         renderers={renderers}
         estimatedItemSize={140}
-        {...(openAnchorKey ? { anchorItem: { type: "user-message", key: openAnchorKey } } : {})}
+        {...(sourceAnchor
+          ? { anchorItem: sourceAnchor }
+          : openAnchorKey
+            ? { anchorItem: { type: "user-message", key: openAnchorKey } }
+            : {})}
         // UIKit insets top/bottom safe area; KeyboardInset covers the composer up to its top edge.
         contentPadding={{
           left: contentSidesLeft,
@@ -2036,7 +2101,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         layout={{ flex: 1 }}
       />
     ),
-    [rows, openAnchorKey, contentSidesLeft, contentSidesRight],
+    [rows, sourceAnchor, openAnchorKey, contentSidesLeft, contentSidesRight],
   );
 
   const showEmptyPlaceholder =
