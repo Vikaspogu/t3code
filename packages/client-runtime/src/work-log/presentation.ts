@@ -988,6 +988,7 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "theme-set":
     case "widget-set":
     case "widget-delete":
+    case "artifact-save":
     case "open-items-add":
     case "open-items-report":
     case "mcp-server-update":

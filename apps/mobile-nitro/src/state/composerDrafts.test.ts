@@ -1,3 +1,4 @@
+import { artifactLibraryDraftReference } from "@t3tools/client-runtime/state/artifact-library";
 import {
   EnvironmentId,
   MessageId,
@@ -63,6 +64,28 @@ const {
   setNewChatTarget,
   waitForComposerDraftsLoaded,
 } = await import("./composerDrafts.ts");
+
+it("sends only the selected Library revision while its chip is in the draft", () => {
+  const key = "env:library";
+  const reference = artifactLibraryDraftReference(
+    EnvironmentId.make("env"),
+    {
+      id: "plan",
+      projectId: ProjectId.make("source"),
+      threadId: ThreadId.make("origin"),
+      turnItemId: "source",
+      kind: "plan",
+      title: "Cache",
+      version: 7,
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    true,
+  );
+  expect(addComposerDraftRecord(key, reference.context.records[0])).toBe(true);
+  setComposerDraftText(key, reference.text);
+  expect(composerDraftContext(key, readComposerDraft(key).text)).toEqual(reference.context.records);
+  expect(composerDraftContext(key, "@Cache")).toEqual([]);
+});
 
 it("sends the renamed thread's record for a chip written before the rename", () => {
   const before = threadContextRecord(ref, "Old title");

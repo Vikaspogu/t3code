@@ -1,3 +1,5 @@
+import { showThreadSearchEmptyState } from "@t3tools/client-runtime/state/artifact-library";
+import { LibrarySearchResults, useLibrarySearch } from "../library/LibrarySearch";
 import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
 import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
@@ -76,6 +78,7 @@ import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
+import { useOpenLibrary } from "../library/useOpenLibrary";
 import { useHomeListOptions } from "../home/home-list-options";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
@@ -302,6 +305,19 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     projectRefs: selectedProjectScope?.projectRefs ?? null,
     query: props.searchQuery,
   });
+  const { openLibrary, libraryEnvironmentId } = useOpenLibrary(
+    workspaceEnvironments.map((entry) => entry.environmentId),
+    {
+      environmentId: options.selectedEnvironmentId,
+      projects: selectedProjectScope?.projectRefs,
+      threadKey: selectedThreadKey,
+    },
+  );
+  const libraryResults = useLibrarySearch(
+    props.visible ? libraryEnvironmentId : null,
+    props.searchQuery,
+  );
+  const showThreadEmpty = showThreadSearchEmptyState(threadSearch, libraryResults);
   const selectedProjectKey = selectedProjectScope?.key ?? null;
   const projectByKey = useMemo(() => {
     const map = new Map<string, EnvironmentProject>();
@@ -945,6 +961,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         ) : null}
       </>
     ) : undefined;
+  const listHeader = libraryResults.length ? (
+    <>
+      {conversationFilters}
+      <LibrarySearchResults rows={libraryResults} hasThreads={visibleThreads.length > 0} />
+    </>
+  ) : (
+    conversationFilters
+  );
   const header = (
     <WorkspaceListHeader
       accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}
@@ -966,6 +990,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             selectedEnvironmentId: options.selectedEnvironmentId,
             selectedProjectKey,
             onEnvironmentChange: setSelectedEnvironmentId,
+            onOpenLibrary: openLibrary,
             onProjectChange: setSelectedProjectKey,
             ...(visibleThreads.length > 0 && !selectionMode
               ? { onSelectThreads: () => startSelection() }
@@ -1036,8 +1061,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListHeaderComponent={conversationFilters}
-                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={listHeader}
+                ListEmptyComponent={showThreadEmpty ? listEmpty : null}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>
@@ -1068,7 +1093,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           overflow: "hidden",
         }}
       >
-        {listItems.length === 0 ? (
+        {listItems.length === 0 && libraryResults.length === 0 ? (
           <>
             {conversationFilters}
             <View className="flex-1 items-center justify-center">{listEmpty}</View>
@@ -1104,8 +1129,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
-                ListHeaderComponent={conversationFilters}
-                ListEmptyComponent={listEmpty}
+                ListHeaderComponent={listHeader}
+                ListEmptyComponent={showThreadEmpty ? listEmpty : null}
               />
             </GestureDetector>
           </SwipeableScrollGateProvider>

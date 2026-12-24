@@ -10,6 +10,7 @@ import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { waitForProjectRemoval } from "../state/entities";
 import { projectEnvironment } from "../state/projects";
 import { useAtomCommand } from "../state/use-atom-command";
+import { prepareProjectRemoval } from "../components/library/removal";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 
 export function useRemoveClonedProject() {
@@ -17,12 +18,15 @@ export function useRemoveClonedProject() {
   const router = useRouter();
   const deleteProject = useAtomCommand(projectEnvironment.delete, { reportFailure: false });
 
-  return async (projectRef: ScopedProjectRef) => {
+  return async (projectRef: ScopedProjectRef, title: string) => {
+    const member = { environmentId: projectRef.environmentId, id: projectRef.projectId };
+    const confirmation = await prepareProjectRemoval([member], m, title);
+    if (!confirmation) return false;
     const draftStore = useComposerDraftStore.getState();
     const result = await deleteProject({
       environmentId: projectRef.environmentId,
       // Leave deletion unforced so a thread created since the failed clone cannot be silently deleted.
-      input: { projectId: projectRef.projectId },
+      input: { projectId: projectRef.projectId, ...confirmation(member) },
     });
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);

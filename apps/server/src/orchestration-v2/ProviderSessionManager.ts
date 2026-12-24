@@ -628,6 +628,7 @@ export const layerWithOptions = (
             return {
               mcpProject: undefined,
               mcpGatewayEnabled: false,
+              localLibrary: false,
               browser: true,
               device: false,
               tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -640,6 +641,7 @@ export const layerWithOptions = (
             const mcp = {
               mcpProject: mcpProjectFor(settings, thread),
               mcpGatewayEnabled: settings.mcpGatewayEnabled,
+              localLibrary: thread.linkOrigin === undefined,
               tools: resolveAgentTools(settings, thread.projectId, thread.toolOverrides),
             };
             const entries = Object.values(settings.projectSettingsOverrides);
@@ -699,6 +701,7 @@ export const layerWithOptions = (
                   device: false,
                   mcpProject: undefined,
                   mcpGatewayEnabled: settingsRead?.mcpGatewayEnabled ?? false,
+                  localLibrary: false,
                   tools: agentTools([], [...lastKnown, ...threadOff], serversOff),
                 };
               }),
@@ -886,6 +889,7 @@ export const layerWithOptions = (
             const {
               mcpProject,
               mcpGatewayEnabled,
+              localLibrary,
               browser: browserToolsAvailable,
               device: deviceToolsAvailable,
               tools: configured,
@@ -901,11 +905,24 @@ export const layerWithOptions = (
             ]);
             if (browserToolsAvailable) capabilities.add("preview");
             if (deviceToolsAvailable) capabilities.add("device");
-            const backgroundWait = yield* registry.get(providerInstanceId).pipe(
+            const adapterTools = yield* registry.get(providerInstanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
-              Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+              Effect.map((adapter) => adapter.tools),
               Effect.option,
             );
+            const backgroundWait = Option.map(
+              adapterTools,
+              (tools) => tools.supportsBackgroundWait === true,
+            );
+            const supported = Option.getOrUndefined(adapterTools);
+            const libraryGuidance = localLibrary && supported?.artifactLibraryChannel !== undefined;
+            if (libraryGuidance || (localLibrary && supported?.supportsMcpTools)) {
+              capabilities.add("artifact-library");
+            }
+            const artifactLibraryEnabled = () =>
+              libraryGuidance &&
+              Option.isSome(serverSettings) &&
+              serverSettings.value.artifactLibraryEnabled === true;
             if (Option.getOrElse(backgroundWait, () => false)) {
               capabilities.add("background-wait");
             }
@@ -934,6 +951,8 @@ export const layerWithOptions = (
                 resolved.thread.providerInstanceId === providerInstanceId &&
                 resolved.capabilities.has("preview") === browserToolsAvailable &&
                 resolved.capabilities.has("device") === deviceToolsAvailable &&
+                resolved.capabilities.has("artifact-library") ===
+                  capabilities.has("artifact-library") &&
                 // A failed capability read cannot tell that the live credential is wrong.
                 (Option.isNone(backgroundWait) ||
                   resolved.capabilities.has("background-wait") === backgroundWait.value) &&
@@ -947,6 +966,7 @@ export const layerWithOptions = (
                 yield* Effect.gen(function* () {
                   yield* mcpSessions.set({
                     ...existing,
+                    artifactLibraryEnabled,
                     mcpProject,
                     ...gatewayHooks(threadId, routedFingerprint),
                     tools: yield* routeThroughGateway(existing, tools, mcpGatewayEnabled),
@@ -981,6 +1001,7 @@ export const layerWithOptions = (
             });
             yield* mcpSessions.set({
               ...credential.config,
+              artifactLibraryEnabled,
               subagent,
               mcpProject,
               ...gatewayHooks(threadId, routedFingerprint),

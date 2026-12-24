@@ -1,3 +1,5 @@
+import { artifactLibraryWorkspaceSource } from "@t3tools/client-runtime/state/artifact-library";
+import { useSaveToLibrary } from "../library/SaveToLibrary.tsx";
 import { projectEntryPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import { ProjectReadFileError, type AssetResource, type ScopedThreadRef } from "@t3tools/contracts";
@@ -240,6 +242,11 @@ interface FileProps {
 function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
   const theme = useTheme();
   const m = useMessages();
+  const save = useSaveToLibrary(
+    props.threadRef.environmentId,
+    props.threadRef.threadId,
+    artifactLibraryWorkspaceSource(props.cwd, props.path),
+  );
   const url = useAssetUrl(
     props.threadRef.environmentId,
     workspaceAssetResource(props.threadRef, props.cwd, props.path),
@@ -265,6 +272,7 @@ function AssetFile(props: FileProps & { readonly view: AssetViewKind }) {
               icon: "doc.on.doc",
               onPress: () => copyText(props.path),
             },
+            ...(save ? [save] : []),
             ...urlMenuItems(
               url,
               m,
@@ -299,6 +307,11 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
   const sourceBarBottom = useFloatingBottom(12);
   const actionBarBottom = useFloatingBottom(16);
   const { threadRef, cwd, path } = props;
+  const save = useSaveToLibrary(
+    threadRef.environmentId,
+    threadRef.threadId,
+    artifactLibraryWorkspaceSource(cwd, path),
+  );
   const [rendered, setRendered] = useState(props.line === undefined);
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
@@ -465,6 +478,7 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
       icon: "doc.on.doc",
       onPress: () => copyText(path),
     },
+    ...(save ? [save] : []),
     ...(previewsHtml ? urlMenuItems(htmlUrl, m) : []),
     ...(file === null
       ? []

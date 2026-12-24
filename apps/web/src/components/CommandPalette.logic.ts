@@ -622,6 +622,7 @@ export function filterCommandPaletteGroups(
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     /** Threads whose messages match, best first; threads already listed are skipped. */
     threadMessageItems?: ReadonlyArray<CommandPaletteActionItem>;
+    libraryGroups?: ReadonlyArray<CommandPaletteGroup>;
     now?: number;
   },
   resolve: MessageResolver = mSource,
@@ -747,6 +748,8 @@ export function filterCommandPaletteGroups(
     if (items.length > 0) groups.push({ ...group, items });
   }
 
+  // A Library match can be in the original request alone. Keep the server's order and matches.
+  if (searchesEverything && input.libraryGroups) groups.push(...input.libraryGroups);
   if (messageItems.length === 0) return groups;
   const listed = new Set(
     [...wholeNames, ...groups].flatMap((group) => group.items.map((item) => item.value)),

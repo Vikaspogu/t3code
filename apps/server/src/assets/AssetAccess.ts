@@ -1,6 +1,8 @@
 import type { AssetResource } from "@t3tools/contracts";
 import {
   AssetAttachmentNotFoundError,
+  AuthSessionId,
+  AuthOrchestrationReadScope,
   AssetSourceControlMediaUrlValidationError,
   AssetPreviewTypeValidationError,
   AssetProjectFaviconInspectionError,
@@ -44,6 +46,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { ArtifactLibrary } from "../artifactLibrary/ArtifactLibrary.ts";
+import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
@@ -132,6 +136,16 @@ const isPreviewDependencyPath = (filePath: string, path: Path.Path) =>
 const AssetClaimsSchema = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("artifact-version"),
+    id: Schema.String,
+    revision: Schema.Int,
+    generation: Schema.String,
+    sessionId: AuthSessionId,
+    download: Schema.Boolean,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("workspace-file"),
     workspaceRoot: Schema.String,
     baseRelativePath: Schema.String,
@@ -216,6 +230,13 @@ const decodeAssetClaims = Schema.decodeUnknownOption(AssetClaimsJson);
 const encodeAssetClaims = Schema.encodeSync(AssetClaimsJson);
 
 export type ResolvedAsset =
+  | {
+      readonly kind: "artifact-version";
+      readonly bytes: Uint8Array;
+      readonly fileName: string;
+      readonly mimeType: string;
+      readonly download: boolean;
+    }
   | {
       readonly kind: "file";
       readonly path: string;
@@ -623,7 +644,24 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
   },
 );
 
+const canReadLibrary = Effect.fn("AssetAccess.canReadLibrary")(
+  function* (sessionId: AuthSessionId) {
+    const sessions = yield* Effect.serviceOption(AuthSessionRepository);
+    if (Option.isNone(sessions)) return false;
+    const current = yield* sessions.value.getById({ sessionId });
+    if (Option.isNone(current)) return false;
+    const session = current.value;
+    return (
+      session.revokedAt === null &&
+      session.expiresAt.epochMilliseconds > (yield* Clock.currentTimeMillis) &&
+      session.scopes.includes(AuthOrchestrationReadScope)
+    );
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (input: {
+  readonly sessionId?: AuthSessionId;
   readonly resource: AssetResource;
   readonly workspaceRoot?: string;
   readonly projectFaviconPath?: string;
@@ -641,6 +679,32 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   let fileRevision: string | undefined;
 
   switch (input.resource._tag) {
+    case "artifact-version": {
+      const resource = input.resource;
+      const library = yield* Effect.serviceOption(ArtifactLibrary);
+      const refused = new AssetAttachmentNotFoundError({ resource });
+      if (Option.isNone(library) || !input.sessionId || !(yield* canReadLibrary(input.sessionId)))
+        return yield* refused;
+      const generation = yield* library.value.assetGeneration.pipe(Effect.mapError(() => refused));
+      const metadata = yield* library.value
+        .assetMetadata(resource)
+        .pipe(Effect.mapError(() => refused));
+      fileName = metadata.fileName;
+      const inline = /^(?:text\/html|application\/pdf|image\/(?:png|jpeg|webp|gif|avif))$/.test(
+        metadata.mimeType,
+      );
+      claims = {
+        version: 1,
+        kind: "artifact-version",
+        id: resource.id,
+        revision: resource.version,
+        generation,
+        sessionId: input.sessionId,
+        download: resource.disposition !== "inline" || !inline,
+        expiresAt,
+      };
+      break;
+    }
     case "media-file": {
       let requestedPath = expandHomePath(
         yield* toHostDrivePath(input.resource.path),
@@ -1024,6 +1088,24 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const claims = decodeClaims(encodedPayload);
   if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
 
+  if (claims.kind === "artifact-version") {
+    const library = yield* Effect.serviceOption(ArtifactLibrary);
+    if (Option.isNone(library) || !(yield* canReadLibrary(claims.sessionId))) return null;
+    const data = yield* library.value
+      .asset({ id: claims.id, version: claims.revision }, claims.generation)
+      .pipe(Effect.option);
+    if (
+      Option.isNone(data) ||
+      data.value.fileName !== decodeRelativePath(relativePath) ||
+      !(yield* canReadLibrary(claims.sessionId))
+    )
+      return null;
+    return {
+      kind: "artifact-version",
+      ...data.value,
+      download: claims.download,
+    } satisfies ResolvedAsset;
+  }
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;
     const attachmentPath = resolveAttachmentPathById({

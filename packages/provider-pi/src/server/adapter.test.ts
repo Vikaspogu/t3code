@@ -2933,6 +2933,21 @@ describe("PiAdapter", () => {
     }),
   );
 
+  piTest(
+    "recognizes a successful command receipt without an exit code",
+    Effect.gen(function* () {
+      const { fake, harness, thread } = yield* openPi();
+      yield* beginTurn(thread, fake);
+      yield* fake.emitAll(
+        pi.toolStart("no-code", "bash", { command: "pwd" }),
+        pi.toolEnd("no-code", "bash", textResult("Exit code 7"), { isError: false }),
+      );
+      const item = yield* awaitItem(harness, "command_execution", (i) => i.status === "completed");
+      assert.equal(item.commandExecutionEvidence, "succeeded");
+      assert.isUndefined(item.exitCode);
+    }),
+  );
+
   piEach(
     [
       { toolName: "bash", exitCode: 0, legacy: false },

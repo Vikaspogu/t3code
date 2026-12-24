@@ -67,6 +67,7 @@ import {
   BotIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
+  LibraryIcon,
   CircleDotIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -91,6 +92,7 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { useLibrarySearch } from "./library/useLibrarySearch";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -669,6 +671,8 @@ function OpenCommandPaletteDialog(props: {
   });
   const currentView = viewStack.at(-1)?.view ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
+  const isLinkedThreadSearch =
+    linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
   const [previousThreadSearchQuery, setPreviousThreadSearchQuery] = useState(threadSearchQuery);
   if (previousThreadSearchQuery !== threadSearchQuery) {
     setPreviousThreadSearchQuery(threadSearchQuery);
@@ -946,6 +950,16 @@ function OpenCommandPaletteDialog(props: {
   const isBrowsing = browsePath.isBrowsing;
   const browseDirectoryPath = browsePath.directoryPath;
   const paletteMode = getCommandPaletteMode({ currentView, isBrowsing });
+  const { target: libraryTarget, groups: libraryGroups } = useLibrarySearch(
+    isLinkedThreadSearch ||
+      isBrowsing ||
+      isRemoteProjectCloneFlow ||
+      workspaceFolder ||
+      newProjectFlow ||
+      query !== deferredQuery
+      ? ""
+      : threadSearchQuery,
+  );
   const getAddProjectInitialQueryForEnvironment = (environmentId: EnvironmentId | null): string => {
     const environment = environments.find((candidate) => candidate.environmentId === environmentId);
     return getAddProjectInitialQuery(environment?.serverConfig?.settings.addProjectBaseDirectory);
@@ -2127,6 +2141,19 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (libraryTarget) {
+    actionItems.push({
+      kind: "action",
+      value: "action:library",
+      searchTerms: ["library", "artifacts", "plans", "agent commands"],
+      title: gt`Open Library`,
+      icon: <LibraryIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/library", state: { library: libraryTarget } });
+      },
+    });
+  }
+
   actionItems.push({
     kind: "action",
     value: "action:usage",
@@ -2266,8 +2293,6 @@ function OpenCommandPaletteDialog(props: {
                   ? changeAppearanceItem.groups
                   : (currentView?.groups ?? rootGroups);
 
-  const isLinkedThreadSearch =
-    linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
   const searchedGroups = filterCommandPaletteGroups(
     {
       activeGroups,
@@ -2308,6 +2333,7 @@ function OpenCommandPaletteDialog(props: {
             )
           : allThreadItems,
       threadMessageItems: isLinkedThreadSearch ? [] : threadMessageItems,
+      libraryGroups,
       now: searchNow,
     },
     messages,

@@ -42,6 +42,7 @@ export const PiProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
+    artifactLibraryChannel: "extension",
     supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
   },

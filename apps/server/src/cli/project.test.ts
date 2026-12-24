@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
 
@@ -460,6 +461,33 @@ const readNativeThreadState = Effect.fn("ProjectCliTest.readNativeThreadState")(
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "project deletion with native V2 threads",
   (it) => {
+    it.effect("refuses --force for permanently kept work after its source is gone", () =>
+      Effect.gen(function* () {
+        const { baseDir, project } = yield* makeProjectLookupFixture();
+        const layer = yield* makeThreadPersistenceLayer(baseDir);
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO artifact_plan_versions
+            (thread_id, project_id, item_id, source_sequence, updated_at, size_bytes, digest, artifact_id, version, title, kept, detached)
+            VALUES ('', ${project.id}, 'retained:1', 1, '2026-01-01T00:00:00.000Z', 42, 'digest', 'artifact', 1, 'Report', 1, 1)`;
+        }).pipe(Effect.provide(layer));
+
+        const error = yield* runCli([
+          "project",
+          "remove",
+          project.id,
+          "--force",
+          "--base-dir",
+          baseDir,
+        ]).pipe(Effect.flip);
+        assert.include(error.message, "Project Settings");
+        assert.deepEqual(
+          (yield* readProjects(baseDir)).projects.map((entry) => entry.id),
+          [project.id],
+        );
+      }),
+    );
+
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       "does not remove a project from a sibling whose name ends in a space",
       () =>

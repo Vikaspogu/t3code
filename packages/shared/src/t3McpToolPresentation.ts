@@ -27,6 +27,9 @@ export type T3McpToolSummaryAction =
   | "thread-configure"
   | "thread-fork"
   | "thread-merge"
+  | "artifact-search"
+  | "artifact-read"
+  | "artifact-save"
   | "thread-search"
   | "thread-transfers"
   | "thread-organize"
@@ -461,6 +464,9 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Delete", "Deleting", "Deleted", "a Home Screen widget"],
     "widget-delete",
   ),
+  search_artifacts: tool(["Search", "Searching", "Searched", "the Library"], "artifact-search"),
+  read_artifact: tool(["Read", "Reading", "Read", "a Library item"], "artifact-read"),
+  save_artifact: tool(["Save", "Saving", "Saved", "to the Library"], "artifact-save"),
   t3_open_items_add: tool(["Add", "Adding", "Added", "an Open item"], "open-items-add"),
   t3_open_items_list: tool(["List", "Listing", "Listed", "Open items"], "open-items-list"),
   t3_open_items_report: tool(

@@ -1390,6 +1390,7 @@ describe("AntigravityAdapter html_render pages", () => {
         providerInstanceId: instanceId,
         endpoint: "http://127.0.0.1:3773/mcp",
         authorizationHeader: "Bearer antigravity-html-render-token",
+        artifactLibraryEnabled: () => true,
         browserToolsAvailable: true,
       });
       const page = (name: string) => ({
@@ -1485,6 +1486,9 @@ describe("AntigravityAdapter html_render pages", () => {
         },
       });
       yield* agy.thread.turn("chart the revenue");
+      const firstPrompt = JSON.stringify(agy.controller().prompts()[0]?.prompt);
+      assert.include(firstPrompt, "search_artifacts");
+      assert.include(firstPrompt, "tool_call");
       const tool = (nativeId: string) => {
         const item = agy.harness.turnItems().find((i) => i.nativeItemRef?.nativeId === nativeId);
         return item?.type === "dynamic_tool"

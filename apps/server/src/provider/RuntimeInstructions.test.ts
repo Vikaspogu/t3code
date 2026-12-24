@@ -31,6 +31,33 @@ it("providerRuntimeInstructionsForDriver", () => {
   const cursor = providerRuntimeInstructionsForDriver(driver("cursor"));
   assert.deepEqual(cursor.sections, []);
 
+  for (const [name, channel] of [
+    ["codex", "system"],
+    ["claudeAgent", "system"],
+    ["antigravity", "prompt"],
+    ["cursor", "prompt"],
+    ["pi", "extension"],
+    ["kiro", "prompt"],
+    ["fx", "prompt"],
+    ["acpRegistry", "prompt"],
+    ["opencode", "system"],
+    ["muse", "prompt"],
+  ] as const) {
+    const get = (enabled: boolean) =>
+      providerRuntimeInstructionsForDriver(
+        driver(name),
+        enabled ? channel : undefined,
+      ).sections.find((section) => section.id === "t3_code_artifact_library");
+    assert.isUndefined(get(false));
+    assert.include(get(true)?.content ?? "", "search_artifacts", name);
+    assert.include(get(true)?.title ?? "", "new session", name);
+    const guidance = get(true)?.content ?? "";
+    assert.isBelow(Buffer.byteLength(guidance), 4_000);
+    if (name === "codex") assert.include(guidance, "ALL_TOOLS");
+    if (name === "claudeAgent") assert.include(guidance, "ToolSearch");
+    if (name === "pi") assert.include(guidance, "tool_search");
+  }
+  assert.deepEqual(providerRuntimeInstructionsForDriver(driver("hermes")).sections, []);
   // Every section carries real text for the settings viewer to render.
   for (const section of [...codex.sections, ...claude.sections, ...grok.sections]) {
     assert.isAbove(section.content.length, 100);

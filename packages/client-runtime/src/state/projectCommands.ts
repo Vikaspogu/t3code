@@ -3,6 +3,7 @@ import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
   ProjectId,
+  type ProjectRemovalPreview,
   type ProjectReadFileResult,
   type ScopedProjectRef,
   WS_METHODS,
@@ -23,10 +24,13 @@ import {
 } from "../rpc/client.ts";
 import type { EnvironmentProject } from "./models.ts";
 import {
+  type AtomCommandResult,
   createAtomCommandScheduler,
   createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  runAtomCommand,
+  squashAtomCommandFailure,
 } from "./runtime.ts";
 import { createProject, deleteProject, updateProject } from "../operations/commands.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -147,7 +151,83 @@ export function createProjectEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: string; input: { projectId: string } }) =>
       JSON.stringify([environmentId, input.projectId]),
   };
+  const previewRemoval = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:projects:preview-removal",
+    tag: WS_METHODS.projectsPreviewRemoval,
+  });
+  type Member = Pick<EnvironmentProject, "environmentId" | "id">;
+  const memberKey = (member: Member) => JSON.stringify([member.environmentId, member.id]);
+  type Confirmation = Pick<ProjectRemovalPreview, "commandId" | "keptItemsConfirmation">;
+  const prepareRemoval = async (
+    registry: AtomRegistry.AtomRegistry,
+    members: readonly Member[],
+    supportedAtom: (id: EnvironmentId) => Atom.Atom<boolean>,
+    confirm: (titles: readonly string[]) => Promise<boolean> | boolean,
+    onError?: (cause: unknown) => void,
+  ) => {
+    const confirmations = new Map<string, Confirmation>();
+    const titles: string[] = [];
+    // One grouped action can span servers. Finish all previews and decisions
+    // before returning any member's delete input to the UI.
+    for (const member of members) {
+      const { environmentId, id: projectId } = member;
+      if (!registry.get(supportedAtom(environmentId))) continue;
+      let offset: number | null = 0;
+      const key = memberKey(member);
+      while (offset !== null) {
+        const previous = confirmations.get(key);
+        const result: AtomCommandResult<ProjectRemovalPreview, unknown> = await runAtomCommand(
+          registry,
+          previewRemoval,
+          {
+            environmentId,
+            input: {
+              projectId,
+              offset,
+              ...(previous ? { keptItemsConfirmation: previous.keptItemsConfirmation } : {}),
+            },
+          },
+          { reportFailure: !onError },
+        );
+        if (result._tag === "Failure") {
+          onError?.(squashAtomCommandFailure(result));
+          return null;
+        }
+        const { commandId, keptItemsConfirmation } = result.value;
+        confirmations.set(key, { commandId, keptItemsConfirmation });
+        titles.push(...result.value.titles);
+        offset = result.value.nextOffset;
+      }
+    }
+    if (titles.length && !(await confirm(titles))) return null;
+    // A later member could have changed while the user reviewed the warning.
+    // Revalidate every participating server before starting the first removal.
+    if (members.length > 1) {
+      for (const member of members) {
+        const confirmation = confirmations.get(memberKey(member));
+        if (!confirmation) continue;
+        const result = await runAtomCommand(
+          registry,
+          previewRemoval,
+          {
+            environmentId: member.environmentId,
+            input: {
+              projectId: member.id,
+              keptItemsConfirmation: confirmation.keptItemsConfirmation,
+            },
+          },
+          { reportFailure: !onError },
+        );
+        if (result._tag === "Failure") {
+          onError?.(squashAtomCommandFailure(result));
+          return null;
+        }
+      }
+    }
+    return (member: Member): Partial<Confirmation> => confirmations.get(memberKey(member)) ?? {};
+  };
   return {
+    prepareRemoval,
     fileMetadata: fileMetadata.metadata,
     fileMetadataThread: fileMetadata.retainThread,
     invalidateFileMetadata: createEnvironmentCommand(runtime, {

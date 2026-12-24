@@ -128,6 +128,46 @@ describe("T3 device instructions", () => {
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 
+  it("only includes Library in an authorized ACP session, refreshing on access changes", () => {
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasBrowserTools: false,
+      hasDeviceTools: false,
+    } as const;
+    const enabled = { ...state, hasArtifactLibrary: true, toolExposure: "deferred-proxy" } as const;
+    const prompt = "Revise the cache plan.";
+    const first = t3AcpPromptWithInstructions({ prompt, state: enabled });
+    assert.include(first, "search_artifacts");
+    assert.include(first, "tool_call");
+    assert.equal(stripT3PromptInstructions(first), prompt);
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt, state: enabled, previousState: enabled }),
+      prompt,
+    );
+    assert.notInclude(
+      t3AcpPromptWithInstructions({ prompt, state: { ...enabled, hasT3Mcp: false } }),
+      "search_artifacts",
+    );
+    const disabled = { ...enabled, hasArtifactLibrary: false };
+    assert.notInclude(
+      t3AcpPromptWithInstructions({ prompt, state: disabled, previousState: enabled }),
+      "search_artifacts",
+    );
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt, state: enabled, previousState: disabled }),
+      "search_artifacts",
+    );
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt, state: { ...enabled, toolExposure: "deferred" } }),
+      "tool_search",
+    );
+    assert.include(
+      t3AcpPromptWithInstructions({ prompt, state: { ...enabled, toolExposure: "claude" } }),
+      "ToolSearch",
+    );
+  });
+
   it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {
     const wrappedAcp = t3AcpPromptWithInstructions({
       prompt: "PR #123 checks failed.\nPlease fix them.",

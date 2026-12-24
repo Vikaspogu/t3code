@@ -10,9 +10,14 @@ describe("buildCodexAdditionalContext", () => {
   it("keeps every entry within Codex's per-entry cap with browser and device tools", () => {
     const context = buildCodexAdditionalContext(
       { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
-      { browser: true, device: true },
+      { browser: true, device: true, artifactLibrary: true },
     );
 
+    NodeAssert.match(context.t3_code_artifact_library!.value, /search_artifacts/);
+    NodeAssert.equal(
+      buildCodexAdditionalContext({ model: "custom" }).t3_code_artifact_library,
+      undefined,
+    );
     for (const [key, entry] of Object.entries(context)) {
       // Codex counts ceil(UTF-8 bytes / 4) tokens, excluding keys and wrappers.
       const bytes = Buffer.byteLength(entry.value, "utf8");

@@ -35,6 +35,7 @@ export interface SidebarThreadHeaderProps {
   onSearchKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   searchResultKeys: ReadonlyArray<string>;
+  libraryEnabled?: boolean;
   searchHighlight: SearchHighlight;
   onClearSearch: () => void;
 }
@@ -54,6 +55,7 @@ export function SidebarThreadHeader({
   onSearchKeyDown,
   isSearching,
   searchResultKeys,
+  libraryEnabled = false,
   searchHighlight,
   onClearSearch,
 }: SidebarThreadHeaderProps) {
@@ -74,6 +76,7 @@ export function SidebarThreadHeader({
           onKeyDown={onSearchKeyDown}
           isSearching={isSearching}
           resultKeys={searchResultKeys}
+          libraryEnabled={libraryEnabled}
           highlight={searchHighlight}
         />
         {isSearching ? (
@@ -132,6 +135,7 @@ function SidebarSearchInput({
   onKeyDown: (event: ReactKeyboardEvent<HTMLInputElement>) => void;
   isSearching: boolean;
   resultKeys: ReadonlyArray<string>;
+  libraryEnabled: boolean;
   highlight: SearchHighlight;
 }) {
   const gt = useGT();
@@ -150,7 +154,7 @@ function SidebarSearchInput({
       onFocus={props.onFocus}
       onKeyDown={props.onKeyDown}
       placeholder={gt({ context: "search field placeholder" })`Search`}
-      aria-label={gt`Search threads`}
+      aria-label={props.libraryEnabled ? gt`Search threads and Library` : gt`Search threads`}
       role="combobox"
       aria-autocomplete="list"
       aria-expanded={resultsVisible}

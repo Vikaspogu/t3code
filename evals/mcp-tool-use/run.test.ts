@@ -304,6 +304,24 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   const deferred = system[2]?.split("Load them first:\n")[1]?.split("\n\n")[0]?.split("\n") ?? [];
   assert.includeMembers(deferred, ["Monitor", "mcp__t3-code__delegate_task"]);
   assert.notInclude(deferred, "mcp__t3-code__retired_tool");
+  const library = buildBase(template, {
+    model: "claude-sonnet-5-5",
+    keepUserInstructions: false,
+    artifactLibraryEnabled: true,
+  });
+  for (const name of ["search_artifacts", "read_artifact", "save_artifact"]) {
+    const tool = "mcp__t3-code__" + name;
+    assert.include(
+      library.t3.map((t) => t.name),
+      tool,
+    );
+    assert.notInclude(
+      base.t3.map((t) => t.name),
+      tool,
+    );
+    assert.include(JSON.stringify(library.system), tool);
+    assert.notInclude(JSON.stringify(base.system), tool);
+  }
   // A delegated child is never offered the tools T3 hides from subagents.
   assert.include(deferred, "mcp__t3-code__watch_pull_request");
   const child = buildBase(template, {
@@ -325,6 +343,43 @@ it("rebuilds the template from this checkout and sends a child T3's task prompt"
   assert.equal(prompt?.text, taskPrompt({ task: childCase.prompt, role: "implementation" }));
   assert.notEqual(prompt?.text, childCase.prompt);
 });
+
+it.effect("a disabled world refuses a stale Library call before a mock can answer", () =>
+  Effect.gen(function* () {
+    const config = {
+      apiKey: "",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 6,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    const base = buildBase(template, {
+      model: config.model,
+      keepUserInstructions: false,
+      artifactLibraryEnabled: true,
+    });
+    const tool = "mcp__t3-code__save_artifact";
+    for (const enabled of [true, false]) {
+      const sample = makeSample(
+        {
+          ...childCase,
+          setup: {
+            ...childCase.setup,
+            world: { artifactLibraryEnabled: enabled },
+            mocks: { save_artifact: { item: { id: "cache" } } },
+          },
+        },
+        base,
+      );
+      sample.tools.push({ name: tool });
+      const save = (input: Record<string, unknown>) =>
+        answerToolCall(sample, config, { type: "tool_use", id: "save", name: tool, input });
+      assert.isTrue((yield* save({})).is_error);
+      const result = yield* save({ name: "cache.md", text: "Alert at 85%", operationId: "one" });
+      assert.equal(result.is_error === true, !enabled);
+    }
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
 
 it("answers simple mocked commands itself and gives the simulator the sample's history", () => {
   const sample = makeSample(

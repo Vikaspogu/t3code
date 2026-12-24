@@ -1,3 +1,9 @@
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  artifactLibraryHomeSelection,
+  showThreadSearchEmptyState,
+} from "@t3tools/client-runtime/state/artifact-library";
+import { LibrarySearchResults, useLibrarySearch } from "../library/LibrarySearch.tsx";
 import { foldSearchText } from "@t3tools/shared/path";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -137,6 +143,7 @@ import {
   workspaceStateAtom,
 } from "../../state/threadList.ts";
 import { launchingChatsAtom, withLaunchingThreads } from "../../state/threadOutbox.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { pendingThreadOrderAtom } from "../../state/threadOrder.ts";
 import {
   environmentProjects,
@@ -162,6 +169,7 @@ import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
 import { ThreadSearchRecents } from "./ThreadSearchRecents.tsx";
 import {
+  openArtifactLibrary,
   openAppLink,
   openNewChatWithDraft,
   useSelectedSplitDetail,
@@ -212,6 +220,7 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 // Card and slim rows are different view trees; separate cell types let UIKit reuse a cell that
 // already holds the right one, so React updates it instead of rebuilding it mid-scroll.
 type Rows = {
+  library: { rows: ReturnType<typeof useLibrarySearch>; hasThreads: boolean };
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
@@ -265,6 +274,7 @@ const SHELF_PREFERENCE = {
 } as const;
 
 const chatRenderers: ListRenderers<Rows> = {
+  library: ({ item }) => <LibrarySearchResults {...item.data} />,
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
@@ -390,6 +400,8 @@ function threadRowCellType(
 }
 
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
+  library: (left, right) =>
+    left.data.rows === right.data.rows && left.data.hasThreads === right.data.hasThreads,
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
   group: (left, right) =>
@@ -714,6 +726,24 @@ function ChatsContent() {
   });
   const projectFilter = projectScope?.key ?? "all";
   const projectRefs = projectScope?.projectRefs ?? null;
+  const enabledLibraries = useAtomValue(
+    serverEnvironment.artifactLibrary.enabledEnvironmentIdsAtom(
+      environmentFilter === "all"
+        ? connectedEnvironments.map((entry) => entry.environmentId)
+        : [environmentFilter],
+    ),
+  );
+  const activeKey = activeDraftKey ?? selectedThreadKey;
+  const activeEnvironment = activeKey ? parseScopedThreadKey(activeKey)?.environmentId : null;
+  const { target: libraryTarget, searchEnvironmentId } = artifactLibraryHomeSelection(
+    enabledLibraries,
+    {
+      environmentId: environmentFilter === "all" ? null : environmentFilter,
+      projects: projectRefs,
+      activeEnvironmentId: activeEnvironment,
+    },
+  );
+  const libraryResults = useLibrarySearch(focused ? searchEnvironmentId : null, query);
   const saveFilters = useCallback(
     (patch: Partial<typeof savedFilters>) =>
       void savePreferences({
@@ -1403,6 +1433,7 @@ function ChatsContent() {
   );
 
   const hasAnyThreads =
+    libraryResults.length > 0 ||
     threads.some((thread) => thread.archivedAt === null) ||
     allPendingTasks.length > 0 ||
     layout.settledCount > 0 ||
@@ -1419,6 +1450,7 @@ function ChatsContent() {
   }, [selectedThreadKey, threads]);
 
   const { title: emptyTitle, detail: emptyDetail } = listEmpty;
+  const showThreadEmpty = showThreadSearchEmptyState(threadSearch, libraryResults);
   const hiddenSettledCount = layout.hiddenSettledCount;
 
   // Chats stays mounted under a thread. Submit rows only when Chats is visible. A layout effect
@@ -1548,7 +1580,7 @@ function ChatsContent() {
         });
       }
     }
-    if (listRows.length === 0)
+    if (listRows.length === 0 && showThreadEmpty)
       listRows.push({
         type: "empty",
         key: "empty",
@@ -1566,7 +1598,14 @@ function ChatsContent() {
         },
       });
     }
-    const next: ListItem<Rows>[] = [...chips, ...listRows];
+    const next: ListItem<Rows>[] = [...chips];
+    if (libraryResults.length)
+      next.push({
+        type: "library",
+        key: "library",
+        data: { rows: libraryResults, hasThreads: includesThread },
+      });
+    next.push(...listRows);
     if (gap > 0) {
       const firstShelf = next.findIndex((row) => row.type === "shelf");
       if (firstShelf >= 0) {
@@ -1585,7 +1624,7 @@ function ChatsContent() {
       submittedJumpOrder.current = jumpHintByKey ? [...jumpHintByKey.keys()] : null;
       if (includesThread) markFirstThreadRowsSubmitted();
     };
-    if (changed && rows.itemCount > 0 && isListScrolling()) {
+    if (changed && !searching && rows.itemCount > 0 && isListScrolling()) {
       let cancelled = false;
       void waitForScrollIdle().then(() => {
         if (!cancelled) submit();
@@ -1598,6 +1637,9 @@ function ChatsContent() {
   }, [
     focused,
     hasAnyThreads,
+    libraryResults,
+    showThreadEmpty,
+    searching,
     environmentCount,
     rowChipsKey,
     rowChips,
@@ -1800,6 +1842,14 @@ function ChatsContent() {
           onActiveChange: setSearchOpen,
           field: searchField,
         }}
+        {...(libraryTarget
+          ? {
+              actions: {
+                items: [{ id: "library", title: m(msg("Library")), systemImage: "doc.text" }],
+                onSelect: () => openArtifactLibrary(libraryTarget),
+              },
+            }
+          : {})}
         {...(headerFilterGroups.length > 0 ? { filters: filterMenu(headerFilterGroups) } : {})}
         {...(Platform.OS === "android" && hasVisibleThreads && !selectionMode
           ? {

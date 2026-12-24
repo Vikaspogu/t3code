@@ -1,3 +1,4 @@
+import { SaveMessageButton } from "../library/SaveToLibrary.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -702,6 +703,11 @@ const AutomationMessage = memo(function AutomationMessage(props: {
             <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
               {formatMessageTime(message.createdAt)}
             </Text>
+            <SaveMessageButton
+              environmentId={threadRef.environmentId}
+              threadId={threadRef.threadId}
+              message={message}
+            />
             {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
           </View>
         ) : null}
@@ -884,6 +890,11 @@ const UserMessage = memo(function UserMessage(props: {
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
             {formatMessageTime(message.createdAt)}
           </Text>
+          <SaveMessageButton
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+            message={message}
+          />
           {copied.trim().length > 0 ? <CopyButton text={copied} /> : null}
         </View>
       </View>
@@ -950,6 +961,11 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={text} size={30} />
+          <SaveMessageButton
+            environmentId={threadRef.environmentId}
+            threadId={threadRef.threadId}
+            message={message}
+          />
           {canQuote && hasText ? (
             <Pressable
               onPress={() =>

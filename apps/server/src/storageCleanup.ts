@@ -78,6 +78,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
 
+const encodeThreadIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeCleanupThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
 );
@@ -1958,6 +1959,14 @@ const make = Effect.gen(function* () {
           const latestThreadIds = fresh
             ? latest.map((binding) => binding.threadId)
             : group.map((member) => member.id);
+          if (
+            latestThreadIds.length &&
+            (yield* sql`SELECT 1 FROM artifact_plan_versions WHERE
+            workspace_path IS NOT NULL AND thread_id IN (SELECT value FROM json_each(${encodeThreadIds(latestThreadIds)})) LIMIT 1`.pipe(
+              NodeSqliteClient.readOnly,
+            )).length
+          )
+            return waitForStop("Library save is pending");
           if (latestThreadIds.some((threadId) => pendingSettleScripts.has(threadId)))
             return waitForStop("settle script is queued");
           if (deleted) {

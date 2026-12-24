@@ -150,6 +150,8 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
+import { projectEnvironment } from "../../state/projects";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { ProjectsSettings } from "./ProjectsSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
@@ -486,6 +488,39 @@ describe("project settings permissions", () => {
       confirmed.resolve(true);
       await confirmed.promise;
     });
+    await expectProjectAccessDeniedToast("Failed to remove project");
+    expect(state.delete).not.toHaveBeenCalled();
+    expect(state.releaseUploads).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it("protects the whole group on cancel or loss of access during the kept-items warning", async () => {
+    setup();
+    using _preview = vi
+      .spyOn(projectEnvironment, "prepareRemoval")
+      .mockImplementation(async (_registry, _members, _supported, confirm) =>
+        (await confirm(["Capacity plan", "Cost report"])) ? () => ({}) : null,
+      );
+    await using _host = await render(<ConfirmDialogHost />);
+    await using screen = await mountPanel();
+    await userEvent.click(removeAll(screen));
+    expect(state.confirm).toHaveBeenCalledOnce();
+    const warning = page.getByRole("alertdialog");
+    await expect.element(warning).toMatchTextContent("Capacity plan");
+    await expect.element(warning).toMatchTextContent("Cost report");
+    await expect.element(warning.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(warning).not.toBeInTheDocument();
+    expect(state.delete).not.toHaveBeenCalled();
+
+    await userEvent.click(removeAll(screen));
+    await expect.element(warning).toBeVisible();
+    await grant(remoteId, AsyncResult.success(session([])));
+    await userEvent.keyboard("{Tab}");
+    await expect
+      .element(warning.getByRole("button", { name: "Delete kept items and remove project" }))
+      .toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await expectProjectAccessDeniedToast("Failed to remove project");
     expect(state.delete).not.toHaveBeenCalled();
     expect(state.releaseUploads).not.toHaveBeenCalled();

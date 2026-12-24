@@ -93,7 +93,10 @@ describe("Pi orchestration prompt section", () => {
       ],
     },
   ])("appends guidance $name", async ({ events }) => {
-    const bridge = await loadMcpBridge({ browserToolsAvailable: true });
+    const bridge = await loadMcpBridge({
+      browserToolsAvailable: true,
+      artifactLibraryEnabled: true,
+    });
     const hook = bridge.handlers.get("before_agent_start")!;
     for (const event of events) {
       const result = await hook(event, { ui: { notify: assert.fail } });
@@ -102,7 +105,14 @@ describe("Pi orchestration prompt section", () => {
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
       assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
       assert.include(result!.systemPrompt, "## T3 Code browser");
+      assert.include(result!.systemPrompt, "search_artifacts");
       const withoutBrowser = await loadMcpBridge();
+      assert.notInclude(
+        (await withoutBrowser.handlers.get("before_agent_start")!(event, {
+          ui: { notify: assert.fail },
+        }))!.systemPrompt,
+        "search_artifacts",
+      );
       assert.notInclude(
         (await withoutBrowser.handlers.get("before_agent_start")!(event, {
           ui: { notify: assert.fail },
@@ -115,6 +125,7 @@ describe("Pi orchestration prompt section", () => {
         { ui: { notify: assert.fail } },
       );
       assert.include(JSON.stringify(sections), "## T3 Code browser");
+      assert.include(JSON.stringify(sections), "search_artifacts");
     }
   });
 

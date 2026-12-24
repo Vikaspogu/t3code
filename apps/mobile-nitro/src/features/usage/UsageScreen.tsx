@@ -1,3 +1,4 @@
+import { artifactLibraryTarget } from "@t3tools/client-runtime/state/artifact-library";
 import { useAtomValue } from "@effect/atom-react";
 import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import { usageProgress } from "@t3tools/client-runtime/state/usage-progress";
@@ -36,6 +37,8 @@ import { useNavigation } from "nitro-ui-navigation";
 import { ListDataSource, List, type ListRenderers, Text, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { serverEnvironment } from "../../state/server.ts";
+import { openArtifactLibrary } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { useUsage } from "../../state/usage.ts";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
@@ -100,6 +103,7 @@ function useIsFocused(): boolean {
 export function UsageScreen() {
   const theme = useTheme();
   const m = useMessages();
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
   const windowOptions = WINDOW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const insets = useSafeArea("left", "right");
   const listBottomPadding = useListBottomPadding(18);
@@ -118,6 +122,13 @@ export function UsageScreen() {
   const isPast24Hours = windowDays === 1;
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
+  const libraryTarget = artifactLibraryTarget(
+    useAtomValue(
+      serverEnvironment.artifactLibrary.enabledEnvironmentIdsAtom(
+        selectedEnvironmentIds === null ? [...configs.keys()] : [...selectedEnvironmentIds],
+      ),
+    ),
+  );
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(),
   );
@@ -424,6 +435,14 @@ export function UsageScreen() {
       <NavigationBar
         title={{ text: m(msg({ context: "screen title" })`Usage`) }}
         railCompose
+        {...(libraryTarget
+          ? {
+              actions: {
+                items: [{ id: "library", title: m(msg("Library")), systemImage: "doc.text" }],
+                onSelect: () => openArtifactLibrary(libraryTarget),
+              },
+            }
+          : {})}
         {...(filters.length > 0 ? { filters: filterMenu(filters) } : {})}
       />
       <List

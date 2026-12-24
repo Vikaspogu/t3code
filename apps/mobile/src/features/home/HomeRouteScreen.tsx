@@ -17,6 +17,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-selection";
 import { useRememberThreadSearch } from "./useThreadSearchHistory";
 
+import { useOpenLibrary } from "../library/useOpenLibrary";
 import { useProjects } from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
@@ -182,8 +183,13 @@ export function HomeRouteScreen() {
       })),
     [projectScopes, threads],
   );
-  const selectedProjectKey =
-    resolveHomeProjectFilterScope(projectScopes, projects, listOptions)?.key ?? null;
+  const selectedProjectScope = resolveHomeProjectFilterScope(projectScopes, projects, listOptions);
+  const selectedProjectKey = selectedProjectScope?.key ?? null;
+  const { openLibrary, libraryEnvironmentId } = useOpenLibrary([...availableEnvironmentIds], {
+    environmentId: selectedEnvironmentId,
+    projects: selectedProjectScope?.projectRefs,
+    threadKey: nativePrimaryColumn?.selectedThreadKey ?? null,
+  });
   const selectionResetKey = `${selectedEnvironmentId ?? "all"}:${selectedProjectKey ?? "all"}:${searchQuery.trim()}`;
   const [lastSelectionResetKey, setLastSelectionResetKey] = useState(selectionResetKey);
   const resetSelection = lastSelectionResetKey !== selectionResetKey;
@@ -227,6 +233,7 @@ export function HomeRouteScreen() {
               selectedEnvironmentId,
               selectedProjectKey,
               onEnvironmentChange: setSelectedEnvironmentId,
+              onOpenLibrary: openLibrary,
               onProjectChange: setSelectedProjectKey,
               ...(hasSelectableThreads && !effectiveSelection.active
                 ? { onSelectThreads: () => setSelection(enterThreadSelection()) }
@@ -282,6 +289,7 @@ export function HomeRouteScreen() {
         projects={projects}
         projectSortOrder={listOptions.projectSortOrder}
         searchActive={searchActive}
+        libraryEnvironmentId={libraryEnvironmentId}
         searchQuery={searchQuery}
         selectedEnvironmentId={selectedEnvironmentId}
         selectedProjectKey={selectedProjectKey}

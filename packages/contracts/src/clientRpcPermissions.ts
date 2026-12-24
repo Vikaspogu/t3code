@@ -3,6 +3,7 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -17,9 +18,17 @@ import { OpenItemStartWorkInput } from "./openItems.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { requiredScopesForServerSettingsPatch } from "./settings.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.projectsPreviewRemoval]: AuthOrchestrationOperateScope,
+  [WS_METHODS.artifactLibraryList]: AuthOrchestrationReadScope,
+  [WS_METHODS.artifactLibraryRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.artifactLibrarySave]: AuthOrchestrationOperateScope,
+  [WS_METHODS.artifactLibraryManage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.artifactLibraryRetry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.artifactLibraryRemoval]: AuthOrchestrationReadScope,
   [WS_METHODS.orbitVoiceStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.orbitVoiceSubmit]: AuthOrchestrationOperateScope,
   [WS_METHODS.orbitVoiceEnd]: AuthOrchestrationOperateScope,
@@ -145,11 +154,32 @@ const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThread
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
 const decodeOpenItemWork = Schema.decodeUnknownSync(OpenItemStartWorkInput);
+const savesWorkspaceFile = Schema.is(
+  Schema.Struct({ source: Schema.Struct({ kind: Schema.Literal("workspace") }) }),
+);
+const updatesLibrary = Schema.is(
+  Schema.Struct({ patch: Schema.Struct({ enableArtifactLibrary: Schema.Boolean }) }),
+);
 
 export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.artifactLibrarySave ||
+    method === WS_METHODS.artifactLibraryManage ||
+    method === WS_METHODS.artifactLibraryRetry
+  ) {
+    return method === WS_METHODS.artifactLibrarySave && savesWorkspaceFile(input)
+      ? [AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthFilesystemReadScope]
+      : [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.projectsPreviewRemoval) {
+    return [AuthOrchestrationOperateScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.serverUpdateSettings && updatesLibrary(input)) {
+    return requiredScopesForServerSettingsPatch(input.patch);
+  }
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

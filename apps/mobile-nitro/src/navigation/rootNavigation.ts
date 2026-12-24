@@ -1,3 +1,4 @@
+import type { ArtifactLibraryTarget } from "@t3tools/client-runtime/state/artifact-library";
 import { useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -25,7 +26,7 @@ import {
 } from "../features/prompt-links/threadPromptLink.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
-import type { TabRoutes } from "../routes.ts";
+import type { DetailRoutes, TabRoutes } from "../routes.ts";
 import { environmentCatalog, environmentPresentations } from "../state/environments.ts";
 import { beginNewChat } from "../state/newChat.ts";
 import { appAtomRegistry } from "../state/registry.ts";
@@ -252,6 +253,16 @@ export function openScheduledTask(environmentId: EnvironmentId, taskId: Schedule
       routeParams(route).environmentId === environmentId &&
       routeParams(route).taskId === taskId,
   );
+}
+
+export function openArtifactLibrary(target: ArtifactLibraryTarget): void {
+  const active = activeTabEntry();
+  if (active) openTabDetail(active.name, "Library", target);
+}
+
+export function openArtifactLibraryPreview(target: DetailRoutes["LibraryPreview"]): void {
+  const active = activeTabEntry();
+  if (active) openTabDetail(active.name, "LibraryPreview", target);
 }
 
 /** Pushes a drill-in detail screen onto `tab`'s stack (used by Command Palette and global shortcuts). */

@@ -1,4 +1,4 @@
-import { type ProjectMutation } from "@t3tools/contracts";
+import { type AuthSessionId, type ProjectMutation } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import { type ProjectCloneTracker } from "./ProjectCloneTracker.ts";
@@ -9,6 +9,7 @@ type ProjectMutations = Pick<ProjectService["Service"], "create" | "delete" | "u
 export const projectMutationOperation = Effect.fn("projectMutationOperation")(function* (
   projects: ProjectMutations,
   mutation: ProjectMutation,
+  sessionId?: AuthSessionId,
 ) {
   switch (mutation.type) {
     case "project.create":
@@ -60,6 +61,10 @@ export const projectMutationOperation = Effect.fn("projectMutationOperation")(fu
       return yield* projects.delete({
         commandId: mutation.commandId,
         projectId: mutation.projectId,
+        ...(sessionId === undefined ? {} : { sessionId }),
+        ...(mutation.keptItemsConfirmation === undefined
+          ? {}
+          : { keptItemsConfirmation: mutation.keptItemsConfirmation }),
         ...(mutation.force === undefined ? {} : { force: mutation.force }),
         ...(mutation.expectedThreadIds === undefined
           ? {}
@@ -76,10 +81,11 @@ export const mutateProjectWithClone = Effect.fn("mutateProjectWithClone")(functi
   projects: ProjectMutations,
   clones: Pick<ProjectCloneTracker["Service"], "discard">,
   mutation: ProjectMutation,
+  sessionId?: AuthSessionId,
 ) {
   if (mutation.type !== "project.delete")
     return yield* projectMutationOperation(projects, mutation);
-  return yield* projectMutationOperation(projects, mutation).pipe(
+  return yield* projectMutationOperation(projects, mutation, sessionId).pipe(
     Effect.tap(() => clones.discard(mutation.projectId)),
     Effect.uninterruptible,
   );

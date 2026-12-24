@@ -847,6 +847,9 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       orchestration +
       "\n\n" +
       piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
+      (env(piMcpConfig.ARTIFACT_LIBRARY_ENV) === "1"
+        ? "\n\n" + piMcpConfig.ARTIFACT_LIBRARY_INSTRUCTIONS
+        : "") +
       (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
     const sections = event.systemPromptOptions?.sections;
     if (

@@ -49,6 +49,10 @@ const DEFINITIONS = [
     capabilities: { details: "tooltip", expanded: "none", defaultDraftView: "compact" },
   },
   {
+    kind: "artifact",
+    capabilities: { details: "none", expanded: "none", defaultDraftView: "compact" },
+  },
+  {
     kind: "environment",
     capabilities: { details: "tooltip", expanded: "none", defaultDraftView: "compact" },
   },

@@ -297,7 +297,7 @@ export function createAssetEnvironmentAtoms<R, E>(
       .pipe(Effect.catchCause((cause) => Effect.failCause(Cause.map(cause, () => error))));
     return { ...asset, relativeUrl: new URL(asset.relativeUrl, local.httpBaseUrl).href };
   });
-  const createUrl = createEnvironmentQueryAtomFamily(runtime, {
+  const cachedUrl = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:assets:create-url",
     execute,
     // Each mint signs a new URL, so a remounted reader reuses its URL until renewal is due.
@@ -307,6 +307,17 @@ export function createAssetEnvironmentAtoms<R, E>(
     refreshTrigger: ({ input }) =>
       input.resource._tag === "media-file" ? localMediaEnvironment : undefined,
   });
+  // A Library URL expires with the server switch or caller session, including
+  // a disable and re-enable between visits to the same revision.
+  const libraryUrl = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:assets:artifact-version",
+    execute,
+    idleTtlMs: 0,
+    staleTimeMs: 0,
+    refreshIntervalMs: ASSET_URL_REFRESH_INTERVAL_MS,
+  });
+  const createUrl = (target: Parameters<typeof cachedUrl>[0]) =>
+    target.input.resource._tag === "artifact-version" ? libraryUrl(target) : cachedUrl(target);
   const createUrlsFamily = Atom.family((key: string) => {
     const [environmentId, resources] = parseAssetCollectionKey(key);
     return Atom.make((get) =>

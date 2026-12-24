@@ -1,3 +1,5 @@
+import { artifactLibraryWorkspaceSource } from "@t3tools/client-runtime/state/artifact-library";
+import { useSaveToLibrary } from "../library/SaveToLibrary";
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -967,6 +969,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     </>
   );
 
+  const save = useSaveToLibrary(
+    environmentId,
+    threadId,
+    canReadFiles && !directoryPath ? artifactLibraryWorkspaceSource(cwd, relativePath) : null,
+  );
   const fileMenuActions = (() => {
     if (relativePath === null) return [];
     const canToggleMode = canPreview && !isImageFile && !isVideoFile && !isAudioFile && !isEpubFile;
@@ -1009,6 +1016,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setTextSelectionPath(selectingText ? null : relativePath),
           } as const)
         : null,
+      save ? { ...save, inline: false } : null,
       ...(mediaSource
         ? mediaActions.actions
             .filter(({ id }) => id !== "open-file")

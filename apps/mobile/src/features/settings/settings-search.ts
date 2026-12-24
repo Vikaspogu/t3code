@@ -148,6 +148,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`pinned projects`,
   ],
   SettingsOrganization: [
+    msg("Enable Artifact Library"),
     msg({ context: "settings search keyword" })`language`,
     msg({ context: "settings search keyword" })`locale`,
     msg({ context: "settings search keyword" })`translation`,

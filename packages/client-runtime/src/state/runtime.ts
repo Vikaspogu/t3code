@@ -632,7 +632,7 @@ const refreshOnSignalWhileRead =
     );
   };
 
-const refreshEveryUntilFinal =
+export const refreshEveryUntilFinal =
   <V>(intervalMs: number, isFinal: (value: V) => boolean) =>
   <A extends V>(self: Atom.Atom<A>): Atom.Atom<A> =>
     Atom.transform(

@@ -93,7 +93,8 @@ export function observeAssistantCitationCommentSource({
 }
 
 export interface AssistantCitationRequest {
-  citation: AssistantCitation;
+  command?: boolean;
+  citation: AssistantCitation | Pick<AssistantCitation, "environmentId" | "threadId" | "messageId">;
   key: string;
 }
 
@@ -178,7 +179,8 @@ function observeAssistantCitationSource(
     const state = list.getState();
     const index = state.indexByKey(itemKey);
     if (index === undefined || !(state.sizeAtIndex(index) > 0)) return;
-    const range = resolveAssistantCitationRange(root, request.citation);
+    const range =
+      "text" in request.citation ? resolveAssistantCitationRange(root, request.citation) : null;
     const rect = (range ?? root).getBoundingClientRect();
     if (rect.height <= 0 || scrollNode.clientHeight <= 0) {
       clear();
@@ -223,11 +225,19 @@ function observeAssistantCitationSource(
       const active = root.ownerDocument.activeElement;
       if (
         !(active instanceof HTMLElement) ||
-        !(active.isContentEditable || active.matches("input, textarea, select"))
+        !(active.isContentEditable || active.matches("input, textarea, select")) ||
+        (!("text" in request.citation) &&
+          active.matches('[data-composer-rich-text="true"]') &&
+          !active.textContent?.trim())
       ) {
         root.focus({ preventScroll: true });
       }
-      if (!range) {
+      if (!("text" in request.citation) && !reducedMotion) {
+        root.animate([{ backgroundColor: "var(--accent)" }, { backgroundColor: "transparent" }], {
+          duration: CITATION_HIGHLIGHT_HOLD_MS,
+          easing: "ease-out",
+        });
+      } else if (!range && "text" in request.citation) {
         toastManager.add({
           type: "warning",
           title: m(msg("The quoted text has changed")),

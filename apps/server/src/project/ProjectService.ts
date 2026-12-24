@@ -1,5 +1,9 @@
 import {
+  type AuthSessionId,
   CommandId,
+  PROJECT_REMOVAL_PAGE_SIZE,
+  type ProjectRemovalPreview,
+  type ProjectRemovalPreviewInput,
   isListedThreadLineage,
   type OrchestrationProjectShell,
   PROJECT_TRACKED_FOLDERS_MAX,
@@ -12,6 +16,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -26,7 +31,10 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import { isProcessAlive } from "../serverRuntimeState.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -73,6 +81,8 @@ export interface ProjectUpdateInput extends ProjectUpdatePayload {
 export interface ProjectBootstrapInput extends ProjectCreateInput {}
 
 export interface ProjectDeleteInput {
+  readonly sessionId?: AuthSessionId;
+  readonly keptItemsConfirmation?: string;
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   readonly force?: boolean;
@@ -114,7 +124,11 @@ export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyErro
 /** A change the project's rules refuse, such as an invalid script ID: the caller's input is wrong, nothing failed. */
 export class ProjectInvalidError extends Schema.TaggedError<ProjectInvalidError>()(
   "ProjectInvalidError",
-  { projectId: ProjectId, detail: Schema.String },
+  {
+    projectId: ProjectId,
+    detail: Schema.String,
+    code: Schema.optionalKey(Schema.Literal("kept_items_confirmation_required")),
+  },
 ) {
   override get message(): string {
     return this.detail;
@@ -149,6 +163,8 @@ export type ProjectServiceError =
   | ProjectInvalidError
   | ProjectOperationError;
 
+const isRemovalRefusal = Schema.is(Schema.Union([ProjectInvalidError, ProjectNotFoundError]));
+
 export class ProjectService extends Context.Service<
   ProjectService,
   {
@@ -169,6 +185,10 @@ export class ProjectService extends Context.Service<
       readonly workspaceRoot: string;
       readonly subdirectory: string | null;
     }) => Effect.Effect<Project, ProjectServiceError>;
+    readonly previewRemoval: (
+      input: ProjectRemovalPreviewInput,
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<ProjectRemovalPreview, ProjectServiceError>;
     readonly delete: (input: ProjectDeleteInput) => Effect.Effect<Project, ProjectServiceError>;
     readonly getById: (
       projectId: ProjectId,
@@ -210,6 +230,8 @@ const FOLDER_SYNC_INTERVAL_MS = 30_000;
 
 export const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
   const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const threadProjections = yield* ProjectionStore.ProjectionStoreV2;
@@ -956,6 +978,176 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // The service belongs to one environment. A restart invalidates every uncommitted preview.
+  const previews = new Map<
+    string,
+    {
+      projectId: ProjectId;
+      sessionId: AuthSessionId;
+      commandId: CommandId;
+      revisions: string;
+      expires: number;
+      nextOffset: number | null;
+    }
+  >();
+  const confirmationRequired = (projectId: ProjectId) =>
+    new ProjectInvalidError({
+      projectId,
+      code: "kept_items_confirmation_required",
+      detail:
+        "Permanently kept artifacts require a separate confirmation in Project Settings. Review them and try again.",
+    });
+  const removalInProgress = (projectId: ProjectId) =>
+    new ProjectInvalidError({
+      projectId,
+      detail: "Project removal is already in progress.",
+    });
+  const removalError = (cause: unknown) =>
+    isRemovalRefusal(cause)
+      ? cause
+      : new ProjectOperationError({ operation: "read-project", cause });
+
+  // An interrupted server may leave a reservation, but a CLI process can also be
+  // using this database. Only reclaim the row if its owner is no longer running.
+  const processStart = Math.floor(performance.timeOrigin);
+  yield* Effect.gen(function* () {
+    const owners = yield* sql<{ pid: number; started: number }>`
+      SELECT DISTINCT owner_pid AS pid, owner_started_at AS started FROM artifact_project_removal
+    `;
+    for (const { pid, started } of owners) {
+      if (pid === process.pid ? started < processStart : !isProcessAlive(pid))
+        yield* sql`DELETE FROM artifact_project_removal WHERE owner_pid=${pid} AND owner_started_at=${started}`;
+    }
+  }).pipe(
+    Effect.catch(() => Effect.logWarning("Project removal reservations could not be checked.")),
+  );
+
+  const keptRevisions = Effect.fn("ProjectService.keptRevisions")(function* (projectId: ProjectId) {
+    const [project] = yield* sql`
+      SELECT 1 FROM projection_projects
+      WHERE project_id=${projectId} AND deleted_at IS NULL
+    `;
+    if (!project) return yield* new ProjectNotFoundError({ projectId });
+    const [pending] = yield* sql`
+      SELECT 1 FROM artifact_plan_versions WHERE project_id=${projectId}
+        AND (keep_pending=1 OR (workspace_path IS NOT NULL AND save_state <> 'saved')) LIMIT 1
+    `;
+    if (pending)
+      return yield* new ProjectInvalidError({
+        projectId,
+        detail: "Finish or cancel pending Library saves before removing this project.",
+      });
+    // Row IDs are immutable and never reused. Bind every revision, including older
+    // ones whose artifact title and latest version would look unchanged.
+    const [kept] = yield* sql<{ revisions: string | null; hidden: number }>`
+      SELECT group_concat(json_array(v.row_id,v.artifact_id,v.version,v.title,v.digest) ORDER BY v.row_id) AS revisions,
+        count(*) FILTER (WHERE v.detached=0 AND
+          (threads.thread_id IS NULL OR threads.project_id <> v.project_id OR threads.deleted_at IS NOT NULL)) AS hidden
+      FROM artifact_plan_versions v
+      LEFT JOIN orchestration_v2_projection_threads threads ON v.thread_id=threads.thread_id
+      WHERE v.project_id=${projectId} AND v.kept=1
+    `;
+    if (!kept || kept.hidden) return yield* confirmationRequired(projectId);
+    // Keep a fixed-size fingerprint per outstanding dialog, even for long histories.
+    return kept.revisions ? fileContentRevision(kept.revisions) : "";
+  });
+
+  const previewRemoval: ProjectService["Service"]["previewRemoval"] = Effect.fn(
+    "ProjectService.previewRemoval",
+  )(
+    function* (input: ProjectRemovalPreviewInput, sessionId: AuthSessionId) {
+      const { projectId, offset = 0 } = input;
+      const now = yield* Clock.currentTimeMillis;
+      const [removing] =
+        yield* sql`SELECT 1 FROM artifact_project_removal WHERE project_id=${projectId}`;
+      if (removing) return yield* removalInProgress(projectId);
+      const revisions = yield* keptRevisions(projectId);
+      const key = input.keptItemsConfirmation ?? (yield* random.uuidV4());
+      let preview = previews.get(key);
+      if (input.keptItemsConfirmation === undefined) {
+        if (offset !== 0) return yield* confirmationRequired(projectId);
+        for (const [id, value] of previews) {
+          if (value.expires <= now || previews.size >= 256) previews.delete(id);
+        }
+        preview = {
+          projectId,
+          sessionId,
+          commandId: CommandId.make(yield* random.uuidV4()),
+          revisions,
+          expires: now + 5 * 60_000,
+          nextOffset: 0,
+        };
+      }
+      if (
+        !preview ||
+        preview.sessionId !== sessionId ||
+        preview.projectId !== projectId ||
+        preview.expires <= now ||
+        preview.revisions !== revisions ||
+        (preview.nextOffset ?? 0) !== offset
+      )
+        return yield* confirmationRequired(projectId);
+      if (preview.nextOffset === null) {
+        return {
+          commandId: preview.commandId,
+          keptItemsConfirmation: key,
+          titles: [],
+          nextOffset: null,
+        };
+      }
+      const rows = yield* sql<{ title: string }>`
+        SELECT v.title FROM artifact_plan_versions v WHERE v.project_id=${projectId} AND v.kept=1
+          AND NOT EXISTS (SELECT 1 FROM artifact_plan_versions later
+            WHERE later.project_id=v.project_id AND later.artifact_id=v.artifact_id
+              AND later.kept=1 AND later.version>v.version)
+        ORDER BY v.artifact_id LIMIT ${PROJECT_REMOVAL_PAGE_SIZE + 1} OFFSET ${offset}
+      `;
+      const titles = rows.slice(0, PROJECT_REMOVAL_PAGE_SIZE).map(({ title }) => title);
+      preview.nextOffset = rows.length > PROJECT_REMOVAL_PAGE_SIZE ? offset + titles.length : null;
+      previews.set(key, preview);
+      return {
+        commandId: preview.commandId,
+        keptItemsConfirmation: key,
+        titles,
+        nextOffset: preview.nextOffset,
+      };
+    },
+    sql.withTransaction,
+    Effect.mapError(removalError),
+  );
+
+  const reserveRemoval = Effect.fn("ProjectService.reserveRemoval")(
+    function* (input: ProjectDeleteInput) {
+      const { projectId, keptItemsConfirmation: key } = input;
+      const [claim] = yield* sql`
+        INSERT INTO artifact_project_removal(project_id,owner_pid,owner_started_at)
+        VALUES (${projectId},${process.pid},${processStart})
+        ON CONFLICT DO NOTHING RETURNING project_id
+      `;
+      if (!claim) return yield* removalInProgress(projectId);
+      const revisions = yield* keptRevisions(projectId);
+      if (!key) {
+        if (revisions) return yield* confirmationRequired(projectId);
+        return;
+      }
+      const preview = previews.get(key);
+      if (
+        !preview ||
+        preview.nextOffset !== null ||
+        preview.sessionId !== input.sessionId ||
+        preview.projectId !== projectId ||
+        preview.commandId !== input.commandId ||
+        preview.revisions !== revisions ||
+        preview.expires <= (yield* Clock.currentTimeMillis)
+      ) {
+        return yield* confirmationRequired(projectId);
+      }
+      previews.delete(key);
+    },
+    sql.withTransaction,
+    Effect.mapError(removalError),
+  );
+
   const deleteProject: ProjectService["Service"]["delete"] = Effect.fn("ProjectService.delete")(
     function* (input) {
       const { projectId } = input;
@@ -966,12 +1158,18 @@ export const make = Effect.gen(function* () {
       }
 
       const isFirstDelete = existing.value.deletedAt === null;
+      const finish = commit({ type: "project.delete", commandId: input.commandId, projectId });
       if (isFirstDelete) {
-        yield* deleteChildThreads(input);
-      }
-      yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
-      if (isFirstDelete) {
+        yield* Effect.acquireUseRelease(
+          reserveRemoval(input),
+          () => deleteChildThreads(input).pipe(Effect.andThen(finish)),
+          () =>
+            sql`DELETE FROM artifact_project_removal WHERE project_id=${projectId}
+              AND owner_pid=${process.pid} AND owner_started_at=${processStart}`.pipe(Effect.orDie),
+        );
         yield* clearProjectSettingsOverrides(projectId);
+      } else {
+        yield* finish;
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);
@@ -1056,6 +1254,7 @@ export const make = Effect.gen(function* () {
     bootstrap,
     update,
     finishClone,
+    previewRemoval,
     delete: deleteProject,
     getById,
     getByWorkspaceRoot,

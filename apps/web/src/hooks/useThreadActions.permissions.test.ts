@@ -7,13 +7,14 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { useRightPanelStore } from "../rightPanelStore";
+import { serverEnvironment } from "../state/server";
 import {
   readThreadDetailsExpanded,
   removeThreadDetailsExpanded,
@@ -55,6 +56,7 @@ const state = vi.hoisted(() => ({
   requests: [] as { action: string; environmentId: string; input: { threadId?: string } }[],
   localEffects: [] as string[],
   confirm: vi.fn<(message: string) => Promise<boolean>>(),
+  confirmThreadDelete: true,
   toasts: [] as string[],
   afterRequest: undefined as ((action: string) => void) | undefined,
   onArchivedSnapshotRead: undefined as (() => void) | undefined,
@@ -80,7 +82,10 @@ vi.mock("@tanstack/react-router", () => ({
   }),
 }));
 vi.mock("../state/session", () => ({
-  environmentSession: { sessionStateAtom: "session" },
+  environmentSession: {
+    sessionStateAtom: "session",
+    initialConfigValueAtom: () => Atom.make(null),
+  },
   readEnvironmentScope: (environmentId: string, scope: string) =>
     state.scopes.get(environmentId)?.has(scope) === true,
   readEnvironmentScopeDenied: (environmentId: string, scope: string) =>
@@ -236,7 +241,7 @@ vi.mock("./useSettings", () => ({
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       sidebarThreadSortOrder: "createdAt",
-      confirmThreadDelete: true,
+      confirmThreadDelete: state.confirmThreadDelete,
       confirmThreadUnpin: true,
     }),
 }));
@@ -363,6 +368,7 @@ beforeEach(() => {
   state.requests = [];
   state.localEffects = [];
   state.confirm.mockReset().mockResolvedValue(true);
+  state.confirmThreadDelete = true;
   state.toasts = [];
   state.afterRequest = undefined;
   state.onArchivedSnapshotRead = undefined;
@@ -403,6 +409,32 @@ describe("thread action permissions", () => {
     await useThreadActions().confirmAndDeleteThread(target, "Archived release notes");
     expect(state.confirm).toHaveBeenCalledWith(
       expect.stringContaining('Delete thread "Archived release notes"?'),
+      { variant: "destructive" },
+    );
+    expect(state.requests).toEqual([]);
+  });
+
+  it("protects saved items even when ordinary thread deletion prompts are off", async () => {
+    state.confirmThreadDelete = false;
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    state.confirm.mockResolvedValue(false);
+    using summary = vi
+      .spyOn(serverEnvironment.artifactLibrary, "removalSummary")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ pending: 1, removed: 0, kept: 0 })
+      .mockResolvedValueOnce({ pending: 0, removed: 2, kept: 1 });
+    const actions = useThreadActions();
+    await actions.confirmAndDeleteThread(target);
+    await actions.confirmAndDeleteThread(target);
+    expect(state.toasts).toEqual([
+      "Could not check the Library. Try again.",
+      "Retry or cancel pending saves in the Library before deleting this thread.",
+    ]);
+    expect(state.confirm).not.toHaveBeenCalled();
+    await actions.confirmAndDeleteThread(target);
+    expect(summary).toHaveBeenCalledTimes(3);
+    expect(state.confirm).toHaveBeenCalledWith(
+      expect.stringContaining("Library items to remove (2) and keep (1)."),
       { variant: "destructive" },
     );
     expect(state.requests).toEqual([]);

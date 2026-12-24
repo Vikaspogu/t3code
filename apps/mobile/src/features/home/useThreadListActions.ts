@@ -1,3 +1,4 @@
+import { threadRemovalNotice } from "../library/removal";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -255,19 +256,21 @@ function useThreadActionExecutor(
 }
 
 // Hookless use* functions skip compilation, leaving their returned handlers unstable.
-function confirmThreadDeletion(
+async function confirmThreadDeletion(
   m: M,
   executeAction: (action: ThreadListAction, thread: EnvironmentThreadShell) => Promise<boolean>,
   thread: EnvironmentThreadShell,
 ) {
   if (!checkThreadOperationPermission(m, thread, actionFailureTitle(m, "delete"))) return;
+  const notice = await threadRemovalNotice(m, [thread]);
+  if (notice === null) return;
   const title = m(msg("Delete thread?"));
   const message = m(
     msg`“${{ title: thread.title }}” will be permanently deleted, including its terminal history.`,
   );
   Dialog.confirm({
     title,
-    message,
+    message: message + notice,
     confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
     destructive: true,
     onConfirm: () => {
@@ -278,7 +281,7 @@ function confirmThreadDeletion(
 
 export function useThreadListActions(): {
   readonly archiveThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
-  readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => void;
+  readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => Promise<void>;
   readonly settleThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly snoozeThread: (thread: EnvironmentThreadShell, snoozedUntil: string) => Promise<boolean>;
   readonly unsnoozeThread: (thread: EnvironmentThreadShell) => Promise<boolean>;
@@ -314,7 +317,7 @@ export function useThreadListActions(): {
     threads: ReadonlyArray<EnvironmentThreadShell>,
     onDeleted?: (deletedKeys: ReadonlySet<string>) => void,
     onSettled?: (deletedKeys: ReadonlySet<string>) => void,
-  ) => void;
+  ) => Promise<void>;
 } {
   const m = useMessages();
   const executeAction = useThreadActionExecutor();
@@ -1647,7 +1650,7 @@ export function useThreadListActions(): {
     return succeededCount;
   };
 
-  const confirmDeleteThreads = (
+  const confirmDeleteThreads = async (
     inputThreads: ReadonlyArray<EnvironmentThreadShell>,
     onDeleted?: (deletedKeys: ReadonlySet<string>) => void,
     onSettled?: (deletedKeys: ReadonlySet<string>) => void,
@@ -1673,6 +1676,12 @@ export function useThreadListActions(): {
     let confirmRunning = false;
     const count = targets.length;
     const only = count === 1 ? targets[0]! : null;
+    const notice = await threadRemovalNotice(m, targets);
+    if (notice === null) {
+      bulkDeleteInFlight.current = false;
+      onSettled?.(new Set());
+      return;
+    }
     Dialog.confirm({
       title:
         only !== null
@@ -1687,7 +1696,7 @@ export function useThreadListActions(): {
               )}`,
             ),
       message:
-        only !== null
+        (only !== null
           ? m(
               msg`“${{ title: only.title }}” will be permanently deleted, including its terminal history.`,
             )
@@ -1699,7 +1708,7 @@ export function useThreadListActions(): {
                   other: part`These ${{ count }} threads will be permanently deleted, including their terminal history.`,
                 },
               )}`,
-            ),
+            )) + notice,
       confirmText: m(msg({ context: "verb, confirms deleting a thread" })`Delete`),
       destructive: true,
       onCancel: () => {
@@ -1825,7 +1834,7 @@ export function useArchivedThreadListActions(
   onCompleted: (thread: EnvironmentThreadShell) => void,
 ): {
   readonly unarchiveThread: (thread: EnvironmentThreadShell) => void;
-  readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => void;
+  readonly confirmDeleteThread: (thread: EnvironmentThreadShell) => Promise<void>;
 } {
   const m = useMessages();
   const handleCompleted = (_action: ThreadListAction, thread: EnvironmentThreadShell) => {

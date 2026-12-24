@@ -1,6 +1,7 @@
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
+  type ArtifactLibraryRemovalResult,
   AuthOrchestrationOperateScope,
   EnvironmentId,
   ProjectId,
@@ -32,7 +33,8 @@ const state = vi.hoisted(() => ({
     environmentId: string;
     input: { threadId: string; orderKey?: string; snoozedUntil?: string; reason?: string };
   }[],
-  dialogs: [] as { onConfirm: () => void; onCancel?: () => void }[],
+  removal: null as ArtifactLibraryRemovalResult | null,
+  dialogs: [] as { message: string; onConfirm: () => void; onCancel?: () => void }[],
   alerts: [] as {
     title: string;
     buttons?: { text: string; onPress?: () => void }[];
@@ -66,7 +68,7 @@ vi.mock("expo-haptics", () => ({
 vi.mock("../../components/ui/Dialog", () => ({
   alert: (title: string, _message: string, buttons?: { text: string; onPress?: () => void }[]) =>
     state.alerts.push({ title, buttons }),
-  confirm: (dialog: { onConfirm: () => void; onCancel?: () => void }) => state.dialogs.push(dialog),
+  confirm: (dialog: (typeof state.dialogs)[number]) => state.dialogs.push(dialog),
 }));
 vi.mock("../archive/useArchivedThreadSnapshots", () => ({
   refreshArchivedThreadsForEnvironment: (environmentId: string) => {
@@ -87,7 +89,9 @@ vi.mock("../../state/presentation", () => ({
   connectedEnvironmentIdsAtom: "connected-environments",
   threadListEnvironmentsAtom: "thread-list-environments",
 }));
+vi.mock("../../state/projects", () => ({ projectEnvironment: {} }));
 vi.mock("../../state/server", () => ({
+  serverEnvironment: { artifactLibrary: { removalSummary: async () => state.removal } },
   environmentServerConfigsAtom: "server-configs",
 }));
 vi.mock("../../state/atom-registry", async () => {
@@ -246,6 +250,7 @@ const mutationCases = [
 ] as const;
 
 beforeEach(() => {
+  state.removal = { removed: 0, kept: 0, pending: 0 };
   state.connectedEnvironmentIds = [primaryEnvironmentId, otherEnvironmentId];
   state.failedAction = null;
   state.failedMessage = "Server rejected action";
@@ -285,10 +290,28 @@ describe("thread list operation permissions", () => {
     expect(state.requests).toEqual([]);
   });
 
+  it("blocks deletion until pending Library saves clear and previews what will be kept", async () => {
+    const actions = useThreadListActions();
+    const thread = makeThread();
+    state.removal = { removed: 3, kept: 2, pending: 1 };
+    await actions.confirmDeleteThreads([thread]);
+    expect(state.dialogs).toEqual([]);
+    expect(state.alerts.at(-1)?.title).toBe("Could not delete thread");
+    state.removal = null;
+    await actions.confirmDeleteThread(thread);
+    expect(state.dialogs).toEqual([]);
+    expect(state.requests).toEqual([]);
+    state.removal = { removed: 3, kept: 2, pending: 0 };
+    await actions.confirmDeleteThreads([thread]);
+    expect(state.dialogs[0]?.message).toContain("The Library will remove 3 and keep 2.");
+    state.dialogs[0]?.onCancel?.();
+    expect(state.requests).toEqual([]);
+  });
+
   it("rechecks permission after a retained delete confirmation, then clears the draft", async () => {
     const draft = { text: "unsent", attachments: [] };
     appAtomRegistry.set(composerDraftsAtom, { "primary:thread": draft, "primary:other": draft });
-    useThreadListActions().confirmDeleteThread(makeThread());
+    await useThreadListActions().confirmDeleteThread(makeThread());
     const confirm = state.dialogs[0]?.onConfirm;
     expect(confirm).toBeTypeOf("function");
     state.scopes.get(primaryEnvironmentId)!.clear();
@@ -596,7 +619,7 @@ describe("bulk thread actions", () => {
       resolvePartialSettled = resolve;
     });
     let partialDeleted: ReadonlySet<string> | undefined;
-    actions.confirmDeleteThreads(
+    await actions.confirmDeleteThreads(
       [first, second],
       (keys) => {
         partialDeleted = keys;
@@ -630,7 +653,9 @@ describe("bulk thread actions", () => {
     const deniedSettled = new Promise<ReadonlySet<string>>((resolve) => {
       resolveDeniedSettled = resolve;
     });
-    actions.confirmDeleteThreads([retryTarget], undefined, (keys) => resolveDeniedSettled?.(keys));
+    await actions.confirmDeleteThreads([retryTarget], undefined, (keys) =>
+      resolveDeniedSettled?.(keys),
+    );
     const deniedDialog = state.dialogs.at(-1);
     state.scopes.get(primaryEnvironmentId)!.clear();
     deniedDialog!.onConfirm();
@@ -642,7 +667,9 @@ describe("bulk thread actions", () => {
     const retrySettled = new Promise<ReadonlySet<string>>((resolve) => {
       resolveRetrySettled = resolve;
     });
-    actions.confirmDeleteThreads([retryTarget], undefined, (keys) => resolveRetrySettled?.(keys));
+    await actions.confirmDeleteThreads([retryTarget], undefined, (keys) =>
+      resolveRetrySettled?.(keys),
+    );
     const retryDialog = state.dialogs.at(-1);
     expect(retryDialog).not.toBe(deniedDialog);
     retryDialog!.onConfirm();
@@ -845,13 +872,13 @@ describe("bulk thread actions", () => {
     const first = makeThread({ id: ThreadId.make("dup-1"), title: "One" });
 
     let settledCount = 0;
-    actions.confirmDeleteThreads([first], undefined, () => {
+    await actions.confirmDeleteThreads([first], undefined, () => {
       settledCount += 1;
     });
     expect(state.dialogs).toHaveLength(1);
 
     // Second invocation while first dialog is open is ignored without opening another dialog.
-    actions.confirmDeleteThreads([first], undefined, () => {
+    await actions.confirmDeleteThreads([first], undefined, () => {
       settledCount += 1;
     });
     expect(state.dialogs).toHaveLength(1);
@@ -861,7 +888,7 @@ describe("bulk thread actions", () => {
     state.dialogs[0]?.onCancel?.();
     expect(settledCount).toBe(2);
 
-    actions.confirmDeleteThreads([first]);
+    await actions.confirmDeleteThreads([first]);
     expect(state.dialogs).toHaveLength(2);
   });
 });

@@ -84,6 +84,8 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
 import { FeedbackToolkit } from "./toolkits/feedback/tools.ts";
+import * as ArtifactLibraryHandlers from "./toolkits/artifactLibrary/handlers.ts";
+import { ArtifactLibraryToolkit } from "./toolkits/artifactLibrary/tools.ts";
 import * as OpenItemsHandlers from "./toolkits/openItems/handlers.ts";
 import { OpenItemsToolkit } from "./toolkits/openItems/tools.ts";
 import * as Feedback from "../feedback/FeedbackService.ts";
@@ -344,12 +346,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
       openItems: settings.openItemsEnabled,
+      artifactLibrary: settings.enableArtifactLibrary,
     })),
     Effect.orElseSucceed(() => ({
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
       openItems: false,
+      artifactLibrary: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -474,7 +478,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { agentFeedback, workflows, threadGroups, openItems } = yield* settingsFlags;
+    const { agentFeedback, workflows, threadGroups, openItems, artifactLibrary } =
+      yield* settingsFlags;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -493,6 +498,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       threadGroups,
       openItems,
+      artifactLibrary,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1671,6 +1677,10 @@ export const layerProjectRegistration = servedToolkitRegistration(
   ProjectHandlers.layer,
 );
 
+export const layerArtifactLibraryToolkit = servedToolkitRegistration(
+  ArtifactLibraryToolkit,
+  ArtifactLibraryHandlers.layer,
+);
 const layerOpenItemsToolkit = servedToolkitRegistration(OpenItemsToolkit, OpenItemsHandlers.layer);
 // Reports may name any tool this server advertises, read when a report arrives.
 const layerFeedbackToolkit = servedToolkitRegistration(
@@ -1751,6 +1761,7 @@ export const layerTools = Layer.mergeAll(
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerOpenItemsToolkit,
+  layerArtifactLibraryToolkit,
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
@@ -1788,6 +1799,20 @@ const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+    if (Option.isSome(settings)) {
+      const service = settings.value;
+      const changes = yield* service.subscribeChanges;
+      let enabled = service.artifactLibraryEnabled === true;
+      yield* changes.pipe(
+        Stream.runForEach((next) => {
+          if (enabled === next.enableArtifactLibrary) return Effect.void;
+          enabled = next.enableArtifactLibrary;
+          return server.notifications["notifications/tools/list_changed"]({});
+        }),
+        Effect.forkScoped,
+      );
+    }
     return McpToolExposure.make(
       () =>
         server.tools.map(({ tool, annotations }) => ({

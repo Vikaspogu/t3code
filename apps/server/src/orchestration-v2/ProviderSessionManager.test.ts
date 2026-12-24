@@ -342,6 +342,7 @@ function makeThreadCreatedEvent(input: {
   readonly now: DateTime.Utc;
   readonly projectId?: ProjectId;
   readonly delegatedBy?: ThreadId;
+  readonly linked?: boolean;
   readonly toolOverrides?: ThreadToolOverrides;
 }) {
   return Effect.gen(function* () {
@@ -360,6 +361,7 @@ function makeThreadCreatedEvent(input: {
       id: input.threadId,
       projectId,
       title: "Provider session manager",
+      ...(input.linked ? { linkOrigin: { sessionId: "linked-session", label: "Remote" } } : {}),
       providerInstanceId: modelSelection.instanceId,
       modelSelection,
       runtimeMode: "full-access",
@@ -1116,6 +1118,8 @@ const unreadableSettings =
     ).pipe(Layer.provide(layer));
 
 function runBrowserAccessScenario(input: {
+  readonly capabilities?: OrchestrationV2ProviderCapabilities;
+  readonly enableArtifactLibrary?: boolean;
   readonly enableAgentBrowserAccess: boolean;
   readonly projectOverride: boolean;
   readonly deviceOverride?: boolean;
@@ -1124,6 +1128,7 @@ function runBrowserAccessScenario(input: {
   readonly createThread?: boolean;
   readonly projectExists?: boolean;
   readonly delegatedBy?: ThreadId;
+  readonly linked?: boolean;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly settingsUnreadable?: boolean;
   readonly settingsReadsBeforeFailure?: number;
@@ -1160,6 +1165,7 @@ function runBrowserAccessScenario(input: {
               now,
               projectId,
               ...(input.delegatedBy === undefined ? {} : { delegatedBy: input.delegatedBy }),
+              ...(input.linked ? { linked: true } : {}),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
             }),
           ],
@@ -1174,12 +1180,14 @@ function runBrowserAccessScenario(input: {
           state,
           idleTimeoutMs: 1_000,
           mcpConfigs,
+          ...(input.capabilities ? { capabilities: input.capabilities } : {}),
           serverSettingsLayer: (input.settingsUnreadable === true ||
             input.settingsReadsBeforeFailure !== undefined
             ? unreadableSettings(input.settingsReadsBeforeFailure ?? 0)
             : (layer: ReturnType<typeof ServerSettings.layerTest>) => layer)(
             ServerSettings.layerTest({
               enableAgentBrowserAccess: input.enableAgentBrowserAccess,
+              enableArtifactLibrary: input.enableArtifactLibrary ?? false,
               ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
               ...(input.disabledAgentMcpServers === undefined
                 ? {}
@@ -2577,7 +2585,7 @@ it.effect(
         const resolved = yield* registry.resolve(token!);
         assert.deepEqual(
           resolved?.capabilities,
-          new Set(["orchestration", "worktree", "pull-requests", "issues"]),
+          new Set(["orchestration", "worktree", "pull-requests", "issues", "artifact-library"]),
         );
 
         yield* manager.close(providerSessionId);
@@ -3344,6 +3352,44 @@ it.effect.each(["missing", "file"] as const)(
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 gates Library instructions independently of the MCP grant",
+  () =>
+    Effect.gen(function* () {
+      const base = { enableAgentBrowserAccess: false, projectOverride: false };
+      const enabled = yield* runBrowserAccessScenario({ ...base, enableArtifactLibrary: true });
+      assert.isTrue(enabled?.capabilities?.has("artifact-library"));
+      assert.isTrue(enabled?.artifactLibraryEnabled?.());
+      const off = yield* runBrowserAccessScenario(base);
+      assert.isTrue(off?.capabilities?.has("artifact-library"));
+      assert.isFalse(off?.artifactLibraryEnabled?.());
+      const toolsOnly = yield* runBrowserAccessScenario({
+        ...base,
+        enableArtifactLibrary: true,
+        capabilities: {
+          ...CodexCapabilities,
+          tools: { ...CodexCapabilities.tools, artifactLibraryChannel: undefined },
+        },
+      });
+      assert.isTrue(toolsOnly?.capabilities?.has("artifact-library"));
+      assert.isFalse(toolsOnly?.artifactLibraryEnabled?.());
+      const linked = yield* runBrowserAccessScenario({
+        ...base,
+        enableArtifactLibrary: true,
+        linked: true,
+      });
+      assert.isFalse(linked?.capabilities?.has("artifact-library"));
+      assert.isFalse(linked?.artifactLibraryEnabled?.());
+      const failed = yield* runBrowserAccessScenario({
+        ...base,
+        enableArtifactLibrary: true,
+        settingsUnreadable: true,
+      });
+      assert.isFalse(failed?.capabilities?.has("artifact-library"));
+      assert.isFalse(failed?.artifactLibraryEnabled?.());
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 withholds device tools while device support is off", () =>

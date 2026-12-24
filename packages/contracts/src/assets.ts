@@ -28,6 +28,11 @@ export const NativeAppIconReference = Schema.Union([
 export type NativeAppIconReference = typeof NativeAppIconReference.Type;
 
 export const AssetResource = Schema.Union([
+  Schema.TaggedStruct("artifact-version", {
+    id: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    version: Schema.Int.check(Schema.isGreaterThan(0)),
+    disposition: Schema.optionalKey(Schema.Literals(["inline", "attachment"])),
+  }),
   Schema.TaggedStruct("workspace-file", {
     threadId: ThreadId,
     path: TrimmedNonEmptyString.check(Schema.isMaxLength(ASSET_PATH_MAX_LENGTH)),

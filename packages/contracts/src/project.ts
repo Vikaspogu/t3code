@@ -239,6 +239,32 @@ export const ProjectUpdatePayload = Schema.Struct({
 });
 export type ProjectUpdatePayload = typeof ProjectUpdatePayload.Type;
 
+const KeptItemsConfirmation = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+const KeptItemsConfirmationRequired = Schema.optionalKey(
+  Schema.Literal("kept_items_confirmation_required"),
+);
+export const PROJECT_REMOVAL_PAGE_SIZE = 50;
+
+export const ProjectRemovalPreviewInput = Schema.Struct({
+  projectId: ProjectId,
+  keptItemsConfirmation: Schema.optionalKey(KeptItemsConfirmation),
+  offset: Schema.optionalKey(NonNegativeInt),
+});
+export type ProjectRemovalPreviewInput = typeof ProjectRemovalPreviewInput.Type;
+
+export const ProjectRemovalPreview = Schema.Struct({
+  commandId: CommandId,
+  keptItemsConfirmation: KeptItemsConfirmation,
+  titles: Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(PROJECT_REMOVAL_PAGE_SIZE)),
+  nextOffset: Schema.NullOr(PositiveInt),
+});
+export type ProjectRemovalPreview = typeof ProjectRemovalPreview.Type;
+
+export class ProjectRemovalPreviewError extends Schema.TaggedError<ProjectRemovalPreviewError>()(
+  "ProjectRemovalPreviewError",
+  { message: Schema.String, code: KeptItemsConfirmationRequired },
+) {}
+
 export const ProjectMutation = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("project.create"),
@@ -260,6 +286,7 @@ export const ProjectMutation = Schema.Union([
     commandId: CommandId,
     projectId: ProjectId,
     force: Schema.optional(Schema.Boolean),
+    keptItemsConfirmation: Schema.optionalKey(KeptItemsConfirmation),
     // The threads a confirm counted: a forced delete refuses when the project gained one since.
     expectedThreadIds: Schema.optional(Schema.Array(ThreadId)),
     // The shell sequence those threads were read at: a thread changed after it was not confirmed.
@@ -272,6 +299,7 @@ export class ProjectMutationError extends Schema.TaggedError<ProjectMutationErro
   "ProjectMutationError",
   {
     commandId: CommandId,
+    code: KeptItemsConfirmationRequired,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
   },

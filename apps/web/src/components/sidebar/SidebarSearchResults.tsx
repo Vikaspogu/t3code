@@ -3,7 +3,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import { useGT } from "gt-react";
 import { ArrowUpLeftIcon } from "lucide-react";
-import type { ComponentProps, RefObject } from "react";
+import { Fragment, type ComponentProps, type RefObject } from "react";
+import type { LibrarySearchGroup } from "../library/useLibrarySearch";
 import { createStore, useStore } from "zustand";
 
 import { cn } from "~/lib/utils";
@@ -102,6 +103,8 @@ export function SidebarThreadSearchResults({
 }: {
   listRef: RefObject<HTMLUListElement | null>;
   results: ReadonlyArray<EnvironmentThreadShell>;
+  libraryGroups: ReadonlyArray<LibrarySearchGroup>;
+  onSelectLibrary: (index: number) => void;
   resultKeys: ReadonlyArray<string>;
   highlight: SearchHighlight;
   /** A highlight that left the results, which scrolls into view if it comes back. */
@@ -131,9 +134,17 @@ export function SidebarThreadSearchResults({
       ref={listRef}
       id="sidebar-thread-search-results"
       role="listbox"
-      aria-label={gt`Thread search results`}
+      aria-label={props.libraryGroups.length > 0 ? gt`Search results` : gt`Thread search results`}
       className="flex flex-col gap-px"
     >
+      {props.libraryGroups.length > 0 && props.results.length > 0 ? (
+        <li
+          role="presentation"
+          className="px-2 pt-2 pb-1 text-xs font-medium text-sidebar-muted-foreground"
+        >
+          {gt`Threads`}
+        </li>
+      ) : null}
       {props.results.map((thread, index) => {
         const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
         const projectKey = `${thread.environmentId}:${thread.projectId}`;
@@ -176,6 +187,48 @@ export function SidebarThreadSearchResults({
           />
         );
       })}
+      {props.libraryGroups.map((group) => (
+        <Fragment key={group.value}>
+          <li
+            role="presentation"
+            className="px-2 pt-2 pb-1 text-xs font-medium text-sidebar-muted-foreground"
+          >
+            {group.label}
+          </li>
+          {group.items.map((item) => {
+            const index = props.resultKeys.indexOf(item.value);
+            return (
+              <li key={item.value} role="presentation">
+                <SidebarMenuButton
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  id={searchResultElementId(index)}
+                  aria-selected={activeIndex === index}
+                  isActive={activeIndex === index}
+                  ref={
+                    activeIndex === index && scrollIntoView ? scrollRecentSearchIntoView : undefined
+                  }
+                  onMouseMove={() => props.onHighlight(index)}
+                  onPointerDown={(event) => event.preventDefault()}
+                  size={item.titleTrailingContent ? "lg" : "default"}
+                  onClick={() => props.onSelectLibrary(index)}
+                >
+                  {item.icon}
+                  <span className="min-w-0 flex-1">
+                    <span dir="auto" className="block truncate leading-4">
+                      {item.title}
+                    </span>
+                    {item.titleTrailingContent ? (
+                      <span className="block truncate leading-4">{item.titleTrailingContent}</span>
+                    ) : null}
+                  </span>
+                </SidebarMenuButton>
+              </li>
+            );
+          })}
+        </Fragment>
+      ))}
     </ul>
   );
 }

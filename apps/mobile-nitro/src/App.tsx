@@ -151,6 +151,7 @@ function UsageTab() {
         component={UsageAccountScreen}
         options={{ title: m(msg({ context: "screen title" })`Account`) }}
       />
+      {detailScreens(m)}
     </UsageStack.Navigator>
   );
 }

@@ -204,6 +204,7 @@ import {
   buildThreadFeed,
   createThreadFeedCache,
   threadFeedEntryMatchesSource,
+  threadTurnItemMatchesSource,
   type PendingApproval,
   type PendingUserInput,
   type ThreadFeedEntry,
@@ -1113,22 +1114,18 @@ function ThreadDetailBody(
   const quietVisibleTurnItems = useQuietVisibleTurnItems(
     selectedThreadFeed === undefined ? props.selectedThreadDetailRef : null,
   );
+  const screenIsFocused = useIsFocused();
   // A palette message result opens the thread at that message: earlier
   // history loads until the message is in the feed, which then scrolls to it.
   const jumpMessageId = useSyncExternalStore(subscribeThreadMessageJump, () =>
-    pendingThreadMessageJump(selectedThreadKey),
+    screenIsFocused ? pendingThreadMessageJump(selectedThreadKey) : null,
   );
   const jumpMessageLoaded =
     jumpMessageId !== null &&
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId))
       : props.pendingCreationMessage?.messageId === jumpMessageId ||
-        quietVisibleTurnItems.some(({ item }) => {
-          if (item.type === "user_message" || item.type === "assistant_message") {
-            return item.messageId === jumpMessageId;
-          }
-          return item.type === "proposed_plan" && String(item.id) === String(jumpMessageId);
-        }));
+        quietVisibleTurnItems.some(({ item }) => threadTurnItemMatchesSource(item, jumpMessageId)));
   const historyForJump = props.historyControls;
   // History down to the message in one request; another page if it is not
   // there yet.

@@ -35,6 +35,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environmen
 import { readThreadShells, waitForProjectRemoval } from "../../state/entities";
 import { refreshProjectFaviconUrl } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
+import { prepareProjectRemoval } from "../library/removal";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -387,6 +388,10 @@ function ProjectDetail({
     if (confirmed._tag === "Failure" || !confirmed.value) return;
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return;
 
+    const confirmation = await prepareProjectRemoval(members, resolveMessage);
+    if (!confirmation || checkProjectAccess(members, gt`Failed to remove project`, resolveMessage))
+      return;
+
     const draftStore = useComposerDraftStore.getState();
     const remainingMember = allMembers.find(
       (candidate) =>
@@ -407,6 +412,7 @@ function ProjectDetail({
             projectId: member.id,
             force: true,
             ...confirmedThreads(member),
+            ...confirmation(member),
           },
         }),
         () => undefined,

@@ -402,6 +402,9 @@ export function ComposerContextSheet(props: {
                 ) : null}
               </View>
             ) : null}
+            {record.kind === "artifact" ? (
+              <ContextField label={gt`Library`} value={record.label} />
+            ) : null}
             {record.kind === "environment" ? (
               <ContextField label={gt({ context: "computer" })`Machine`} value={record.label} />
             ) : null}

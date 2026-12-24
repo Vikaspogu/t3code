@@ -134,7 +134,10 @@ export function AttachmentFilePreview(props: {
     | { environmentId: EnvironmentId; attachmentId: string }
     | {
         environmentId: EnvironmentId;
-        resource: Extract<AssetResource, { _tag: "media-file" | "draft-workspace-file" }>;
+        resource: Extract<
+          AssetResource,
+          { _tag: "media-file" | "draft-workspace-file" | "artifact-version" }
+        >;
       };
   htmlRender?: boolean;
   /** Shows the source only, for a host that owns the rendered view and its toggle. */
@@ -153,7 +156,13 @@ export function AttachmentFilePreview(props: {
   const isClientHost = useAtomValue(clientHostEnvironmentAtom(props.asset?.environmentId ?? null));
   const isLocalFile = !!props.file || isClientHost;
   const embedded = props.actionsTarget !== undefined;
-  const kind = filePreviewKind(props);
+  const assetResource = props.asset && "resource" in props.asset ? props.asset.resource : null;
+  // Library SVGs are download-only. Show inert source instead of sending
+  // a nosniff attachment URL to an image element.
+  const kind =
+    assetResource?._tag === "artifact-version" && props.mimeType === "image/svg+xml"
+      ? "text"
+      : filePreviewKind(props);
   const officeKind = officePreviewKind(props);
   const delimiter = filePreviewDelimiter(props);
   const renderedMode = props.sourceOnly
@@ -176,7 +185,10 @@ export function AttachmentFilePreview(props: {
   const readMessages = useEffectEvent(() => messages);
   const fileContextMenu = useFileContextMenu(props.asset?.environmentId ?? null);
   // Files read from the host can be shown in its file manager when that host is this machine.
-  const hostPath = props.asset && "resource" in props.asset ? props.asset.resource.path : undefined;
+  const hostPath =
+    props.asset && "resource" in props.asset && "path" in props.asset.resource
+      ? props.asset.resource.path
+      : undefined;
   const revealLabel = hostPath ? fileContextMenu.capabilities.revealLabel : undefined;
   const reveal = () => {
     if (!hostPath || !props.asset) return;
@@ -203,7 +215,6 @@ export function AttachmentFilePreview(props: {
   });
   // useAssetUrlRefresh keys its callback on these objects, so they must stay cached. Parents
   // rebuild `asset` on every render, so the attachment resource derives only from its fields.
-  const assetResource = props.asset && "resource" in props.asset ? props.asset.resource : null;
   const attachmentResource = attachmentId
     ? {
         _tag: "attachment" as const,
@@ -435,6 +446,7 @@ export function AttachmentFilePreview(props: {
           <div data-markdown-find-row={0}>
             <ChatMarkdown
               text={maskMarkdownFrontmatter(content.text)}
+              {...(resource?._tag === "artifact-version" ? { parseRawHtml: false } : {})}
               cwd={undefined}
               className="mx-auto max-w-4xl px-6 py-5"
             />

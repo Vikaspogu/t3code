@@ -1,9 +1,12 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  AuthSessionId,
   CommandId,
+  EnvironmentId,
   EventId,
   NodeId,
+  PROJECT_REMOVAL_PAGE_SIZE,
   ProjectId,
   ProviderInstanceId,
   RuntimeRequestId,
@@ -108,6 +111,190 @@ function nativeThreadCreated(projectId: ProjectId, threadId: ThreadId) {
     }),
   );
 }
+
+it.effect(
+  "requires the separate kept-item confirmation before deleting any child, even when disabled",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:kept");
+      const threadId = ThreadId.make("thread:kept");
+      const other = ThreadId.make("thread:other");
+      const sessionId = AuthSessionId.make("paired");
+      yield* seedProject(projectId);
+      yield* sql`INSERT INTO artifact_project_removal(project_id,owner_pid) VALUES (${projectId},${process.pid})`;
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        let attempts = 0;
+        const service = yield* ProjectService.make.pipe(
+          Effect.provideService(
+            EventSink.EventSinkV2,
+            EventSink.EventSinkV2.of({
+              ...sink,
+              commitCommand: (command) =>
+                Effect.gen(function* () {
+                  assert.lengthOf(
+                    yield* sql`SELECT 1 FROM artifact_project_removal WHERE project_id=${projectId}`.pipe(
+                      Effect.orDie,
+                    ),
+                    1,
+                  );
+                  if (++attempts === 2)
+                    return yield* new EventSink.EventSinkWriteError({
+                      commandId: command.commandId,
+                      eventCount: command.events.length,
+                      cause: new Error("Interruption during cascade"),
+                    });
+                  return yield* sink.commitCommand(command);
+                }),
+            }),
+          ),
+        );
+        yield* sink.write({
+          events: [nativeThreadCreated(projectId, threadId), nativeThreadCreated(projectId, other)],
+        });
+        const save = (version: number) => sql`INSERT INTO artifact_plan_versions
+          (thread_id, project_id, item_id, source_sequence, updated_at, size_bytes, digest, artifact_id, version, title, kept)
+          VALUES (${threadId}, ${projectId}, 'source', ${version}, '2026-01-01T00:00:00.000Z', 42, ${`digest-${version}`}, 'artifact', ${version}, 'Report', 1)`;
+        yield* save(1);
+        const input = { projectId, commandId: CommandId.make("command:kept"), force: true };
+        const refuse = (args: ProjectService.ProjectDeleteInput) =>
+          Effect.gen(function* () {
+            const error = yield* service.delete(args).pipe(Effect.flip);
+            assert.instanceOf(error, ProjectService.ProjectInvalidError);
+            if (error._tag === "ProjectInvalidError")
+              assert.equal(error.code, "kept_items_confirmation_required");
+            assert.lengthOf(
+              yield* sql`SELECT 1 FROM artifact_project_removal WHERE project_id=${projectId}`,
+              0,
+            );
+          });
+        yield* refuse(input);
+        const preview = yield* service.previewRemoval({ projectId }, sessionId);
+        assert.deepEqual(preview.titles, ["Report"]);
+        yield* refuse({ ...input, ...preview, sessionId: AuthSessionId.make("another") });
+        yield* refuse({ ...input, ...preview, sessionId, commandId: input.commandId });
+        yield* sql`UPDATE artifact_plan_versions SET title='Renamed' WHERE project_id=${projectId}`;
+        yield* refuse({ ...input, ...preview, sessionId });
+        yield* sql`UPDATE artifact_plan_versions SET title='Report' WHERE project_id=${projectId}`;
+        yield* TestClock.adjust("6 minutes");
+        yield* refuse({ ...input, ...preview, sessionId });
+        const stale = yield* service.previewRemoval({ projectId }, sessionId);
+        yield* save(2);
+        yield* refuse({ ...input, ...stale, sessionId });
+        assert.equal(attempts, 0);
+        assert.isNull((yield* projections.getThreadProjection(threadId)).thread.deletedAt);
+        const ready = yield* service.previewRemoval({ projectId }, sessionId);
+        assert.deepEqual(ready.titles, ["Report"]);
+        const confirmed = { ...input, ...ready, sessionId };
+        const failure = yield* service.delete(confirmed).pipe(Effect.flip);
+        assert.instanceOf(failure, ProjectService.ProjectOperationError);
+        assert.lengthOf(
+          yield* sql`SELECT 1 FROM artifact_plan_versions WHERE project_id=${projectId} AND kept=1`,
+          2,
+        );
+        yield* refuse(confirmed);
+        const retry = {
+          ...input,
+          ...(yield* service.previewRemoval({ projectId }, sessionId)),
+          sessionId,
+        };
+        const deleted = yield* service.delete(retry);
+        assert.isNotNull(deleted.deletedAt);
+        assert.lengthOf(
+          yield* sql`SELECT 1 FROM artifact_plan_versions WHERE project_id=${projectId}`,
+          0,
+        );
+        assert.lengthOf(yield* sql`SELECT 1 FROM artifact_library_cleanup`, 2);
+        assert.deepEqual(yield* service.delete(retry), deleted);
+        assert.equal(attempts, 3);
+      }).pipe(Effect.provide(layerServices));
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("includes archived and departed sources in the kept set of an archived project", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:archive");
+    const sessionId = AuthSessionId.make("owner");
+    const archive = ThreadId.make("archived");
+    const moved = ThreadId.make("departed");
+    yield* seedProject(projectId);
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: [
+        nativeThreadCreated(projectId, archive),
+        threadCreatedEvent(
+          "moved",
+          makeThread(moved, DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"), {
+            projectId,
+            handoff: {
+              state: "departed",
+              handoffId: "move",
+              environmentId: EnvironmentId.make("destination"),
+              label: "Other",
+              threadId: ThreadId.make("there"),
+            },
+          }),
+        ),
+      ],
+    });
+    yield* sql`UPDATE orchestration_v2_projection_threads SET archived_at='2026-01-02T00:00:00.000Z' WHERE thread_id=${archive}`;
+    for (const id of [archive, moved])
+      yield* sql`INSERT INTO artifact_plan_versions
+      (thread_id,project_id,item_id,source_sequence,updated_at,size_bytes,digest,artifact_id,version,title,kept)
+      VALUES (${id},${projectId},${id},1,'2026-01-01T00:00:00.000Z',1,'digest',${id},1,${id},1)`;
+    const service = yield* ProjectService.make;
+    assert.deepEqual((yield* service.previewRemoval({ projectId }, sessionId)).titles, [
+      archive,
+      moved,
+    ]);
+    yield* sql`UPDATE projection_projects SET archived_at='2026-01-03T00:00:00.000Z' WHERE project_id=${projectId}`;
+    const preview = yield* service.previewRemoval({ projectId }, sessionId);
+    assert.deepEqual(preview.titles, [archive, moved]);
+    const result = yield* service.delete({ projectId, sessionId, force: true, ...preview });
+    assert.isNotNull(result.deletedAt);
+    assert.lengthOf(
+      yield* sql`SELECT 1 FROM artifact_plan_versions WHERE project_id=${projectId}`,
+      0,
+    );
+  }).pipe(Effect.provide(layerServices.pipe(Layer.provideMerge(layerDatabase)))),
+);
+
+it.effect("requires every page of the same protected set before deleting a project", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:paged");
+    const sessionId = AuthSessionId.make("paired");
+    yield* seedProject(projectId);
+    yield* sql`
+      WITH RECURSIVE kept(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM kept WHERE n <= ${PROJECT_REMOVAL_PAGE_SIZE})
+      INSERT INTO artifact_plan_versions
+        (thread_id, project_id, item_id, source_sequence, updated_at, size_bytes, digest, artifact_id, version, title, kept, detached)
+        SELECT '', ${projectId}, 'retained:'||n, n,'2026-01-01T00:00:00.000Z',42,'digest','artifact:'||n,1,'Report '||n,1,1
+        FROM kept`;
+    const service = yield* ProjectService.make;
+    const first = yield* service.previewRemoval({ projectId }, sessionId);
+    assert.lengthOf(first.titles, PROJECT_REMOVAL_PAGE_SIZE);
+    assert.equal(first.nextOffset, PROJECT_REMOVAL_PAGE_SIZE);
+    const { commandId, keptItemsConfirmation } = first;
+    const input = { projectId, sessionId, commandId, keptItemsConfirmation };
+    assert.instanceOf(
+      yield* service.delete(input).pipe(Effect.flip),
+      ProjectService.ProjectInvalidError,
+    );
+    const page = { projectId, keptItemsConfirmation, offset: PROJECT_REMOVAL_PAGE_SIZE };
+    assert.instanceOf(
+      yield* service.previewRemoval(page, AuthSessionId.make("other")).pipe(Effect.flip),
+      ProjectService.ProjectInvalidError,
+    );
+    const last = yield* service.previewRemoval(page, sessionId);
+    assert.isNull(last.nextOffset);
+    assert.equal(new Set([...first.titles, ...last.titles]).size, PROJECT_REMOVAL_PAGE_SIZE + 1);
+    assert.isNotNull((yield* service.delete(input)).deletedAt);
+  }).pipe(Effect.provide(layerServices.pipe(Layer.provideMerge(layerDatabase)))),
+);
 
 it.effect("retries a partial project deletion without repeating child events or cleanup", () =>
   Effect.gen(function* () {

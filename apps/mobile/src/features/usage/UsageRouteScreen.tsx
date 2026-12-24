@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { useOpenLibrary } from "../library/useOpenLibrary";
+import { environmentPresentations } from "../../state/presentation";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -131,6 +134,7 @@ function UsageScreen(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
   const viewOptions = VIEW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const windowOptions = WINDOW_OPTIONS.map((option) => ({
     ...option,
@@ -163,6 +167,9 @@ function UsageScreen(props: {
   const isPast24Hours = windowDays === 1;
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
+  const { openLibrary } = useOpenLibrary(
+    selectedEnvironmentIds === null ? [...configs.keys()] : [...selectedEnvironmentIds],
+  );
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
     () => new Set(),
   );
@@ -296,6 +303,11 @@ function UsageScreen(props: {
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
+      actions={
+        openLibrary
+          ? [{ icon: "doc.text", accessibilityLabel: gt`Library`, onPress: openLibrary }]
+          : undefined
+      }
       menus={showEnvironmentFilter ? [filterMenu] : undefined}
       trailing={props.headerTrailing}
       workspaceRoot={props.workspace}

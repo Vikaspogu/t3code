@@ -10,11 +10,82 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import type { ChatAttachment } from "@t3tools/contracts";
+import { artifactContentType, type ChatAttachment } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { extractedTextPath, hasVersionedText } from "../attachmentPaths.ts";
 import { attachmentFileExtension, resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  boundedText,
+  MAX_ARTIFACT_INPUT,
+  MAX_ARTIFACT_TEXT,
+  type ArtifactText,
+} from "./artifactText.ts";
+
+// In a bundle import.meta.url is bin.mjs; development and tests use this source module.
+const sourceModule = import.meta.url.endsWith(".ts");
+const entry = NodeURL.fileURLToPath(
+  new URL(sourceModule ? "../bin.ts" : "./bin.mjs", import.meta.url),
+);
+const readPaths = (
+  sourceModule
+    ? ["../", "../../node_modules/", "../../../../node_modules/", "../../../../scripts/lib/"]
+    : ["./"]
+).map((folder) => {
+  const path = NodeURL.fileURLToPath(new URL(folder, import.meta.url));
+  return `--allow-fs-read="${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+});
+const unavailable: ArtifactText = { status: "unavailable", text: "" };
+// Indexing and snippet requests share the same budget for native and WASM allocations.
+const artifactParsers = Semaphore.makeUnsafe(1);
+
+export const extractArtifactText = Effect.fn("DocumentText.extractArtifactText")(function* (
+  bytes: Uint8Array,
+  extension: string,
+): Effect.fn.Return<ArtifactText> {
+  const mime = artifactContentType(extension);
+  const plain = (mime?.startsWith("text/") && mime !== "text/html") || mime === "application/json";
+  if (!plain && !hasVersionedText(extension) && mime !== "text/html" && mime !== "application/pdf")
+    return { status: "metadata", text: "" };
+  if (bytes.length > MAX_ARTIFACT_INPUT) return unavailable;
+  if (plain) return boundedText(bytes);
+  const executable = yield* HostProcess.ExecutablePath;
+  const isExecutable = yield* HostProcess.IsExecutable;
+  const output = yield* Effect.tryPromise({
+    try: (signal) =>
+      new Promise<string>((resolve, reject) => {
+        const child = NodeChildProcess.execFile(
+          executable,
+          [...(isExecutable ? [] : [entry]), "__artifact-text", extension],
+          {
+            signal,
+            timeout: 15_000,
+            killSignal: "SIGKILL",
+            maxBuffer: MAX_ARTIFACT_TEXT + 16,
+            encoding: "utf8",
+            windowsHide: true,
+            env: {
+              ELECTRON_RUN_AS_NODE: "1",
+              NODE_OPTIONS: `--max-old-space-size=192 --disallow-code-generation-from-strings --permission ${readPaths.join(" ")}`,
+            },
+          },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
+        child.stdin?.on("error", reject);
+        child.stdin?.end(bytes);
+      }),
+    catch: (cause) => new DocumentTextError({ operation: "extract", path: "", extension, cause }),
+  }).pipe(
+    artifactParsers.withPermits(1),
+    Effect.orElseSucceed(() => ""),
+  );
+  const separator = output.indexOf("\n");
+  const status = output.slice(0, separator);
+  if (separator === -1 || (status !== "full" && status !== "partial" && status !== "metadata"))
+    return unavailable;
+  const text = output.slice(separator + 1);
+  return Buffer.byteLength(text) <= MAX_ARTIFACT_TEXT ? { text, status } : unavailable;
+});
 
 class DocumentTextError extends Schema.TaggedError<DocumentTextError>()("DocumentTextError", {
   operation: Schema.Literal("extract"),
@@ -84,17 +155,13 @@ const make = Effect.gen(function* () {
   const failed = new Map<string, number>();
   // A cancelled extraction can still be publishing while its retry runs in the other slot.
   let attempt = 0;
-  // In a bundle import.meta.url is bin.mjs; development and tests use this source module.
-  const entry = NodeURL.fileURLToPath(
-    new URL(import.meta.url.endsWith(".ts") ? "../bin.ts" : "./bin.mjs", import.meta.url),
-  );
   const extract = Effect.fn("DocumentText.extract")(function* (path: string) {
     const extension = path.split(".").at(-1)!.toLowerCase();
     const sidecar = extractedTextPath(path);
     if (yield* fs.exists(sidecar)) return sidecar;
     if ((failed.get(path) ?? 0) > clock.currentTimeMillisUnsafe()) return;
     const info = yield* fs.stat(path);
-    if (Number(info.size) > 16 * 1024 * 1024) return;
+    if (Number(info.size) > MAX_ARTIFACT_INPUT) return;
     const content = yield* Effect.tryPromise({
       try: (signal) =>
         new Promise<string>((resolve, reject) => {

@@ -8,7 +8,7 @@ import {
 import { sidebarPinnedStatusEnabledAtom } from "../../state/preferences";
 import type { RuntimeRequestId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -1631,7 +1631,25 @@ function ThreadRouteContent(
   const hasSubagents = useThreadHasSubagents(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const libraryEnabled = useAtomValue(
+    serverEnvironment.artifactLibrary.enabledAtom(selectedThread?.environmentId ?? null),
+  );
   const activityItems: AppBarMenuItem[] = [];
+  if (libraryEnabled && selectedThread && !props.inspectorPresentation) {
+    activityItems.push({
+      id: "library",
+      title: gt`Library`,
+      icon: "doc.text",
+      onPress: () =>
+        navigation.dispatch(
+          StackActions.push("Library", {
+            environmentId: selectedThread.environmentId,
+            projectId: selectedThread.projectId,
+            threadId: selectedThread.id,
+          }),
+        ),
+    });
+  }
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",

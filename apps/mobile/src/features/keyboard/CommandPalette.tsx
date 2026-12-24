@@ -1,7 +1,9 @@
+import { useLibrarySearch } from "../library/LibrarySearch";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { artifactLibraryTarget } from "@t3tools/client-runtime/state/artifact-library";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   filterSearchableThreads,
   nextShownOrder,
@@ -107,6 +109,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
+  library: "doc.text",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
   files: "doc.text",
@@ -333,6 +336,28 @@ export function CommandPalette(props: {
       ),
     [search.matches],
   );
+  const enabledLibraries = useAtomValue(
+    serverEnvironment.artifactLibrary.enabledEnvironmentIdsAtom(searchEnvironmentIds),
+  );
+  const libraryFilter = useAtomValue(mobilePreferencesAtom, (prefs) =>
+    AsyncResult.isSuccess(prefs) ? (prefs.value.threadListFilters?.environmentId ?? null) : null,
+  );
+  const activeLibraryId = activeThreadRef?.environmentId ?? draftEnvironmentId ?? libraryFilter;
+  const libraryTarget = useMemo(
+    () =>
+      artifactLibraryTarget(
+        activeLibraryId === null
+          ? enabledLibraries
+          : enabledLibraries.filter((id) => id === activeLibraryId),
+        activeThread,
+      ),
+    [activeLibraryId, activeThread, enabledLibraries],
+  );
+  const libraryResults = useLibrarySearch(
+    activeLibraryId ??
+      (libraryTarget && !libraryTarget.pickEnvironment ? libraryTarget.environmentId : null),
+    query,
+  );
   const items = useMemo(() => {
     const actions: CommandPaletteItem[] = [
       {
@@ -415,6 +440,15 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
+    if (libraryTarget && (activeThreadRef === null || activeThread !== null)) {
+      actions.push({
+        key: "library",
+        kind: "action",
+        title: gt`Library`,
+        searchTerms: ["artifacts", "plans", "commands", "history"],
+        run: () => navigation.dispatch(StackActions.push("Library", libraryTarget)),
+      });
+    }
     if (boringSidebarEnabled !== null) {
       actions.push({
         key: "toggleBoringSidebar",
@@ -593,6 +627,7 @@ export function CommandPalette(props: {
   }, [
     selectTab,
     activeThread,
+    libraryTarget,
     activeThreadRef,
     boringSidebarEnabled,
     savePreferences,
@@ -652,8 +687,19 @@ export function CommandPalette(props: {
     const activeKey = activeThread
       ? scopedThreadKey(activeThread.environmentId, activeThread.id)
       : null;
-    return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
-  }, [activeThread, contentMatchByKey, items, messageMatchKeys, now, query, search.query]);
+    return query.trim()
+      ? [...ranked, ...libraryResults]
+      : ranked.filter((item) => item.key !== activeKey);
+  }, [
+    activeThread,
+    contentMatchByKey,
+    items,
+    libraryResults,
+    messageMatchKeys,
+    now,
+    query,
+    search.query,
+  ]);
   const runResult = (item: CommandPaletteResult) => {
     const thread =
       item.kind === "thread" && query.trim() && !query.startsWith(">")
@@ -847,7 +893,18 @@ export function CommandPalette(props: {
                 }
                 renderItem={({ item, index }) => (
                   <>
-                    {item.fromMessages && !results[index - 1]?.fromMessages ? (
+                    {item.sectionTitle ||
+                    (libraryResults.length > 0 &&
+                      item.kind === "thread" &&
+                      !item.fromMessages &&
+                      results[index - 1]?.kind !== "thread") ? (
+                      <Text
+                        className="px-5 pt-2 text-xs text-foreground-muted"
+                        style={{ minHeight: 26 }}
+                      >
+                        {item.sectionTitle ?? gt`Threads`}
+                      </Text>
+                    ) : item.fromMessages && !results[index - 1]?.fromMessages ? (
                       <Text
                         className="px-5 pt-2 text-xs text-foreground-muted"
                         style={{ minHeight: 26 }}

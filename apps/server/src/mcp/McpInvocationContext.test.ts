@@ -105,3 +105,39 @@ it("acts at an administrator's ceiling for a client approved above it", () => {
     ).runtimeModeCeiling,
   ).toBe("auto");
 });
+
+it.effect(
+  "only advertises Library tools to enabled, local thread credentials with the capability",
+  () =>
+    Effect.gen(function* () {
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("local"),
+        requestNamespace: "test-session",
+        thread: {
+          threadId: ThreadId.make("thread"),
+          providerSessionId: "test-session",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        client: undefined,
+        capabilities: new Set(["artifact-library"]),
+        artifactLibrary: true,
+        issuedAt: 1,
+      };
+      const offered = (overrides: Partial<McpInvocationContext.McpInvocationScope>) =>
+        Effect.sync(() => McpInvocationContext.hiddenWhileArtifactLibraryOff()).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            ...overrides,
+          }),
+        );
+      expect(yield* offered({})).toBe(true);
+      expect(yield* offered({ artifactLibrary: false })).toBe(false);
+      expect(yield* offered({ capabilities: new Set(["orchestration"]) })).toBe(false);
+      expect(yield* offered({ thread: undefined })).toBe(false);
+      expect(
+        yield* offered({
+          client: { sessionId: "linked", label: "linked", access: "full-access", linked: true },
+        }),
+      ).toBe(false);
+    }),
+);

@@ -8,6 +8,38 @@ import {
 } from "./composerContextClipboard.ts";
 
 describe("composerContextClipboard", () => {
+  it("keeps ordinary pasted context without granting access to a Library revision", () => {
+    const machine = {
+      version: 1,
+      kind: "environment",
+      contextId: "env",
+      environmentId: "one",
+      label: "One",
+    };
+    const fragment = JSON.stringify({
+      version: 1,
+      source: { environmentId: "one" },
+      records: [
+        machine,
+        {
+          version: 1,
+          kind: "artifact",
+          contextId: "plan",
+          label: "Plan",
+          environmentId: "one",
+          projectId: "private",
+          artifactId: "plan",
+          artifactVersion: 7,
+          createSeparately: true,
+        },
+      ],
+    });
+    expect(decodeComposerContextFragment(fragment)?.records).toEqual([machine]);
+    expect(
+      decodeComposerContextClipboardHtml(encodeComposerContextClipboardHtml("Plan", fragment))
+        ?.records,
+    ).toEqual([machine]);
+  });
   it("preserves rich HTML while carrying context metadata", () => {
     const fragment = encodeComposerContextFragment({
       version: 1,

@@ -5,30 +5,30 @@ import * as Yauzl from "yauzl";
 
 // The engines unpack whole parts into memory, so a small archive must not expand without bound.
 const MAX_EXPANDED = 64 * 1024 * 1024;
-const MAX_OUTPUT_BYTES = 1024 * 1024;
+const SIDECAR_OUTPUT_BYTES = 1024 * 1024;
 
 const engines = {
-  ".docx": async (bytes: Uint8Array) => {
+  ".docx": async (bytes: Uint8Array, maxBytes: number) => {
     const { exportDocxMarkdown } = await import("@betteroffice/docx");
     return exportDocxMarkdown(bytes, {
       revisionView: "accepted",
       stories: ["body", "footnotes", "endnotes", "comments"],
       // Export time grows faster than the block count; this many fill the output.
       maxBlocks: 10_000,
-      maxBytes: MAX_OUTPUT_BYTES,
+      maxBytes,
     });
   },
-  ".xlsx": async (bytes: Uint8Array) => {
+  ".xlsx": async (bytes: Uint8Array, maxBytes: number) => {
     const { exportXlsxMarkdown } = await import("@betteroffice/xlsx");
     return exportXlsxMarkdown(
       bytes,
       {},
-      { maxRows: 10_000, maxColumns: 512, maxCells: 200_000, maxBytes: MAX_OUTPUT_BYTES },
+      { maxRows: 10_000, maxColumns: 512, maxCells: 200_000, maxBytes },
     );
   },
-  ".pptx": async (bytes: Uint8Array) => {
+  ".pptx": async (bytes: Uint8Array, maxBytes: number) => {
     const { exportPptxMarkdown } = await import("@betteroffice/pptx");
-    return exportPptxMarkdown(bytes, { includeNotes: true, maxBytes: MAX_OUTPUT_BYTES });
+    return exportPptxMarkdown(bytes, { includeNotes: true, maxBytes });
   },
 };
 
@@ -36,8 +36,11 @@ function isOfficeExtension(extension: string): extension is keyof typeof engines
   return Object.hasOwn(engines, extension);
 }
 
-async function assertExpandedSize(path: string) {
-  const zip = await Yauzl.openPromise(path, { autoClose: false });
+async function assertExpandedSize(source: string | Buffer) {
+  const zip =
+    typeof source === "string"
+      ? await Yauzl.openPromise(source, { autoClose: false })
+      : await Yauzl.fromBufferPromise(source, { autoClose: false });
   try {
     let expanded = 0;
     for await (const entry of zip.eachEntry()) {
@@ -49,11 +52,16 @@ async function assertExpandedSize(path: string) {
   }
 }
 
-export async function extractOfficeText(path: string, extension: string) {
+export async function parseOfficeText(
+  source: string | Buffer,
+  extension: string,
+  maxBytes: number,
+) {
   if (!isOfficeExtension(extension)) throw new Error("Unsupported document type");
-  await assertExpandedSize(path);
+  await assertExpandedSize(source);
   const { markdown, truncated, diagnostics } = await engines[extension](
-    await NodeFSP.readFile(path),
+    typeof source === "string" ? await NodeFSP.readFile(source) : source,
+    maxBytes,
   );
   // These markers address blocks for BetterOffice's editing API. The other stories keep theirs,
   // which tells a reviewer's comment or a footnote from the document's own text.
@@ -62,10 +70,22 @@ export async function extractOfficeText(path: string, extension: string) {
     "",
   );
   if (!text.trim()) throw new Error("No text extracted");
+  return {
+    text: text.trimEnd(),
+    truncated,
+    missingResults: diagnostics.some(({ code }) => code === "formula-result-missing"),
+  };
+}
+
+export async function extractOfficeText(path: string, extension: string) {
+  const { text, truncated, missingResults } = await parseOfficeText(
+    path,
+    extension,
+    SIDECAR_OUTPUT_BYTES,
+  );
   const notes = [
-    diagnostics.some(({ code }) => code === "formula-result-missing") &&
-      "[Some formulas have no saved result and appear as empty cells.]",
+    missingResults && "[Some formulas have no saved result and appear as empty cells.]",
     truncated && "[Extracted text truncated.]",
   ].filter(Boolean);
-  return [text.trimEnd(), ...notes].join("\n\n");
+  return [text, ...notes].join("\n\n");
 }

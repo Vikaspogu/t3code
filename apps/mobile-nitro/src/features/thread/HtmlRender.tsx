@@ -71,7 +71,7 @@ function htmlRenderResource(attachmentId: string, title: string) {
  * An agent's HTML render: only its own document may load in the top frame, and links it opens go
  * to Safari. Theme changes reach the loaded page as host-context messages.
  */
-function HtmlRenderFrame(props: {
+export function HtmlRenderFrame(props: {
   readonly uri: string;
   readonly nested: boolean;
   readonly onLoadError?: () => void;

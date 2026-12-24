@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import {
   AssetAccessError,
+  AuthSessionId,
+  AuthOrchestrationReadScope,
   AssetCreateUrlInput,
   AssetCreateUrlResult,
   AssetPreviewTypeValidationError,
@@ -26,9 +28,13 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse } from "effect/http";
 
+import * as AuthSessions from "../persistence/AuthSessions.ts";
+import * as ArtifactLibrary from "../artifactLibrary/ArtifactLibrary.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -194,6 +200,7 @@ const layerOrchestrator = Layer.effectDiscard(
       { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
     ),
   ),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
@@ -238,6 +245,85 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
   });
+
+  it.effect(
+    "binds Library previews to exact versions and revokes issued URLs with the session or enable generation",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+          VALUES ('project:asset-access','Review','/work','[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`;
+        const sessions = yield* AuthSessions.AuthSessionRepository;
+        const library = yield* ArtifactLibrary.ArtifactLibrary;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({ enableArtifactLibrary: true });
+        const saved = yield* library.save({
+          threadId: screenshotItem.threadId,
+          operationId: "preview-1",
+          source: { kind: "content", name: "review.html", text: "<p>Approval</p>" },
+        });
+        const resource = {
+          _tag: "artifact-version" as const,
+          id: saved.id,
+          version: saved.version,
+          disposition: "inline" as const,
+        };
+        const sessionId = AuthSessionId.make("library-session");
+        const time = yield* DateTime.now;
+        const session = {
+          sessionId,
+          subject: "library-user",
+          method: "browser-session-cookie" as const,
+          scopes: [AuthOrchestrationReadScope],
+          client: {
+            label: null,
+            ipAddress: null,
+            userAgent: null,
+            deviceType: "desktop" as const,
+            os: null,
+            browser: null,
+          },
+          issuedAt: time,
+          expiresAt: DateTime.add(time, { minutes: 5 }),
+        };
+        yield* sessions.create(session);
+        const denied = AuthSessionId.make("library-denied");
+        yield* sessions.create({ ...session, sessionId: denied, scopes: [] });
+        yield* Effect.flip(issueAssetUrl({ resource, sessionId: denied }));
+        yield* Effect.flip(issueAssetUrl({ resource: { ...resource, version: 2 }, sessionId }));
+        const issue = Effect.gen(function* () {
+          const url = yield* issueAssetUrl({ resource, sessionId });
+          const suffix = url.relativeUrl.slice(ASSET_ROUTE_PREFIX.length + 1);
+          const slash = suffix.indexOf("/");
+          const token = suffix.slice(0, slash);
+          expect(yield* resolveAsset(token, "other.html")).toBeNull();
+          const read = resolveAsset(token, suffix.slice(slash + 1));
+          expect(yield* read).toMatchObject({
+            kind: "artifact-version",
+            mimeType: "text/html",
+            download: false,
+            fileName: "review.html",
+          });
+          return read;
+        });
+        const original = yield* issue;
+        yield* settings.updateSettings({ enableArtifactLibrary: false });
+        expect(yield* original).toBeNull();
+        yield* settings.updateSettings({ enableArtifactLibrary: true });
+        expect(yield* original).toBeNull();
+        const renewed = yield* issue;
+        yield* sessions.revoke({ sessionId, revokedAt: time });
+        expect(yield* renewed).toBeNull();
+        yield* Effect.flip(issueAssetUrl({ resource, sessionId }));
+      }).pipe(
+        Effect.provide(
+          Layer.merge(ArtifactLibrary.layer, AuthSessions.layer).pipe(
+            Layer.provideMerge(ServerSettings.layerTest()),
+            Layer.provideMerge(layerTest),
+          ),
+        ),
+      ),
+  );
 
   it.effect("serves an image a tool returned inline from the stored item", () =>
     Effect.gen(function* () {
@@ -739,6 +825,9 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       const path = yield* Path.Path;
       const config = yield* ServerConfig.ServerConfig;
       const stateFile = path.join(config.secretsDir, "example.bin");
+      const managed = path.join(config.stateDir, "artifacts", "objects", "a".repeat(64));
+      yield* fs.makeDirectory(path.dirname(managed), { recursive: true });
+      yield* fs.writeFileString(managed, "Library document");
       yield* fs.makeDirectory(config.secretsDir, { recursive: true });
       yield* fs.writeFile(stateFile, new Uint8Array(32).fill(7));
       yield* fs.writeFileString(config.dbPath, "SQLite format 3");
@@ -747,6 +836,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
       yield* fs.symlink(stateFile, alias);
       const threadId = ThreadId.make("thread-1");
       for (const resource of [
+        { _tag: "media-file", threadId, path: managed, disposition: "attachment" },
         { _tag: "media-file", threadId, path: stateFile, disposition: "attachment" },
         { _tag: "media-file", threadId, path: alias, disposition: "attachment" },
         {

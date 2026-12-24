@@ -404,6 +404,8 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+    // Capture runs inside the projection transaction. Never take the settings write lock there.
+    readonly artifactLibraryEnabled?: boolean;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -488,6 +490,9 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    get artifactLibraryEnabled() {
+      return Ref.getUnsafe(currentSettingsRef).enableArtifactLibrary;
+    },
     updateSettings: (patch, guard) =>
       updateTestSettings(
         (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -1830,6 +1835,9 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    get artifactLibraryEnabled() {
+      return materialized?.value.enableArtifactLibrary === true;
+    },
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

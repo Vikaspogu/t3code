@@ -144,6 +144,7 @@ export const EnvironmentRequestInvalidReason = Schema.Literals([
   "scope_not_granted",
   "invalid_command",
   "project_not_empty",
+  "kept_items_confirmation_required",
   "invalid_history_cursor",
   "thread_transcript_too_large",
   "invalid_audio",

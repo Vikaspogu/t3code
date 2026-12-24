@@ -38,6 +38,8 @@ import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
+import * as ArtifactLibrary from "../artifactLibrary/ArtifactLibrary.ts";
+import { recordSelections } from "../artifactLibrary/ArtifactSelections.ts";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -338,6 +340,9 @@ const layerBase: Layer.Layer<
     const eventStore = yield* EventStore.EventStoreV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
+    const library = Option.getOrUndefined(
+      yield* Effect.serviceOption(ArtifactLibrary.ArtifactLibrary),
+    );
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const liveReactorEvents: Record<
@@ -414,6 +419,22 @@ const layerBase: Layer.Layer<
         .pipe(
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
+          Effect.andThen(
+            library &&
+              events.some(
+                ({ event }) =>
+                  library.capturesFile(event) ||
+                  event.type === "thread.deleted" ||
+                  (event.type === "run.updated" && event.payload.status === "rolled_back") ||
+                  (event.type === "turn-item.updated" &&
+                    ((event.payload.type === "proposed_plan" &&
+                      event.payload.status === "completed" &&
+                      !event.payload.streaming) ||
+                      library.capturesCommand(event.payload))),
+              )
+              ? library.notify
+              : Effect.void,
+          ),
         );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
@@ -627,7 +648,27 @@ const layerBase: Layer.Layer<
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        if (
+          library &&
+          storedEvents.some(
+            ({ event }) =>
+              event.type === "turn-item.updated" &&
+              (event.payload.type === "proposed_plan" || library.capturesCommand(event.payload)),
+          )
+        ) {
+          yield* library.capture(storedEvents);
+        }
         yield* projectionStore.applyStoredEvents(storedEvents);
+        for (const { event } of storedEvents) {
+          if (
+            event.type === "message.updated" &&
+            event.payload.role === "user" &&
+            event.payload.context?.records.length
+          )
+            yield* recordSelections(sql, event.payload);
+        }
+        if (library && storedEvents.some(({ event }) => library.capturesFile(event)))
+          yield* library.captureFiles(storedEvents);
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
       });
@@ -781,9 +822,12 @@ const layerBase: Layer.Layer<
         projectionStore.prepareProgress &&
         Option.isNone(yield* Effect.serviceOption(sql.transactionService))
       ) {
+        // Completed Library items need the capture savepoint before the projection changes.
         const position =
           event.type === "turn-item.updated" &&
           (event.payload.type === "dynamic_tool" || event.payload.type === "command_execution") &&
+          !library?.capturesCommand(event.payload) &&
+          !library?.capturesFile(event) &&
           input.moveTurnItemToEnd === undefined
             ? TurnItemPositionStore.preparePosition(sql, {
                 threadId: event.payload.threadId,
@@ -796,7 +840,12 @@ const layerBase: Layer.Layer<
         if (
           position ||
           event.type === "node.updated" ||
-          event.type === "message.updated" ||
+          (event.type === "message.updated" &&
+            !(
+              event.payload.role === "user" &&
+              event.payload.context?.records.some((r) => r.kind === "artifact")
+            ) &&
+            !library?.capturesFile(event)) ||
           event.type === "plan.updated" ||
           (event.type === "provider-turn.updated" && event.payload.tokenUsage !== undefined)
         ) {
@@ -1349,7 +1398,17 @@ const layerBase: Layer.Layer<
           return { receipt, event };
         }),
         (result) =>
-          result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+          result.event === undefined
+            ? Effect.void
+            : eventStore
+                .publishCommitted([result.event])
+                .pipe(
+                  Effect.andThen(
+                    result.event.type === "project.deleted" && library
+                      ? library.notify
+                      : Effect.void,
+                  ),
+                ),
         "command",
       );
       return { receipt: result.receipt, committed: result.event !== undefined };

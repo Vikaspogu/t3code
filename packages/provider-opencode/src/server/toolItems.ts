@@ -356,10 +356,18 @@ export function openCodeToolTurnItem(
   switch (openCodeToolProjectionKind(tool.name)) {
     case "command_execution": {
       const exitCode = recordNumber(tool.completedMetadata, "exit", "exitCode");
+      const command = recordString(input, "command", "cmd");
       return {
         ...base,
         type: "command_execution",
-        input: recordString(input, "command", "cmd") ?? stableJson(input),
+        input: command ?? stableJson(input),
+        // OpenCode's native shell tool can complete successfully on a nonzero process exit.
+        ...(exitCode === undefined &&
+        base.status === "completed" &&
+        command !== undefined &&
+        (tool.name === "bash" || tool.name === "shell")
+          ? { commandExecutionEvidence: "unknown" as const }
+          : {}),
         ...commandDescription(input),
         ...(output === undefined ? {} : { output }),
         ...(exitCode === undefined ? {} : { exitCode }),

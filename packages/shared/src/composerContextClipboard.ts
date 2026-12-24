@@ -51,7 +51,13 @@ export function decodeComposerContextFragment(
 ): ComposerContextClipboardFragment | null {
   if (!raw || raw.length > MAX_FRAGMENT_CHARS) return null;
   try {
-    return Option.getOrNull(decodeFragment(JSON.parse(raw)));
+    const fragment = Option.getOrNull(decodeFragment(JSON.parse(raw)));
+    if (!fragment) return null;
+    // A cross-project Library grant requires an explicit choice in the destination chat.
+    return {
+      ...fragment,
+      records: fragment.records.filter((record) => record.kind !== "artifact"),
+    };
   } catch {
     return null;
   }

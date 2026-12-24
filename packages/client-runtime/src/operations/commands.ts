@@ -92,6 +92,7 @@ export interface UpdateProjectInput extends CommandMetadata {
 }
 
 export interface DeleteProjectInput extends CommandMetadata {
+  readonly keptItemsConfirmation?: string;
   readonly projectId: ProjectId;
   readonly force?: boolean;
   readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
@@ -529,6 +530,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
       }
     | {
         readonly type: "project.delete";
+        readonly keptItemsConfirmation?: string;
         readonly commandId: CommandId;
         readonly projectId: ProjectId;
         readonly force?: boolean;
@@ -594,6 +596,9 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
     commandId: yield* allocateCommandId(input),
     projectId: input.projectId,
     ...(input.force === undefined ? {} : { force: input.force }),
+    ...(input.keptItemsConfirmation === undefined
+      ? {}
+      : { keptItemsConfirmation: input.keptItemsConfirmation }),
     ...(input.expectedThreadIds === undefined
       ? {}
       : { expectedThreadIds: input.expectedThreadIds }),
