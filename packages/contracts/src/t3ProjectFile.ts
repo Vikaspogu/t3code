@@ -76,6 +76,57 @@ export const T3ProjectFileScript = Schema.Struct({
 });
 export type T3ProjectFileScript = typeof T3ProjectFileScript.Type;
 
+export const T3_PROJECT_FILE_MAX_PROMPTS = 100;
+const T3_PROJECT_FILE_PROMPT_BODY_MAX_LENGTH = 16_384;
+const T3_PROJECT_FILE_PROMPT_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const T3ProjectFilePrompt = Schema.Struct({
+  slug: Schema.String.annotate({
+    description:
+      "Short slash-command identifier for this prompt (lowercase letters, digits, hyphens, underscores).",
+  })
+    .check(
+      Schema.isNonEmpty(),
+      Schema.isMaxLength(64),
+      Schema.isPattern(T3_PROJECT_FILE_PROMPT_SLUG_REGEX),
+    )
+    .pipe(
+      Schema.decodeTo(
+        Schema.String.check(
+          Schema.isNonEmpty(),
+          Schema.isMaxLength(64),
+          Schema.isPattern(T3_PROJECT_FILE_PROMPT_SLUG_REGEX),
+        ),
+        SchemaTransformation.trim(),
+      ),
+    ),
+  title: trimmedNonEmpty(
+    {
+      description: "Display name for the prompt shown in the slash command menu.",
+    },
+    120,
+  ),
+  description: Schema.optionalKey(
+    trimmedNonEmpty(
+      {
+        description: "Optional short summary of when to use this prompt.",
+      },
+      280,
+    ),
+  ),
+  body: trimmedNonEmpty(
+    {
+      description:
+        "Prompt template inserted into the composer. Supports {{branch}}, {{project}}, {{pr_url}}, and {{cwd}}.",
+    },
+    T3_PROJECT_FILE_PROMPT_BODY_MAX_LENGTH,
+  ),
+}).annotate({
+  description:
+    "A checked-in reusable prompt template shared with everyone who opens this repository.",
+});
+export type T3ProjectFilePrompt = typeof T3ProjectFilePrompt.Type;
+
 export const T3ProjectFile = Schema.Struct({
   $schema: Schema.optionalKey(
     Schema.String.annotate({
@@ -147,6 +198,12 @@ export const T3ProjectFile = Schema.Struct({
         description: "Project scripts shared with everyone who opens this repository in T3 Code.",
       })
       .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SCRIPTS)),
+  ),
+  prompts: Schema.optionalKey(
+    Schema.Unknown.annotate({
+      description:
+        "Checked-in prompt templates shown in the `/` composer menu for this repository.",
+    }),
   ),
 }).annotate({
   title: "T3 project file",

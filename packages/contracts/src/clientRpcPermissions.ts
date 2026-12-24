@@ -29,6 +29,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.artifactLibraryManage]: AuthOrchestrationOperateScope,
   [WS_METHODS.artifactLibraryRetry]: AuthOrchestrationOperateScope,
   [WS_METHODS.artifactLibraryRemoval]: AuthOrchestrationReadScope,
+  [WS_METHODS.promptLibrarySave]: AuthOrchestrationOperateScope,
+  [WS_METHODS.promptLibraryDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.orbitVoiceStart]: AuthOrchestrationOperateScope,
   [WS_METHODS.orbitVoiceSubmit]: AuthOrchestrationOperateScope,
   [WS_METHODS.orbitVoiceEnd]: AuthOrchestrationOperateScope,

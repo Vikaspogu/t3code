@@ -6,6 +6,7 @@ import type {
   EnvironmentId,
   EnvironmentMachineKind,
   PullRequestContextMetadata,
+  PromptLibraryEntry,
   ScopedThreadRef,
   ServerProviderSkill,
   ServerProviderSlashCommand,
@@ -81,6 +82,13 @@ export type ComposerCommandItem =
     }
   | {
       readonly id: string;
+      readonly type: "prompt";
+      readonly prompt: PromptLibraryEntry;
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
       readonly type: "model";
       readonly option: ModelOption;
       readonly label: string;
@@ -132,6 +140,8 @@ function itemIcon(item: ComposerCommandItem, m: M): AppSymbolName | null {
       return "terminal";
     case "skill":
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
+    case "prompt":
+      return "doc.text";
     case "path":
     case "model":
       return null;

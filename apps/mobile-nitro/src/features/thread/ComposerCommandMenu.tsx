@@ -27,6 +27,11 @@ import {
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import {
+  filterPromptLibraryEntries,
+  expandPromptTemplate,
+  type PromptLibraryVariableContext,
+} from "@t3tools/shared/promptLibrary";
+import {
   AuthFilesystemReadScope,
   type ComposerContextRecord,
   type EnvironmentId,
@@ -34,6 +39,8 @@ import {
   type ProjectId,
   type ProjectSearchEntriesResult,
   type PullRequestContextMetadata,
+  type PromptLibraryEntry,
+  type PromptLibraryListResult,
   type PullRequestListResult,
   resolveEnvironmentMachineKind,
   type ScopedThreadRef,
@@ -93,7 +100,7 @@ import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
 import { providerWorkspaceSnapshotRefresh } from "../../state/providerWorkspace.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { useEnvironmentScope } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import {
   environmentProjects,
   environmentThreadDetails,
@@ -115,6 +122,13 @@ type CommandItem =
   | {
       readonly id: string;
       readonly type: "model-picker";
+      readonly label: string;
+      readonly description: string;
+    }
+  | {
+      readonly id: string;
+      readonly type: "prompt";
+      readonly prompt: PromptLibraryEntry;
       readonly label: string;
       readonly description: string;
     }
@@ -191,6 +205,7 @@ const NO_PROJECT = Atom.make(null);
 const NO_WORKTREE = Atom.make<string | null>(null);
 const NO_ENTRIES = Atom.make(AsyncResult.initial<ProjectSearchEntriesResult, never>(false));
 const NO_PULL_REQUESTS = Atom.make(AsyncResult.initial<PullRequestListResult, never>(false));
+const NO_PROMPT_LIBRARY = Atom.make(AsyncResult.initial<PromptLibraryListResult, never>(false));
 const NO_SHELLS = Atom.make([]);
 const NO_PROJECTS = Atom.make([]);
 const NO_PRESENTATIONS = Atom.make(new Map());
@@ -282,6 +297,7 @@ function slashItems(input: {
   readonly local: LocalCommands;
   readonly offersSecret: boolean;
   readonly resolve: MessageResolver;
+  readonly promptEntries: ReadonlyArray<PromptLibraryEntry>;
 }): CommandItem[] {
   const { resolve } = input;
   const query = input.trigger.query.toLowerCase();
@@ -361,7 +377,17 @@ function slashItems(input: {
     })
     .sort((left, right) => left.score - right.score)
     .map(({ skill }) => skillItem(skill, `skill:${skill.name}`));
-  return dedupeSlashMenuItems([...items, ...ranked]);
+  const promptItems: Array<CommandItem> = filterPromptLibraryEntries(
+    input.promptEntries,
+    query,
+  ).map((entry) => ({
+    id: `prompt:${entry.id}`,
+    type: "prompt",
+    prompt: entry,
+    label: `/${entry.slug}`,
+    description: entry.description ?? entry.title,
+  }));
+  return dedupeSlashMenuItems([...items, ...promptItems, ...ranked]);
 }
 
 /** `$`: apps/mobile's skill ranking, 20 at most. */
@@ -472,7 +498,7 @@ function modelItems(
   }));
 }
 
-function replacementFor(item: CommandItem): string {
+function replacementFor(item: CommandItem, promptContext: PromptLibraryVariableContext): string {
   switch (item.type) {
     case "command":
       return item.command === "side" || item.command === "btw" ? `/${item.command} ` : "";
@@ -480,6 +506,8 @@ function replacementFor(item: CommandItem): string {
     case "environment":
     case "pull-request":
       return "";
+    case "prompt":
+      return expandPromptTemplate(item.prompt.body, promptContext);
     case "path":
       return `${serializeComposerFileLink(item.path)} `;
     case "skill":
@@ -629,6 +657,9 @@ function ItemIcon(props: { readonly item: CommandItem; readonly theme: Theme }) 
   if (item.type === "environment") {
     return <Icon name={MACHINE_SYMBOLS[item.machine]} size={14} color={theme.iconSubtle} />;
   }
+  if (item.type === "prompt") {
+    return <Icon name="doc.text" size={14} color={theme.iconSubtle} />;
+  }
   const name =
     item.type === "path"
       ? item.kind === "directory"
@@ -742,6 +773,7 @@ function MenuPopover(props: {
   readonly local: LocalCommands;
   readonly mentionsEnvironments: boolean;
   readonly projectId: ProjectId | null;
+  readonly projectName: string | null;
   readonly repository: string | null;
   readonly expandsSkillText: boolean;
   readonly onEdit: ComposerMenuEdit;
@@ -758,7 +790,7 @@ function MenuPopover(props: {
     trigger.kind === "path" ? trigger.query : null,
   );
   const threadShell = useAtomValue(
-    trigger.kind === "pull-request"
+    trigger.kind === "pull-request" || trigger.kind === "slash-command"
       ? environmentThreadShells.threadShellAtom(props.threadRef)
       : NO_SHELL,
   );
@@ -804,6 +836,15 @@ function MenuPopover(props: {
       link.label,
     ]),
   );
+  const promptLibraryResult = useAtomValue(
+    trigger.kind === "slash-command"
+      ? serverEnvironment.promptLibraryList({
+          environmentId,
+          input: props.projectId ? { projectId: props.projectId } : {},
+        })
+      : NO_PROMPT_LIBRARY,
+  );
+  const promptEntries = AsyncResult.getOrElse(promptLibraryResult, () => null)?.prompts ?? [];
   const items: CommandItem[] =
     trigger.kind === "slash-command"
       ? slashItems({
@@ -815,6 +856,7 @@ function MenuPopover(props: {
           local: props.local,
           offersSecret: props.onAddSecret !== null,
           resolve: m,
+          promptEntries,
         })
       : trigger.kind === "skill"
         ? skillItems(trigger, props.provider, props.cwd, props.expandsSkillText)
@@ -947,7 +989,15 @@ function MenuPopover(props: {
       if (props.onEdit(trigger, "")) props.onAddSecret?.();
       return;
     }
-    props.onEdit(trigger, replacementFor(item));
+    props.onEdit(
+      trigger,
+      replacementFor(item, {
+        branch: threadShell?.branch ?? null,
+        project: props.projectName,
+        prUrl: threadShell?.pullRequests?.[0]?.url ?? null,
+        cwd: props.cwd,
+      }),
+    );
     if (item.type === "model-picker") openModelPicker(props.threadRef);
     if (item.type === "command" && item.command === "clear") {
       setFreshSessionPending(props.draftKey, true);
@@ -1107,6 +1157,7 @@ export const ComposerCommandMenu = memo(
         local={local}
         mentionsEnvironments={offersLinkedEnvironments(picks.config)}
         projectId={picks.config && project ? project.id : null}
+        projectName={project?.title ?? null}
         repository={project?.repositoryIdentity?.displayName ?? null}
         expandsSkillText={props.expandsSkillText}
         onEdit={props.onEdit}

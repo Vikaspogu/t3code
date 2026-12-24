@@ -19,6 +19,15 @@ import {
   ArtifactLibraryRemovalResult,
 } from "./artifactLibrary.ts";
 import {
+  PromptLibraryDeleteInput,
+  PromptLibraryDeleteResult,
+  PromptLibraryError,
+  PromptLibraryListInput,
+  PromptLibraryListResult,
+  PromptLibrarySaveInput,
+  PromptLibrarySaveResult,
+} from "./promptLibrary.ts";
+import {
   AgentMcpServers,
   AgentToolsList,
   AgentToolsListError,
@@ -774,6 +783,9 @@ export const WS_METHODS = {
   artifactLibraryManage: "artifactLibrary.manage",
   artifactLibraryRetry: "artifactLibrary.retry",
   artifactLibraryRemoval: "artifactLibrary.removal",
+  promptLibraryList: "prompts.list",
+  promptLibrarySave: "prompts.save",
+  promptLibraryDelete: "prompts.delete",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -1488,6 +1500,24 @@ const WsArtifactLibraryReadRpc = Rpc.make(WS_METHODS.artifactLibraryRead, {
   payload: ArtifactLibraryReadInput,
   success: ArtifactLibraryReadResult,
   error: Schema.Union([ArtifactLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsPromptLibraryListRpc = Rpc.make(WS_METHODS.promptLibraryList, {
+  payload: PromptLibraryListInput,
+  success: PromptLibraryListResult,
+  error: Schema.Union([PromptLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsPromptLibrarySaveRpc = Rpc.make(WS_METHODS.promptLibrarySave, {
+  payload: PromptLibrarySaveInput,
+  success: PromptLibrarySaveResult,
+  error: Schema.Union([PromptLibraryError, EnvironmentAuthorizationError]),
+});
+
+const WsPromptLibraryDeleteRpc = Rpc.make(WS_METHODS.promptLibraryDelete, {
+  payload: PromptLibraryDeleteInput,
+  success: PromptLibraryDeleteResult,
+  error: Schema.Union([PromptLibraryError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -3327,4 +3357,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  WsPromptLibraryListRpc,
+  WsPromptLibrarySaveRpc,
+  WsPromptLibraryDeleteRpc,
 ).middleware(RpcScopeAuthorization);

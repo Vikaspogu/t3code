@@ -59,6 +59,7 @@ import {
   slashCommandItemsForPromptPosition,
 } from "./composerSlashCommandSearch";
 import { threadOpens } from "~/state/threadOpens";
+import { serverEnvironment } from "~/state/server";
 
 const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
 const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
@@ -163,6 +164,14 @@ export function useComposerMenuItems({
     messages,
   );
 
+  const promptLibraryLookup = useEnvironmentQuery(
+    composerTriggerKind === "slash-command"
+      ? serverEnvironment.promptLibraryList({
+          environmentId,
+          input: pullRequestProjectId ? { projectId: pullRequestProjectId } : {},
+        })
+      : null,
+  );
   const pullRequestListTargets =
     composerTriggerKind !== "pull-request" ||
     pullRequestProjectId === null ||
@@ -378,8 +387,20 @@ export function useComposerMenuItems({
           item.command.name !== "fork" &&
           (item.command.name !== "clear" || !freshSessionAvailable),
       );
+      const promptItems = (promptLibraryLookup.data?.prompts ?? []).map((entry) => ({
+        id: `prompt:${entry.id}`,
+        type: "prompt" as const,
+        entry,
+        label: `/${entry.slug}`,
+        description: entry.description ?? entry.title,
+      }));
       const slashCommandItems = slashCommandItemsForPromptPosition(
-        [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
+        [
+          ...builtInSlashCommandItems,
+          ...visibleProviderSlashCommandItems,
+          ...skillItems,
+          ...promptItems,
+        ],
         slashCommandAtPromptStart,
       );
       return dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));

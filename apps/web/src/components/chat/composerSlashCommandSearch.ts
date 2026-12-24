@@ -9,7 +9,7 @@ import { scoreProviderSkill } from "../../providerSkillSearch";
 
 type SlashSearchItem = Extract<
   ComposerCommandItem,
-  { type: "slash-command" | "provider-slash-command" | "skill" }
+  { type: "slash-command" | "provider-slash-command" | "skill" | "prompt" }
 >;
 
 /** Only skills, the model picker and /secret work inside a message. */
@@ -23,6 +23,7 @@ export function slashCommandItemsForPromptPosition(
   return items.filter(
     (item) =>
       item.type === "skill" ||
+      item.type === "prompt" ||
       (item.type === "slash-command" && (item.command === "model" || item.command === "secret")),
   );
 }
@@ -43,7 +44,9 @@ function scoreSlashCommandItem(item: SlashSearchItem, query: string): number | n
   const primaryValue =
     item.type === "slash-command"
       ? item.command.toLowerCase()
-      : item.command.name.normalize("NFC").toLowerCase();
+      : item.type === "prompt"
+        ? item.entry.slug.normalize("NFC").toLowerCase()
+        : item.command.name.normalize("NFC").toLowerCase();
   const description = item.description.normalize("NFC").toLowerCase();
   const commandQuery = query.normalize("NFC");
 
@@ -66,6 +69,18 @@ function scoreSlashCommandItem(item: SlashSearchItem, query: string): number | n
       boundaryBase: 24,
       includesBase: 26,
     }),
+    ...(item.type === "prompt"
+      ? [
+          scoreQueryMatch({
+            value: item.entry.title.normalize("NFC").toLowerCase(),
+            query: commandQuery,
+            exactBase: 10,
+            prefixBase: 12,
+            boundaryBase: 14,
+            includesBase: 16,
+          }),
+        ]
+      : []),
   ].filter((score): score is number => score !== null);
 
   if (scores.length === 0) {
@@ -106,7 +121,9 @@ export function searchSlashCommandItems(
             ? `0\u0000${item.command}`
             : item.type === "provider-slash-command"
               ? `1\u0000${item.command.name}\u0000${item.provider}`
-              : `2\u0000${item.skill.name}\u0000${item.provider}`,
+              : item.type === "prompt"
+                ? `3\u0000${item.entry.source === "project" ? "0" : "1"}\u0000${item.entry.slug}`
+                : `2\u0000${item.skill.name}\u0000${item.provider}`,
       },
       Number.POSITIVE_INFINITY,
     );
