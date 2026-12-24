@@ -33,12 +33,104 @@ export type ThreadListStatusInput = Pick<
   readonly source?: Pick<EnvironmentThreadShell["source"], "pendingRuntimeRequest"> | undefined;
 };
 
+export type ThreadAttentionBucket = "attention" | "done" | "active" | "degraded" | "idle";
+
+export type ThreadAttentionClassification = {
+  readonly bucket: ThreadAttentionBucket;
+  readonly status: ThreadListStatus;
+  readonly priority: number;
+  readonly hasUnseenCompletion: boolean;
+};
+
+type ThreadAttentionRule = {
+  readonly bucket: ThreadAttentionBucket;
+  readonly priority: number;
+};
+
+// Lower priority values surface first in workspace badges and activity feeds.
+const DONE_ATTENTION_PRIORITY = 10;
+
+const THREAD_ATTENTION_RULES: Record<ThreadListStatus, ThreadAttentionRule> = {
+  failed: { bucket: "attention", priority: 0 },
+  approval: { bucket: "attention", priority: 1 },
+  input: { bucket: "attention", priority: 2 },
+  action: { bucket: "attention", priority: 3 },
+  request: { bucket: "attention", priority: 4 },
+  limited: { bucket: "attention", priority: 5 },
+  offline: { bucket: "degraded", priority: 20 },
+  reconnecting: { bucket: "degraded", priority: 21 },
+  connecting: { bucket: "degraded", priority: 22 },
+  working: { bucket: "active", priority: 30 },
+  preparing: { bucket: "active", priority: 31 },
+  waiting: { bucket: "active", priority: 32 },
+  ready: { bucket: "idle", priority: 40 },
+};
+
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
   readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunQuiet"> | undefined;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput & ThreadUnseenCompletionInput;
+
+export function classifyThreadAttention(
+  thread: ThreadListRowStatusInput,
+): ThreadAttentionClassification {
+  const status = resolveThreadListRowStatus(thread);
+  const unseenCompletion = hasUnseenCompletion(thread);
+
+  if (status === "ready" && unseenCompletion) {
+    return {
+      bucket: "done",
+      status,
+      priority: DONE_ATTENTION_PRIORITY,
+      hasUnseenCompletion: unseenCompletion,
+    };
+  }
+
+  const rule = THREAD_ATTENTION_RULES[status];
+  return {
+    bucket: rule.bucket,
+    status,
+    priority: rule.priority,
+    hasUnseenCompletion: unseenCompletion,
+  };
+}
+
+export type WorkspaceAttentionSummary = {
+  readonly total: number;
+  readonly counts: Readonly<Record<ThreadAttentionBucket, number>>;
+  readonly top: ThreadAttentionClassification | null;
+};
+
+export function summarizeWorkspaceAttention(
+  threads: ReadonlyArray<ThreadListRowStatusInput>,
+): WorkspaceAttentionSummary {
+  const counts: Record<ThreadAttentionBucket, number> = {
+    attention: 0,
+    done: 0,
+    active: 0,
+    degraded: 0,
+    idle: 0,
+  };
+
+  let top: ThreadAttentionClassification | null = null;
+
+  for (const thread of threads) {
+    const classified = classifyThreadAttention(thread);
+    counts[classified.bucket] += 1;
+
+    if (top === null || classified.priority < top.priority) {
+      top = classified;
+    }
+  }
+
+  return {
+    total: threads.length,
+    counts,
+    top,
+  };
+}
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
   const completedAt = thread.latestRun?.completedAt;

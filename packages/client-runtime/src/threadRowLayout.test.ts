@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  COMPACT_SIDEBAR_ROW_LAYOUT,
+  COMPACT_STORED_SIDEBAR_ROW_LAYOUT,
+  isCompactSidebarRowLayout,
   insertSidebarRowSpacer,
   MOBILE_DEFAULT_STORED_LAYOUT,
   moveSidebarRowToken,
@@ -109,6 +112,36 @@ describe("mobile thread row defaults", () => {
     ]);
     expect(ids(layout.bottom)).toEqual([]);
     expect(storedSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT)).toEqual({});
+  });
+});
+
+describe("compact thread row preset", () => {
+  it("keeps essential items on the top line, hides metadata, and round-trips on web and mobile", () => {
+    expect(ids(COMPACT_SIDEBAR_ROW_LAYOUT.top)).toEqual([
+      "projectIcon",
+      "title",
+      "spacer",
+      "agents",
+      "time",
+    ]);
+    expect(COMPACT_SIDEBAR_ROW_LAYOUT.middle).toEqual([]);
+    expect(COMPACT_SIDEBAR_ROW_LAYOUT.bottom).toEqual([]);
+    expect(COMPACT_SIDEBAR_ROW_LAYOUT.keepLines).toEqual([]);
+    expect(isCompactSidebarRowLayout(COMPACT_SIDEBAR_ROW_LAYOUT)).toBe(true);
+    expect(isCompactSidebarRowLayout(resolveSidebarRowLayout({}))).toBe(false);
+    expect(
+      isCompactSidebarRowLayout(resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT)),
+    ).toBe(false);
+
+    for (const defaults of [undefined, MOBILE_DEFAULT_STORED_LAYOUT]) {
+      const saved = storedSidebarRowLayout(COMPACT_SIDEBAR_ROW_LAYOUT, defaults);
+      const reloaded = resolveSidebarRowLayout(saved, defaults);
+      expect(reloaded).toEqual(COMPACT_SIDEBAR_ROW_LAYOUT);
+      expect(isCompactSidebarRowLayout(reloaded)).toBe(true);
+    }
+    expect(resolveSidebarRowLayout(COMPACT_STORED_SIDEBAR_ROW_LAYOUT)).toEqual(
+      COMPACT_SIDEBAR_ROW_LAYOUT,
+    );
   });
 });
 

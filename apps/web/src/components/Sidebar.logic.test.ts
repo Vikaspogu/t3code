@@ -1131,6 +1131,7 @@ describe("Sidebar status helpers", () => {
       expect(resolveSidebarFolderDot([working, unread])).toBe("working");
       expect(resolveSidebarFolderDot([unread])).toBe("unread");
       expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
+      expect(resolveSidebarFolderDot([limited, failed])).toBe("failed");
     });
   });
 

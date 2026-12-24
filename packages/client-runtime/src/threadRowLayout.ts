@@ -1,4 +1,5 @@
 import {
+  COMPACT_STORED_SIDEBAR_ROW_LAYOUT,
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
   SIDEBAR_ROW_ITEM_FORMS,
   SIDEBAR_ROW_LINES,
@@ -145,6 +146,10 @@ export function resolveSidebarRowLayout(
 }
 
 export const DEFAULT_SIDEBAR_ROW_LAYOUT = resolveSidebarRowLayout({});
+export const COMPACT_SIDEBAR_ROW_LAYOUT = resolveSidebarRowLayout(
+  COMPACT_STORED_SIDEBAR_ROW_LAYOUT,
+);
+export { COMPACT_STORED_SIDEBAR_ROW_LAYOUT };
 
 function storedLines(layout: SidebarRowLayout): Record<SidebarRowLine | "keep", string[]> {
   return {
@@ -169,6 +174,10 @@ export function isDefaultSidebarRowLayout(
     stored.keep.join() === expected.keep.join() &&
     SIDEBAR_ROW_LINES.every((line) => stored[line].join() === expected[line].join())
   );
+}
+
+export function isCompactSidebarRowLayout(layout: SidebarRowLayout) {
+  return isDefaultSidebarRowLayout(layout, COMPACT_STORED_SIDEBAR_ROW_LAYOUT);
 }
 
 /** A layout equal to the default saves as `{}`, so later default changes still reach it. */

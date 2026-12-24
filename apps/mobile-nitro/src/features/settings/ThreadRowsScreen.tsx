@@ -10,6 +10,8 @@ import type { ThreadListProvider } from "@t3tools/client-runtime/state/thread-li
 import { resolveThreadProviderInstance } from "@t3tools/client-runtime/state/thread-provider-instance";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  COMPACT_SIDEBAR_ROW_LAYOUT,
+  isCompactSidebarRowLayout,
   findSidebarRowToken,
   insertSidebarRowSpacer,
   isDefaultSidebarRowLayout,
@@ -34,7 +36,7 @@ import {
 } from "@t3tools/client-runtime/thread-row-preview-threads";
 import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "nitro-ui-renderer";
 
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
@@ -124,9 +126,68 @@ function HeightSketch(props: { readonly sameHeight: boolean }) {
   );
 }
 
-function HeightChoiceCard(props: {
+function PresetSketch(props: { readonly compact: boolean }) {
+  const theme = useTheme();
+  const rows = props.compact ? ["a", "b", "c", "d"] : ["a", "b", "c"];
+  return (
+    <View
+      layout={{ gap: 4, padding: 8 }}
+      style={{ background: theme.screen, cornerRadius: 12, cornerCurve: "continuous" }}
+    >
+      {rows.map((key) => (
+        <View
+          key={key}
+          layout={
+            props.compact
+              ? {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingLeft: 8,
+                  paddingRight: 8,
+                  paddingTop: 5,
+                  paddingBottom: 5,
+                }
+              : { gap: 4, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }
+          }
+          style={{ background: theme.subtle, cornerRadius: 6 }}
+        >
+          {props.compact ? (
+            <>
+              <View
+                layout={{ width: 6, height: 6 }}
+                style={{ background: theme.tertiary, cornerRadius: 3 }}
+              />
+              <View
+                layout={{ height: 4, flex: 1 }}
+                style={{ background: theme.secondary, cornerRadius: 2 }}
+              />
+              <View
+                layout={{ width: 12, height: 4 }}
+                style={{ background: theme.tertiary, cornerRadius: 2 }}
+              />
+            </>
+          ) : (
+            <>
+              <View
+                layout={{ height: 4, width: "80%" }}
+                style={{ background: theme.secondary, cornerRadius: 2 }}
+              />
+              <View
+                layout={{ height: 4, width: "55%" }}
+                style={{ background: theme.tertiary, cornerRadius: 2 }}
+              />
+            </>
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function ChoiceCard(props: {
   readonly label: string;
-  readonly sameHeight: boolean;
+  readonly picture: ReactNode;
   readonly selected: boolean;
   readonly onPress: () => void;
 }) {
@@ -142,7 +203,7 @@ function HeightChoiceCard(props: {
         borderColor: props.selected ? theme.primary : theme.screenClear,
       }}
     >
-      <HeightSketch sameHeight={props.sameHeight} />
+      {props.picture}
       <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <View
           layout={{
@@ -207,6 +268,7 @@ export function ThreadRowsScreen() {
   const layout = resolveSidebarRowLayout(preferences.threadRowLayout, MOBILE_DEFAULT_STORED_LAYOUT);
   const rowLayout = withoutSidebarRowItem(layout, "terminals");
   const isDefault = isDefaultSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT);
+  const isCompact = isCompactSidebarRowLayout(layout);
   const sameHeight = layout.keepLines.length > 0;
 
   const edit = (change: (current: SidebarRowLayout) => SidebarRowLayout) => {
@@ -466,6 +528,32 @@ export function ThreadRowsScreen() {
       </View>
       {belowFoldReady ? (
         <>
+          <View layout={{ gap: 8 }}>
+            <Text
+              fontSize={13}
+              fontWeight="semibold"
+              color={theme.secondary}
+              layout={{ paddingLeft: 16, paddingRight: 16 }}
+            >
+              {m(msg({ context: "preset arrangement of items in a thread row" })`Preset`)}
+            </Text>
+            <View layout={{ flexDirection: "row", gap: 12 }}>
+              <ChoiceCard
+                label={m(msg({ context: "default multi-line thread row preset" })`Default`)}
+                picture={<PresetSketch compact={false} />}
+                selected={isDefault}
+                onPress={() =>
+                  edit(() => resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT))
+                }
+              />
+              <ChoiceCard
+                label={m(msg({ context: "single-line compact thread row preset" })`Compact`)}
+                picture={<PresetSketch compact />}
+                selected={isCompact}
+                onPress={() => edit(() => COMPACT_SIDEBAR_ROW_LAYOUT)}
+              />
+            </View>
+          </View>
           <GroupedSection
             title={m(msg("Layout"))}
             footer={m(
@@ -584,15 +672,15 @@ export function ThreadRowsScreen() {
               {m(msg("Row height"))}
             </Text>
             <View layout={{ flexDirection: "row", gap: 12 }}>
-              <HeightChoiceCard
+              <ChoiceCard
                 label={m(msg("Fit each thread"))}
-                sameHeight={false}
+                picture={<HeightSketch sameHeight={false} />}
                 selected={!sameHeight}
                 onPress={() => setSameHeight(false)}
               />
-              <HeightChoiceCard
+              <ChoiceCard
                 label={m(msg("Same height"))}
-                sameHeight
+                picture={<HeightSketch sameHeight />}
                 selected={sameHeight}
                 onPress={() => setSameHeight(true)}
               />
