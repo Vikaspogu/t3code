@@ -18,6 +18,11 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import {
+  type CachedMcpCatalogStats,
+  cachedCatalogStatsKey,
+  estimateSkillMetadataBytes,
+} from "./contextInventory.ts";
 
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
@@ -78,6 +83,8 @@ export function listAgentTools(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
+  /** Optional already-cached MCP tool stats (never spawns cold servers). */
+  readonly cachedCatalogStats?: ReadonlyMap<string, CachedMcpCatalogStats> | undefined;
 }): AgentToolsList {
   const project = resolveProjectSettings(input.settings, input.projectId).settings;
   const effective = applyThreadToolOverrides(project, input.overrides);
@@ -88,29 +95,42 @@ export function listAgentTools(input: {
   const mcpServers = Object.entries(project.mcpServers)
     .map(([name, server]): AgentToolsMcpServer => {
       const own = projectEntries !== undefined && Object.hasOwn(projectEntries, name);
+      const summary = mcpServerTransportSummary(server.transport);
+      const cached = input.cachedCatalogStats?.get(cachedCatalogStatsKey(name, summary));
       return {
         name,
-        summary: mcpServerTransportSummary(server.transport),
+        summary,
         definedBy: own && projectEntries[name]!.transport !== undefined ? "project" : "settings",
         settingsEnabled: server.enabled,
         enabled: effective.mcpServers[name]!.enabled,
+        ...(cached === undefined
+          ? {}
+          : {
+              cachedToolCount: cached.toolCount,
+              cachedSchemaBytes: cached.schemaBytes,
+            }),
       };
     })
     .toSorted(byName);
   const skills = new Map<
     string,
-    { name: string; description?: string; providers: ProviderInstanceId[] }
+    { name: string; description?: string; metadataBytes: number; providers: ProviderInstanceId[] }
   >();
   for (const provider of input.providers) {
     const workspace = provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.cwd);
     for (const skill of workspace?.skills ?? provider.skills) {
       if (!skill.enabled) continue;
       const key = skill.name.toLowerCase();
+      const metadataBytes = estimateSkillMetadataBytes(skill);
       const entry = skills.get(key) ?? {
         name: skill.name,
         ...(skill.description === undefined ? {} : { description: skill.description }),
+        metadataBytes,
         providers: [],
       };
+      if (metadataBytes > entry.metadataBytes) {
+        entry.metadataBytes = metadataBytes;
+      }
       if (!entry.providers.includes(provider.instanceId)) entry.providers.push(provider.instanceId);
       skills.set(key, entry);
     }

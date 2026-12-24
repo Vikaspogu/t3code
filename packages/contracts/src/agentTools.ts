@@ -200,6 +200,10 @@ export const AgentToolsMcpServer = Schema.Struct({
   settingsEnabled: Schema.Boolean,
   /** On for the thread's sessions. */
   enabled: Schema.Boolean,
+  /** Number of tools in the cached MCP catalog, when available (never spawns cold servers). */
+  cachedToolCount: Schema.optionalKey(Schema.Number),
+  /** UTF-8 byte length of cached serialized MCP tool schemas, when available. */
+  cachedSchemaBytes: Schema.optionalKey(Schema.Number),
 });
 export type AgentToolsMcpServer = typeof AgentToolsMcpServer.Type;
 
@@ -210,6 +214,8 @@ export const AgentToolsSkill = Schema.Struct({
   providers: Schema.Array(ProviderInstanceId),
   settingsEnabled: Schema.Boolean,
   enabled: Schema.Boolean,
+  /** UTF-8 byte length of advertised skill metadata (name, displayName, description). */
+  metadataBytes: Schema.optionalKey(Schema.Number),
 });
 export type AgentToolsSkill = typeof AgentToolsSkill.Type;
 

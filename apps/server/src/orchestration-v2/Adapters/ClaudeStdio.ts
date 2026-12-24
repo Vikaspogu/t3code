@@ -6,7 +6,11 @@ import {
   type McpServerConfig,
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
-import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts";
+import {
+  mcpServerTransportSummary,
+  mcpServerVariableRecord,
+  type McpStdioTransport,
+} from "@t3tools/contracts";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -429,7 +433,13 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
         const time =
           complete || savedTime === undefined ? yield* Clock.currentTimeMillis : savedTime;
         const next = NodeCrypto.randomUUID();
-        const text = stringify({ time, revision: next, catalog });
+        const text = stringify({
+          time,
+          revision: next,
+          serverName: name,
+          transportSummary: mcpServerTransportSummary(transport),
+          catalog,
+        });
         if (exposesSecret(text, transport, environment, session)) {
           yield* fs.remove(file, { force: true });
           revision = undefined;

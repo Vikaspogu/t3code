@@ -18,6 +18,7 @@ import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequ
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import { listAgentTools } from "./mcp/resolveAgentTools.ts";
+import { readCachedMcpCatalogStats } from "./mcp/contextInventory.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -4592,12 +4593,17 @@ export const layerWsRpc = (
                 { concurrency: "unbounded", discard: true },
               );
             }
+            const path = yield* Path.Path;
+            const cachedCatalogStats = yield* readCachedMcpCatalogStats(
+              path.join(config.stateDir, "mcp-catalogs"),
+            );
             return listAgentTools({
               settings: yield* serverSettings.getSettings,
               projectId,
               overrides: thread?.toolOverrides,
               providers: yield* providerRegistry.getProviders,
               cwd,
+              cachedCatalogStats,
             });
           }),
           [WS_METHODS.threadHandoffOptions]: ({ threadId }) =>

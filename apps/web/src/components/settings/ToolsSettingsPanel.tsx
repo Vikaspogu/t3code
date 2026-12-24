@@ -54,6 +54,7 @@ import { Switch } from "../ui/switch";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { useMcpServerDialog } from "./McpServerDialog";
+import { ContextInventorySection } from "./ContextInventorySection";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
@@ -376,6 +377,12 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
             </Button>
           </div>
         </FoldedSettingsSection>
+      ) : null}
+      {!projectScoped || projects.length === 1 ? (
+        <ContextInventorySection
+          environmentId={environmentId}
+          projectId={projectScoped ? projects[0]!.id : undefined}
+        />
       ) : null}
       {servers.dialog}
     </SettingsPageContainer>
