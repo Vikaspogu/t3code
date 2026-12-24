@@ -40,7 +40,8 @@ import { type MessageResolver, useFormattingLocale, useMessages } from "../../i1
 import { serverEnvironment } from "../../state/server.ts";
 import { openArtifactLibrary } from "../../navigation/rootNavigation.ts";
 import { environmentPresentations } from "../../state/environments.ts";
-import { useUsage } from "../../state/usage.ts";
+import { useUsage, useUsageAttribution } from "../../state/usage.ts";
+import { type AttributionTab, UsageAttributionCard } from "./UsageAttributionCard.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { filterMenu, NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -138,6 +139,8 @@ export function UsageScreen() {
     hiddenProviders,
     !showingLimits,
   );
+  const [attributionTab, setAttributionTab] = useState<AttributionTab>("projects");
+  const attribution = useUsageAttribution(window, selectedEnvironmentIds, !showingLimits);
   const isFocused = useIsFocused();
   const limits = useRefreshLimits(selectedEnvironmentIds, isFocused && showingLimits);
   const sourceMessages = showingLimits
@@ -400,6 +403,29 @@ export function UsageScreen() {
           ),
         );
       }
+      add(
+        "attribution",
+        dim(
+          <SectionCard title={m(msg("By project & thread"))}>
+            <UsageAttributionCard
+              merged={attribution.merged}
+              isPending={attribution.isPending}
+              error={attribution.error}
+              showEnvironment={selectedEnvironments.length > 1}
+              tab={attributionTab}
+              onSelectTab={setAttributionTab}
+            />
+          </SectionCard>,
+        ),
+        JSON.stringify([
+          attributionTab,
+          attribution.isPending,
+          attribution.error,
+          progress.dimmed,
+          selectedEnvironments.length,
+          attribution.merged,
+        ]),
+      );
     }
   }
 

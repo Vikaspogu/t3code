@@ -4,6 +4,8 @@ import {
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
+  ProjectId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -200,3 +202,64 @@ export class UsageReadError extends Schema.TaggedError<UsageReadError>()("UsageR
     return `Usage read failed (${this.reason}): ${this.detail}`;
   }
 }
+
+export const UsageAttributionInput = Schema.Struct({
+  sinceDay: UsageDay,
+  untilDay: UsageDay,
+  timeZone: NonBlankString,
+  /** Optional exclusive-end UTC window bounds (used for rolling 24-hour attribution). */
+  sinceTime: Schema.optional(NonBlankString),
+  untilTime: Schema.optional(NonBlankString),
+  /** Maximum number of top thread rows to return (totals and project rollups cover all threads). */
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+});
+export type UsageAttributionInput = typeof UsageAttributionInput.Type;
+
+export const UsageAttributionTotals = Schema.Struct({
+  inputTokens: NonNegativeInt,
+  outputTokens: NonNegativeInt,
+  cachedInputTokens: NonNegativeInt,
+  cacheCreationTokens: NonNegativeInt,
+  reasoningTokens: NonNegativeInt,
+  otherInputTokens: NonNegativeInt,
+  otherOutputTokens: NonNegativeInt,
+  totalTokens: NonNegativeInt,
+  measuredTurns: NonNegativeInt,
+  partialTurns: NonNegativeInt,
+  unmeasuredTurns: NonNegativeInt,
+  /** Sum of provider-reported USD cost when available for the window; null when unavailable. */
+  reportedCostUsd: Schema.NullOr(Schema.Finite),
+});
+export type UsageAttributionTotals = typeof UsageAttributionTotals.Type;
+
+export const UsageAttributionProjectRow = Schema.Struct({
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  threadCount: NonNegativeInt,
+  lastActivityAt: Schema.NullOr(Schema.String),
+  totals: UsageAttributionTotals,
+});
+export type UsageAttributionProjectRow = typeof UsageAttributionProjectRow.Type;
+
+export const UsageAttributionThreadRow = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  threadTitle: Schema.String,
+  projectTitle: Schema.String,
+  provider: Schema.NullOr(Schema.String),
+  lastActivityAt: Schema.NullOr(Schema.String),
+  totals: UsageAttributionTotals,
+});
+export type UsageAttributionThreadRow = typeof UsageAttributionThreadRow.Type;
+
+export const UsageAttributionSummary = Schema.Struct({
+  sinceDay: UsageDay,
+  untilDay: UsageDay,
+  timeZone: NonBlankString,
+  totalThreads: NonNegativeInt,
+  totalProjects: NonNegativeInt,
+  totals: UsageAttributionTotals,
+  projects: Schema.Array(UsageAttributionProjectRow),
+  threads: Schema.Array(UsageAttributionThreadRow),
+});
+export type UsageAttributionSummary = typeof UsageAttributionSummary.Type;

@@ -47,7 +47,11 @@ import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
 import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
-import { useUsage } from "../../state/usage";
+import { useUsage, useUsageAttribution, type UsageAttributionView } from "../../state/usage";
+import {
+  UsageProjectAttributionTable,
+  UsageThreadAttributionTable,
+} from "./UsageAttributionTables";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
@@ -234,6 +238,9 @@ export function UsagePage() {
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
+  const [breakdown, setBreakdown] = useState<"model" | "project" | "thread" | "time">("model");
+  const attributionEnabled = !showingLimits && (breakdown === "project" || breakdown === "thread");
+  const attribution = useUsageAttribution(shownWindow, selectedEnvironmentIds, attributionEnabled);
   const refreshingUsage = isRefreshing && !showingLimits;
   const showingKept = shown !== null && shown.window !== window;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
@@ -353,7 +360,10 @@ export function UsagePage() {
     }
     refreshingRef.current = true;
     setIsRefreshing(true);
-    void refresh(nextWindow).finally(() => {
+    void Promise.all([
+      refresh(nextWindow),
+      attributionEnabled ? attribution.refresh(nextWindow) : Promise.resolve(),
+    ]).finally(() => {
       refreshingRef.current = false;
       setIsRefreshing(false);
     });
@@ -591,6 +601,9 @@ export function UsagePage() {
                 refreshingUsage={refreshingUsage}
                 showChatGptSharing={showChatGptSharing}
                 onSelectModel={selectUsageModel}
+                breakdown={breakdown}
+                onBreakdownChange={setBreakdown}
+                attribution={attribution}
               />
             )}
           </WorkspacePageContainer>
@@ -639,6 +652,9 @@ function UsageOverview({
   refreshingUsage,
   showChatGptSharing,
   onSelectModel,
+  breakdown,
+  onBreakdownChange,
+  attribution,
 }: {
   readonly merged: MergedUsage;
   readonly shownWindow: UsageSummaryInput;
@@ -652,11 +668,13 @@ function UsageOverview({
   readonly refreshingUsage: boolean;
   readonly showChatGptSharing: boolean;
   readonly onSelectModel: (key: string) => void;
+  readonly breakdown: "model" | "project" | "thread" | "time";
+  readonly onBreakdownChange: (next: "model" | "project" | "thread" | "time") => void;
+  readonly attribution: UsageAttributionView;
 }) {
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const [breakdown, setBreakdown] = useState<"model" | "time">("model");
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
   // Copy the primitive; JSX reads of loading.partial would merge all derivations into one compiler cache
@@ -929,12 +947,21 @@ function UsageOverview({
             value={[breakdown]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value === "model" || value === "time") setBreakdown(value);
+              if (
+                value === "model" ||
+                value === "project" ||
+                value === "thread" ||
+                value === "time"
+              ) {
+                onBreakdownChange(value);
+              }
             }}
           >
             {(
               [
                 { value: "model", label: gt`Model` },
+                { value: "project", label: gt`Project` },
+                { value: "thread", label: gt`Thread` },
                 { value: "time", label: shownHourly ? gt`Hour` : gt`Day` },
               ] as const
             ).map((option) => (
@@ -1029,6 +1056,20 @@ function UsageOverview({
               )}
             </tbody>
           </table>
+        ) : breakdown === "project" ? (
+          <UsageProjectAttributionTable
+            merged={attribution.merged}
+            isPending={attribution.isPending}
+            error={attribution.error}
+            showEnvironment={selectedEnvironments.length > 1}
+          />
+        ) : breakdown === "thread" ? (
+          <UsageThreadAttributionTable
+            merged={attribution.merged}
+            isPending={attribution.isPending}
+            error={attribution.error}
+            showEnvironment={selectedEnvironments.length > 1}
+          />
         ) : (
           <div
             className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

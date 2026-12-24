@@ -1612,6 +1612,12 @@ export function createServerEnvironmentAtoms<R, E>(
       staleTimeMs: 30_000,
       refreshTrigger: ({ environmentId }) => promptLibraryRevision(environmentId),
     }),
+    usageAttribution: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:usage-attribution",
+      tag: WS_METHODS.serverGetUsageAttribution,
+      staleTimeMs: 30_000,
+      idleTtlMs: 10 * 60_000,
+    }),
     promptLibrarySave: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:prompt-library:save",
       tag: WS_METHODS.promptLibrarySave,

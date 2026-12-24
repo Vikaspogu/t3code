@@ -269,6 +269,7 @@ import * as MuseUsageHome from "@t3tools/provider-muse/server/MuseUsageHome";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
 import * as CursorUsageAccounts from "@t3tools/provider-cursor/server/CursorUsageAccounts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as UsageAttributionService from "./usage/UsageAttributionService.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
@@ -1003,6 +1004,7 @@ const layerPromptLibrary = PromptLibraryService.layer.pipe(
 const layerRuntimeDependencies = layerPromptLibrary.pipe(
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
+  Layer.provideMerge(UsageAttributionService.layer.pipe(Layer.provide(layerPersistence))),
   Layer.provideMerge(layerBackground),
   // Git and orchestration can both construct the memoized event sink.
   // Give its first construction the same Library worker the RPC handlers use.

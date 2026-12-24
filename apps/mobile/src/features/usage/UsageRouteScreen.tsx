@@ -60,7 +60,8 @@ import { useFormattingLocale } from "../../i18n/formattingLocale";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
-import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { useUsage, useUsageAttribution, type EnvironmentUsageStatus } from "../../state/usage";
+import { UsageAttributionSection } from "./UsageAttributionSection";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
 import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
@@ -216,6 +217,9 @@ function UsageScreen(props: {
   const [refreshingUsage, setRefreshingUsage] = useState(false);
   const refreshingRef = useRef(false);
   const showingLimits = view === "limits";
+  const attributionActive =
+    !headerOnly && !showingLimits && accessPrompts.length === 0 && canReadDiagnostics;
+  const attribution = useUsageAttribution(window, selectedEnvironmentIds, attributionActive);
   const metric: UsageChartMetric = view === "tokens" ? "tokens" : "cost";
   const progress = usageProgress(
     selectedEnvironments,
@@ -244,7 +248,10 @@ function UsageScreen(props: {
     }
     refreshingRef.current = true;
     setRefreshingUsage(true);
-    void refresh(nextWindow).finally(() => {
+    void Promise.all([
+      refresh(nextWindow),
+      attributionActive ? attribution.refresh(nextWindow) : Promise.resolve(),
+    ]).finally(() => {
       refreshingRef.current = false;
       setRefreshingUsage(false);
     });
@@ -475,6 +482,10 @@ function UsageScreen(props: {
                             </View>
                           </SettingsSection>
                         ) : null}
+                        <UsageAttributionSection
+                          attribution={attribution}
+                          showEnvironment={selectedEnvironments.length > 1}
+                        />
                       </UsageUpdating>
                     </>
                   )}
