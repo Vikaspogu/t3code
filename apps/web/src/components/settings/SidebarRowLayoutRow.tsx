@@ -64,6 +64,7 @@ import { updateClientSettings, useClientSettings } from "../../hooks/useSettings
 import { IssueGlyph } from "../issue/issuePresentation";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import {
+  COMPACT_SIDEBAR_ROW_LAYOUT,
   DEFAULT_SIDEBAR_ROW_LAYOUT,
   SIDEBAR_ROW_ITEMS,
   type SidebarRowItemForm,
@@ -73,6 +74,7 @@ import {
   type SidebarRowToken,
   findSidebarRowToken,
   insertSidebarRowSpacer,
+  isCompactSidebarRowLayout,
   isDefaultSidebarRowLayout,
   moveSidebarRowToken,
   resolveSidebarRowLayout,
@@ -386,6 +388,7 @@ function SidebarRowLayoutEditor({
         <section className="flex flex-col gap-2">
           <PreviewSidebar layout={layout} />
         </section>
+        <LayoutPresetChoice layout={layout} />
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">
@@ -874,6 +877,86 @@ function ItemFace(props: { token: SidebarRowToken }) {
       {props.token.form ? (
         <span className="shrink-0 text-muted-foreground/70">{formLabel(props.token.form)}</span>
       ) : null}
+    </span>
+  );
+}
+
+function LayoutPresetChoice(props: { layout: SidebarRowLayout }) {
+  const gt = useGT();
+  const isDefault = isDefaultSidebarRowLayout(props.layout);
+  const isCompact = isCompactSidebarRowLayout(props.layout);
+  const presets = [
+    {
+      id: "default",
+      label: gt({ context: "default multi-line thread row preset" })`Default`,
+      selected: isDefault,
+      compact: false,
+      onSelect: () => saveLayout(DEFAULT_SIDEBAR_ROW_LAYOUT),
+    },
+    {
+      id: "compact",
+      label: gt({ context: "single-line compact thread row preset" })`Compact`,
+      selected: isCompact,
+      compact: true,
+      onSelect: () => saveLayout(COMPACT_SIDEBAR_ROW_LAYOUT),
+    },
+  ] as const;
+  return (
+    <section className="flex flex-col gap-2">
+      <span className="text-xs text-muted-foreground">
+        <T context="preset arrangement of items in a thread row">Preset</T>
+      </span>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {presets.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            aria-pressed={preset.selected}
+            onClick={preset.onSelect}
+            className={cn(
+              "flex cursor-pointer items-center gap-3 rounded-lg border p-2.5 text-start text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+              preset.selected ? "border-ring/60 bg-accent/40" : "border-border hover:bg-accent/20",
+            )}
+          >
+            <PresetSketch compact={preset.compact} />
+            <span className="font-medium">{preset.label}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PresetSketch(props: { compact: boolean }) {
+  const rows = props.compact ? ["a", "b", "c", "d"] : ["a", "b"];
+  return (
+    <span
+      aria-hidden
+      className="flex w-24 shrink-0 flex-col gap-1 rounded-md bg-muted p-1.5 ring-1 ring-border ring-inset"
+    >
+      {rows.map((key) => (
+        <span
+          key={key}
+          className={cn(
+            "flex rounded-sm bg-background px-2 ring-1 ring-border/70",
+            props.compact ? "items-center gap-1.5 py-1" : "flex-col gap-1 py-1.5",
+          )}
+        >
+          {props.compact ? (
+            <>
+              <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50" />
+              <span className="h-1 flex-1 rounded-full bg-foreground/70" />
+              <span className="h-1 w-3 shrink-0 rounded-full bg-muted-foreground/40" />
+            </>
+          ) : (
+            <>
+              <span className="h-1 w-3/5 rounded-full bg-muted-foreground/50" />
+              <span className="h-1 w-full rounded-full bg-foreground/70" />
+              <span className="h-1 w-4/5 rounded-full bg-muted-foreground/40" />
+            </>
+          )}
+        </span>
+      ))}
     </span>
   );
 }

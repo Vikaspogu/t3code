@@ -61,6 +61,22 @@ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = 
   hidden: ["branch:wide"],
 };
 
+export const COMPACT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout = {
+  top: ["projectIcon", "title", "spacer", "agents", "time"],
+  middle: [],
+  bottom: [],
+  hidden: [
+    "projectName",
+    "environment:wide",
+    "branch:wide",
+    "terminals",
+    "subagents",
+    "pullRequest",
+    "issues",
+  ],
+  keep: [],
+};
+
 // Every client receives the layout in server settings, so it stays small.
 const MAX_SPACERS = 6;
 

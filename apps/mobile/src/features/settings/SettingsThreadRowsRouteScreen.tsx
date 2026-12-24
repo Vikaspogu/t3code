@@ -9,6 +9,8 @@ import { SettingsRow } from "./components/SettingsRow";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import {
+  COMPACT_SIDEBAR_ROW_LAYOUT,
+  isCompactSidebarRowLayout,
   MOBILE_DEFAULT_STORED_LAYOUT,
   SIDEBAR_ROW_ITEMS,
   findSidebarRowToken,
@@ -189,6 +191,36 @@ const SKETCH_ROWS = [
 ] as const;
 const SKETCH_LINES = ["project", "title", "details"] as const;
 const SKETCH_LINE_WIDTHS = [40, 80, 60] as const;
+
+function PresetSketch(props: { readonly compact: boolean }) {
+  const rows = props.compact ? ["a", "b", "c", "d"] : ["a", "b", "c"];
+  return (
+    <View className="gap-1 rounded-xl bg-screen p-2">
+      {rows.map((key) => (
+        <View
+          key={key}
+          className={cn(
+            "rounded-md bg-subtle px-2",
+            props.compact ? "flex-row items-center gap-1.5 py-1.5" : "gap-1 py-[7px]",
+          )}
+        >
+          {props.compact ? (
+            <>
+              <View className="size-1.5 rounded-full bg-foreground-tertiary" />
+              <View className="h-1 flex-1 rounded-sm bg-foreground-muted" />
+              <View className="h-1 w-3 rounded-sm bg-foreground-tertiary" />
+            </>
+          ) : (
+            <>
+              <View className="h-1 rounded-sm bg-foreground-muted" style={{ width: "80%" }} />
+              <View className="h-1 rounded-sm bg-foreground-tertiary" style={{ width: "55%" }} />
+            </>
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function HeightSketch(props: { readonly sameHeight: boolean }) {
   // Fit each thread drops a thread's empty lines; Same height keeps them as blank space.
@@ -433,6 +465,44 @@ export function SettingsThreadRowsRouteScreen() {
               ))}
             </ScrollView>
           </SettingsSection>
+        </View>
+        <View className="gap-2">
+          <Text textRole="footnote" className="px-2 font-t3-medium text-foreground-muted">
+            {gt({ context: "preset arrangement of items in a thread row" })`Preset`}
+          </Text>
+          <View className="flex-row gap-2.5">
+            <PictureChoice
+              label={gt({ context: "default multi-line thread row preset" })`Default`}
+              picture={<PresetSketch compact={false} />}
+              selected={isDefaultSidebarRowLayout(layout, MOBILE_DEFAULT_STORED_LAYOUT)}
+              disabled={!ready}
+              onPress={() => {
+                void save({
+                  transform: (current) => ({
+                    threadRowLayout: {},
+                    threadRowLayoutSetAt: editedAt(current),
+                  }),
+                });
+              }}
+            />
+            <PictureChoice
+              label={gt({ context: "single-line compact thread row preset" })`Compact`}
+              picture={<PresetSketch compact />}
+              selected={isCompactSidebarRowLayout(layout)}
+              disabled={!ready}
+              onPress={() => {
+                void save({
+                  transform: (current) => ({
+                    threadRowLayout: storedSidebarRowLayout(
+                      COMPACT_SIDEBAR_ROW_LAYOUT,
+                      MOBILE_DEFAULT_STORED_LAYOUT,
+                    ),
+                    threadRowLayoutSetAt: editedAt(current),
+                  }),
+                });
+              }}
+            />
+          </View>
         </View>
         <SettingsSection
           title={gt({ context: "arrangement of items in a thread row" })`Layout`}

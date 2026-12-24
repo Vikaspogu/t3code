@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, sidebarRowLayoutProblem } from "./sidebarRowLayout.ts";
+import {
+  COMPACT_STORED_SIDEBAR_ROW_LAYOUT,
+  DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
+  sidebarRowLayoutProblem,
+} from "./sidebarRowLayout.ts";
 
 describe("sidebarRowLayoutProblem", () => {
   it.each([
@@ -13,5 +17,10 @@ describe("sidebarRowLayoutProblem", () => {
     [{ ...DEFAULT_STORED_SIDEBAR_ROW_LAYOUT, middle: Array(7).fill("spacer") }, "at most 6"],
   ])("refuses %j", (layout, problem) => {
     expect(sidebarRowLayoutProblem(layout)).toContain(problem);
+  });
+
+  it("accepts the default and compact presets", () => {
+    expect(sidebarRowLayoutProblem(DEFAULT_STORED_SIDEBAR_ROW_LAYOUT)).toBeNull();
+    expect(sidebarRowLayoutProblem(COMPACT_STORED_SIDEBAR_ROW_LAYOUT)).toBeNull();
   });
 });

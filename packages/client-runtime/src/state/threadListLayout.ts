@@ -62,6 +62,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
+  summarizeWorkspaceAttention,
   type ThreadListRowStatusInput,
   type ThreadListStatus,
 } from "./threadStatus.ts";
@@ -534,25 +535,13 @@ export interface ThreadListProjectFolder {
 export function resolveProjectFolderDot(
   threads: ReadonlyArray<ThreadListRowStatusInput>,
 ): ProjectFolderDot | null {
-  let hasFailed = false;
-  let hasUnread = false;
-  let hasWorking = false;
-  for (const thread of threads) {
-    const status = resolveThreadListRowStatus(thread);
-    if (
-      status === "input" ||
-      status === "action" ||
-      status === "approval" ||
-      status === "request" ||
-      status === "limited"
-    )
-      return "attention";
-    if (status === "failed") hasFailed = true;
-    else if (status === "ready" && hasUnseenCompletion(thread)) hasUnread = true;
-    else if (status === "working" || status === "preparing" || status === "waiting")
-      hasWorking = true;
+  const summary = summarizeWorkspaceAttention(threads);
+  if (summary.counts.attention > 0) {
+    return summary.top?.status === "failed" ? "failed" : "attention";
   }
-  return hasFailed ? "failed" : hasWorking ? "working" : hasUnread ? "unread" : null;
+  if (summary.counts.active > 0) return "working";
+  if (summary.counts.done > 0) return "unread";
+  return null;
 }
 
 /** Group active threads into boring-mode project folders and slice each folder's preview. */
