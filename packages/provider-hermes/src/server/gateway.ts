@@ -101,15 +101,46 @@ export function decodeTextTurnReceipt(raw: unknown): HermesTextTurnReceipt {
   return receipt;
 }
 
+export const HERMES_IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+export type HermesImageMime = (typeof HERMES_IMAGE_MIMES)[number];
+
+export const HERMES_VIDEO_MIME_BY_EXTENSION = {
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".mpeg": "video/mpeg",
+  ".mpg": "video/mpeg",
+  ".3gp": "video/3gpp",
+  ".wmv": "video/x-ms-wmv",
+  ".flv": "video/x-flv",
+  ".webm": "video/webm",
+} as const;
+export type HermesVideoExtension = keyof typeof HERMES_VIDEO_MIME_BY_EXTENSION;
+export type HermesVideoMime = (typeof HERMES_VIDEO_MIME_BY_EXTENSION)[HermesVideoExtension];
+export type HermesAttachmentMime = HermesImageMime | HermesVideoMime | `audio/${string}`;
+
 export const ImageAttachResult = Schema.Struct({
   attached: Schema.Literal(true),
   path: Schema.NonEmptyString,
-  mime: Schema.Literals(["image/png", "image/jpeg", "image/gif", "image/webp"]),
+  mime: Schema.Literals(HERMES_IMAGE_MIMES),
   bytes: Schema.Int,
 });
 export type HermesImageAttachResult = typeof ImageAttachResult.Type;
 
 export const decodeImageAttachResult = Schema.decodeUnknownSync(ImageAttachResult);
+
+export const MediaAttachResult = Schema.Struct({
+  attached: Schema.Literal(true),
+  kind: Schema.optional(Schema.Literals(["audio", "video"])),
+  path: Schema.NonEmptyString,
+  mime: Schema.NonEmptyString,
+  bytes: Schema.Int,
+});
+export type HermesMediaAttachResult = typeof MediaAttachResult.Type;
+
+export const decodeMediaAttachResult = Schema.decodeUnknownSync(MediaAttachResult);
 
 export interface HermesPendingImage {
   readonly inputId: string;
@@ -117,7 +148,7 @@ export interface HermesPendingImage {
   readonly attachmentId: string;
   readonly filename: string;
   readonly contentBase64: string;
-  readonly mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  readonly mime: HermesAttachmentMime;
   readonly uploadClaimed: boolean;
 }
 
@@ -125,7 +156,7 @@ export interface HermesAttachedImage {
   readonly inputId: string;
   readonly attachmentId: string;
   readonly path: string;
-  readonly mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  readonly mime: HermesAttachmentMime;
   readonly bytes: number;
 }
 
@@ -1298,6 +1329,24 @@ export class HermesSessionStore {
 
   clearPendingImage(inputId: string): void {
     this.db.prepare("DELETE FROM hermes_pending_images WHERE input_id = ?").run(inputId);
+  }
+
+  /** Discard a reserved turn before prompt.submit when the daemon definitely rejected its media RPC. */
+  discardUnsubmittedTextTurn(inputId: string): void {
+    this.transaction(() => {
+      const hasReceipt = this.db
+        .prepare("SELECT 1 FROM hermes_text_receipts WHERE input_id = ? LIMIT 1")
+        .get(inputId);
+      const hasInteraction = this.db
+        .prepare("SELECT 1 FROM hermes_text_interactions WHERE input_id = ? LIMIT 1")
+        .get(inputId);
+      if (hasReceipt || hasInteraction) {
+        throw new Error("Cannot discard a Hermes turn that already has a receipt or interaction");
+      }
+      this.db.prepare("DELETE FROM hermes_pending_images WHERE input_id = ?").run(inputId);
+      this.db.prepare("DELETE FROM hermes_attached_images WHERE input_id = ?").run(inputId);
+      this.db.prepare("DELETE FROM hermes_text_turns WHERE input_id = ?").run(inputId);
+    });
   }
 
   getUnresolvedTextTurns(input: {

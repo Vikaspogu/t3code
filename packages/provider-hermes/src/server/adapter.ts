@@ -11,6 +11,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
+  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES,
 } from "@t3tools/contracts";
@@ -37,9 +38,15 @@ import {
   HermesSessionStore,
   decodeTextTurnReceipt,
   hermesOrigin,
+  HERMES_IMAGE_MIMES,
+  HERMES_VIDEO_MIME_BY_EXTENSION,
   decodeImageAttachResult,
+  decodeMediaAttachResult,
+  type HermesAttachmentMime,
+  type HermesImageMime,
+  type HermesVideoExtension,
+  type HermesVideoMime,
   type HermesTextTurnReceipt,
-  type HermesPendingImage,
   type HermesThreadRecord,
   isHermesGatewayError,
   type HermesGatewayError,
@@ -125,6 +132,61 @@ export const advanceHermesReplayCursor = (
   current?.epoch === incoming.epoch && incoming.sequence <= current.sequence ? current : incoming;
 const restartRecoveryPending = "gateway_restart_recovery_pending";
 export const HERMES_MAX_IMAGE_ATTACHMENTS = 10;
+const HERMES_MAX_TOTAL_MEDIA_BYTES = 128 * 1024 * 1024;
+const HERMES_UNSUPPORTED_ATTACHMENT_DETAIL =
+  "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)";
+const HERMES_IMAGE_MIME_SET: ReadonlySet<string> = new Set(HERMES_IMAGE_MIMES);
+const isHermesImageMime = (mime: string): mime is HermesImageMime =>
+  HERMES_IMAGE_MIME_SET.has(mime);
+const HERMES_VIDEO_EXTENSION_BY_MIME: Readonly<Record<string, HermesVideoExtension>> = {
+  "video/mp4": ".mp4",
+  "video/x-m4v": ".m4v",
+  "video/quicktime": ".mov",
+  "video/x-matroska": ".mkv",
+  "video/matroska": ".mkv",
+  "video/x-msvideo": ".avi",
+  "video/avi": ".avi",
+  "video/mpeg": ".mpeg",
+  "video/3gpp": ".3gp",
+  "video/x-ms-wmv": ".wmv",
+  "video/x-flv": ".flv",
+  "video/webm": ".webm",
+};
+const resolveHermesVideoAttachment = (
+  attachment: ProviderAdapter.ProviderAdapterTurnMessage["attachments"][number],
+): { readonly extension: HermesVideoExtension; readonly mime: HermesVideoMime } | null => {
+  if (attachment.type !== "file") return null;
+  const mimeType = attachment.mimeType.trim().toLowerCase().split(";", 1)[0]?.trim() ?? "";
+  if (
+    mimeType.length > 0 &&
+    mimeType !== "application/octet-stream" &&
+    !mimeType.startsWith("video/")
+  ) {
+    return null;
+  }
+  const nameExt = NodePath.extname(attachment.name).toLowerCase();
+  if (Object.hasOwn(HERMES_VIDEO_MIME_BY_EXTENSION, nameExt)) {
+    const extension = nameExt as HermesVideoExtension;
+    return { extension, mime: HERMES_VIDEO_MIME_BY_EXTENSION[extension] };
+  }
+  const mimeExt = HERMES_VIDEO_EXTENSION_BY_MIME[mimeType];
+  if (mimeExt !== undefined) {
+    return { extension: mimeExt, mime: HERMES_VIDEO_MIME_BY_EXTENSION[mimeExt] };
+  }
+  return null;
+};
+const isHermesSupportedAttachment = (
+  attachment: ProviderAdapter.ProviderAdapterTurnMessage["attachments"][number],
+): boolean =>
+  isProviderNativeImageAttachment(attachment) || resolveHermesVideoAttachment(attachment) !== null;
+const isHermesMethodNotFoundError = (error: ProviderAdapter.ProviderAdapterError): boolean => {
+  const gatewayError = error._tag === "ProviderAdapterProtocolError" ? error.cause : error;
+  return (
+    isHermesGatewayError(gatewayError) &&
+    gatewayError.operation === "rpc-response" &&
+    gatewayError.detail.includes("(code -32601)")
+  );
+};
 const protocolError = (
   detail: string,
   cause?: unknown,
@@ -1601,16 +1663,23 @@ export const makeHermesAdapterV2 = (input: {
       const readHermesImage = Effect.fnUntraced(function* (
         attachment: ProviderAdapter.ProviderAdapterTurnMessage["attachments"][number],
       ) {
-        if (!isProviderNativeImageAttachment(attachment)) {
+        const isImage = isProviderNativeImageAttachment(attachment);
+        const video = isImage ? null : resolveHermesVideoAttachment(attachment);
+        if (!isImage && video === null) {
           return yield* protocolError(
-            "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+            HERMES_UNSUPPORTED_ATTACHMENT_DETAIL,
             undefined,
             "unsupported_attachment",
           );
         }
-        if (attachment.sizeBytes > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        const maxBytes = isImage
+          ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+          : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+        if (attachment.sizeBytes > maxBytes) {
           return yield* protocolError(
-            "Hermes image exceeds the 10 MiB T3 limit",
+            isImage
+              ? "Hermes image exceeds the 10 MiB T3 limit"
+              : "Hermes video exceeds the 50 MiB T3 limit",
             undefined,
             "attachment_too_large",
           );
@@ -1618,7 +1687,7 @@ export const makeHermesAdapterV2 = (input: {
         const path = input.resolveAttachmentPath?.(attachment);
         if (!path) {
           return yield* protocolError(
-            "Hermes image attachment is missing",
+            isImage ? "Hermes image attachment is missing" : "Hermes video attachment is missing",
             undefined,
             "attachment_unreadable",
           );
@@ -1631,21 +1700,27 @@ export const makeHermesAdapterV2 = (input: {
               if (
                 !stat.isFile() ||
                 stat.size < 1 ||
-                stat.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES ||
+                stat.size > maxBytes ||
                 stat.size !== attachment.sizeBytes
               ) {
-                throw new Error("Hermes image size does not match its declared size");
+                throw new Error("Hermes attachment size does not match its declared size");
               }
               const buffer = Buffer.alloc(stat.size + 1);
               const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
               if (bytesRead !== stat.size) {
-                throw new Error("Hermes image changed or exceeds its declared size");
+                throw new Error("Hermes attachment changed or exceeds its declared size");
               }
-              // Hermes decodes the bytes; T3 validates the declared and returned MIME exactly.
+              const diskName = NodePath.basename(path);
+              const filename =
+                video === null || NodePath.extname(diskName).toLowerCase() === video.extension
+                  ? diskName
+                  : `${NodePath.parse(diskName).name || attachment.id}${video.extension}`;
+              const mime: HermesAttachmentMime =
+                video === null ? (attachment.mimeType as HermesImageMime) : video.mime;
               return {
                 attachmentId: attachment.id,
-                filename: NodePath.basename(path),
-                mime: attachment.mimeType as HermesPendingImage["mime"],
+                filename,
+                mime,
                 contentBase64: buffer.subarray(0, bytesRead).toString("base64"),
               };
             } finally {
@@ -1654,7 +1729,9 @@ export const makeHermesAdapterV2 = (input: {
           },
           catch: (cause) =>
             protocolError(
-              "Could not read the bounded Hermes image",
+              isImage
+                ? "Could not read the bounded Hermes image"
+                : "Could not read the bounded Hermes video",
               cause,
               "attachment_unreadable",
             ),
@@ -1686,41 +1763,102 @@ export const makeHermesAdapterV2 = (input: {
           }
           const contentBase64 = item.contentBase64;
           const bytes = Buffer.from(contentBase64, "base64");
-          if (bytes.length < 1 || bytes.length > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
-            return yield* protocolError("Hermes durable image bytes are invalid");
+          const isImage = isHermesImageMime(item.mime);
+          const maxBytes = isImage
+            ? PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
+            : PROVIDER_SEND_TURN_MAX_FILE_BYTES;
+          if (bytes.length < 1 || bytes.length > maxBytes) {
+            return yield* protocolError("Hermes durable attachment bytes are invalid");
           }
           yield* Effect.try({
             try: () => store.claimPendingImage(inputId, item.attachmentId),
             catch: (cause) =>
-              protocolError("Could not claim the durable Hermes image upload", cause),
+              protocolError("Could not claim the durable Hermes attachment upload", cause),
           });
-          const raw = yield* request("image.attach_bytes", {
-            session_id: sessionId,
-            content_base64: contentBase64,
-            filename: item.filename,
-          });
-          const result = yield* Effect.try({
-            try: () => decodeImageAttachResult(raw),
-            catch: (cause) =>
-              protocolError("Hermes returned an invalid image.attach_bytes response", cause),
-          });
-          if (result.bytes !== bytes.length) {
-            return yield* protocolError("Hermes image attachment byte count does not match");
+          if (isImage) {
+            const raw = yield* request("image.attach_bytes", {
+              session_id: sessionId,
+              content_base64: contentBase64,
+              filename: item.filename,
+            });
+            const result = yield* Effect.try({
+              try: () => decodeImageAttachResult(raw),
+              catch: (cause) =>
+                protocolError("Hermes returned an invalid image.attach_bytes response", cause),
+            });
+            if (result.bytes !== bytes.length) {
+              return yield* protocolError("Hermes image attachment byte count does not match");
+            }
+            if (result.mime !== item.mime) {
+              return yield* protocolError("Hermes image attachment MIME does not match");
+            }
+            yield* Effect.try({
+              try: () =>
+                store.recordAttachedImage({
+                  inputId,
+                  attachmentId: item.attachmentId,
+                  path: result.path,
+                  mime: result.mime,
+                  bytes: bytes.length,
+                }),
+              catch: (cause) =>
+                protocolError("Could not journal the Hermes attachment identity", cause),
+            });
+          } else {
+            const raw = yield* request("media.attach_bytes", {
+              session_id: sessionId,
+              content_base64: contentBase64,
+              filename: item.filename,
+            }).pipe(
+              Effect.catchIf(isHermesMethodNotFoundError, (cause) =>
+                Effect.try({
+                  try: () => store.discardUnsubmittedTextTurn(inputId),
+                  catch: (discardCause) =>
+                    protocolError("Could not discard rejected Hermes video turn", discardCause),
+                }).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      protocolError(
+                        "Hermes server does not support video attachments (media.attach_bytes unavailable)",
+                        cause,
+                        "unsupported_attachment",
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            const result = yield* Effect.try({
+              try: () => decodeMediaAttachResult(raw),
+              catch: (cause) =>
+                protocolError("Hermes returned an invalid media.attach_bytes response", cause),
+            });
+            if (result.bytes !== bytes.length) {
+              return yield* protocolError("Hermes media attachment byte count does not match");
+            }
+            const ext = NodePath.extname(item.filename).toLowerCase();
+            const mimeMatches =
+              result.mime === item.mime
+                ? result.kind === undefined || result.kind === "video"
+                : result.kind === "audio" &&
+                  ext.length > 1 &&
+                  result.mime === `audio/${ext.slice(1)}`;
+            if (!mimeMatches) {
+              return yield* protocolError("Hermes media attachment MIME does not match");
+            }
+            yield* Effect.try({
+              try: () =>
+                store.recordAttachedImage({
+                  inputId,
+                  attachmentId: item.attachmentId,
+                  path: result.path,
+                  mime: result.mime as HermesAttachmentMime,
+                  bytes: bytes.length,
+                }),
+              catch: (cause) =>
+                protocolError("Could not journal the Hermes attachment identity", cause),
+            });
           }
-          if (result.mime !== item.mime) {
-            return yield* protocolError("Hermes image attachment MIME does not match");
-          }
-          yield* Effect.try({
-            try: () =>
-              store.recordAttachedImage({
-                inputId,
-                attachmentId: item.attachmentId,
-                path: result.path,
-                mime: result.mime,
-                bytes: bytes.length,
-              }),
-            catch: (cause) => protocolError("Could not journal the Hermes image identity", cause),
-          });
         }
       });
 
@@ -2253,7 +2391,7 @@ export const makeHermesAdapterV2 = (input: {
           return providerThread;
         }),
         filterCarriedAttachments: (carried) =>
-          carried.filter((attachment) => isProviderNativeImageAttachment(attachment)),
+          carried.filter((attachment) => isHermesSupportedAttachment(attachment)),
         startTurn: Effect.fn("HermesAdapterV2.startTurn")(function* (turnInput) {
           if (!textTurnsEnabled) {
             return yield* protocolError(
@@ -2274,29 +2412,41 @@ export const makeHermesAdapterV2 = (input: {
           }
           if (
             turnInput.message.attachments.some(
-              (attachment) => !isProviderNativeImageAttachment(attachment),
+              (attachment) => !isHermesSupportedAttachment(attachment),
             )
           ) {
             return yield* protocolError(
-              "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+              HERMES_UNSUPPORTED_ATTACHMENT_DETAIL,
               undefined,
               "unsupported_attachment",
             );
           }
           if (turnInput.message.attachments.length > HERMES_MAX_IMAGE_ATTACHMENTS) {
             return yield* protocolError(
-              `Hermes accepts up to ${HERMES_MAX_IMAGE_ATTACHMENTS} image attachments per turn`,
+              `Hermes accepts up to ${HERMES_MAX_IMAGE_ATTACHMENTS} image or video attachments per turn`,
               undefined,
               "too_many_attachments",
             );
           }
           const totalImageBytes = turnInput.message.attachments.reduce(
-            (total, attachment) => total + attachment.sizeBytes,
+            (total, attachment) =>
+              total + (isProviderNativeImageAttachment(attachment) ? attachment.sizeBytes : 0),
             0,
           );
           if (totalImageBytes > PROVIDER_SEND_TURN_MAX_TOTAL_IMAGE_BYTES) {
             return yield* protocolError(
               "Hermes image attachments exceed the 80 MiB total T3 limit",
+              undefined,
+              "attachment_too_large",
+            );
+          }
+          const totalMediaBytes = turnInput.message.attachments.reduce(
+            (total, attachment) => total + attachment.sizeBytes,
+            0,
+          );
+          if (totalMediaBytes > HERMES_MAX_TOTAL_MEDIA_BYTES) {
+            return yield* protocolError(
+              "Hermes attachments exceed the 128 MiB total per-turn limit",
               undefined,
               "attachment_too_large",
             );
@@ -2526,6 +2676,11 @@ export const makeHermesAdapterV2 = (input: {
               yield* monitor(turn, stored, attached);
             }),
           );
+          const releaseActiveTurn = Effect.sync(() => {
+            if (activeTurns.get(turnInput.threadId) === turn) {
+              activeTurns.delete(turnInput.threadId);
+            }
+          });
           yield* program.pipe(
             Effect.catch((cause) =>
               turn.admitted
@@ -2538,15 +2693,12 @@ export const makeHermesAdapterV2 = (input: {
                       ? cause.detail
                       : undefined,
                   )
-                : Deferred.fail(admitted, cause).pipe(Effect.asVoid),
+                : releaseActiveTurn.pipe(
+                    Effect.andThen(Deferred.fail(admitted, cause)),
+                    Effect.asVoid,
+                  ),
             ),
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (activeTurns.get(turnInput.threadId) === turn) {
-                  activeTurns.delete(turnInput.threadId);
-                }
-              }),
-            ),
+            Effect.ensuring(releaseActiveTurn),
             Effect.forkIn(scope),
           );
           yield* Deferred.await(admitted);

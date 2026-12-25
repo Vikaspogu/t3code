@@ -300,7 +300,8 @@ it.effect(
             return Effect.fail(
               new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
-                detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+                detail:
+                  "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)",
                 reason: "unsupported_attachment",
               }),
             );
@@ -317,7 +318,7 @@ it.effect(
         assert.equal(firstError.failure.retryable, false);
         assert.include(
           firstError.failure.message,
-          "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+          "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments",
         );
         assert.notEqual(firstError.failure.message, "Provider turn failed.");
       }
@@ -412,7 +413,8 @@ it.live(
             return Effect.fail(
               new ProviderAdapter.ProviderAdapterProtocolError({
                 driver,
-                detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+                detail:
+                  "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)",
                 reason: "unsupported_attachment",
               }),
             );
