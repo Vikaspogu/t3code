@@ -93,8 +93,14 @@ const make = Effect.gen(function* () {
     relativePath: string,
   ) {
     const target = yield* resolve(cwd, relativePath);
-    const language = target && languageForPath(target.file);
-    return target && language ? { ...target, language } : null;
+    if (!target) return null;
+    // A checkout's parent directory must not select Ansible, nor may a symlink change the grant.
+    const canonical = path.relative(target.root, target.file);
+    const language = languageForPath(canonical);
+    const languageId = languageIdForPath(canonical);
+    return language && languageId && languageForPath(relativePath) === language
+      ? { ...target, language, languageId }
+      : null;
   });
 
   const query = Effect.fn("WorkspaceLanguage.query")(function* (
@@ -118,11 +124,10 @@ const make = Effect.gen(function* () {
     }
     if (editor?.contents !== undefined && Buffer.byteLength(editor.contents) > 1024 * 1024)
       return { version, unavailable: "unsupported" };
-    const target = yield* resolve(cwd, input.relativePath);
+    if (!languageForPath(input.relativePath)) return { version, unavailable: "unsupported" };
+    const target = yield* resolveTarget(cwd, input.relativePath);
     if (!target) return { version, unavailable: "outside-workspace" };
-    const languageId = languageIdForPath(target.file);
-    const language = languageForPath(target.file);
-    if (!languageId || !language) return { version, unavailable: "unsupported" };
+    const { language, languageId } = target;
     const key = new WorkspaceLanguagePool.ServerKey({ root: target.root, language, connectionId });
     const allowed =
       connectionId === null

@@ -241,6 +241,26 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceLanguage", (it) => 
       }),
   );
 
+  it.effect("scopes Ansible approval to canonical paths within the worktree", () =>
+    Effect.gen(function* () {
+      const service = yield* WorkspaceLanguage.WorkspaceLanguage;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const cwd = path.join(root, "ansible", "checkout");
+      yield* fs.makeDirectory(path.join(cwd, "playbooks"), { recursive: true });
+      const file = path.join(cwd, "playbooks", "deploy.yml");
+      yield* fs.writeFileString(file, "");
+      yield* fs.writeFileString(path.join(cwd, "values.yml"), "");
+      expect((yield* service.resolveTarget(cwd, "values.yml"))?.language).toBe("yaml");
+      expect((yield* service.resolveTarget(cwd, "playbooks/deploy.yml"))?.language).toBe("ansible");
+      if (symlinksSupported) {
+        yield* fs.symlink(file, path.join(cwd, "alias.yml"));
+        expect(yield* service.resolveTarget(cwd, "alias.yml")).toBeNull();
+      }
+    }),
+  );
+
   it.effect("rejects unknown roots and escaping paths before looking for a tool", () =>
     Effect.gen(function* () {
       const service = yield* WorkspaceLanguage.WorkspaceLanguage;

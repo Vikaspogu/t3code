@@ -1,7 +1,21 @@
+import { fileBasename, isHostPath } from "./path.ts";
+
+function isAnsibleYaml(relativePath: string, name: string) {
+  if (/^(?:playbook|(?:.*\.)?ansible)\.ya?ml$/.test(name)) return true;
+  // A host username or checkout directory must not turn ordinary YAML into an Ansible playbook.
+  if (isHostPath(relativePath)) return false;
+  return /(?:^|\/)(?:ansible|playbooks|group_vars|host_vars|roles\/[^/]+\/(?:tasks|handlers|defaults|vars|meta))\//i.test(
+    relativePath.replaceAll("\\", "/"),
+  );
+}
+
 export function languageIdForPath(relativePath: string) {
-  const dot = relativePath.lastIndexOf(".");
+  const name = fileBasename(relativePath).toLowerCase();
+  if (/^\.(?:bashrc|bash_profile|bash_login|bash_logout|bash_aliases|profile)$/.test(name))
+    return "shellscript";
+  const dot = name.lastIndexOf(".");
   if (dot < 0) return undefined;
-  switch (relativePath.slice(dot + 1).toLowerCase()) {
+  switch (name.slice(dot + 1)) {
     case "tsx":
       return "typescriptreact";
     case "jsx":
@@ -21,6 +35,23 @@ export function languageIdForPath(relativePath: string) {
       return "go";
     case "rs":
       return "rust";
+    case "yaml":
+    case "yml":
+      return isAnsibleYaml(relativePath, name) ? "ansible" : "yaml";
+    case "sh":
+    case "bash":
+      return "shellscript";
+    case "json":
+      return /^(?:ts|js)config(?:\..+)?\.json$/.test(name) ||
+        /(?:^|[\\/])\.vscode[\\/][^\\/]+$/i.test(relativePath)
+        ? "jsonc"
+        : "json";
+    case "jsonc":
+      return "jsonc";
+    case "tf":
+      return "terraform";
+    case "tfvars":
+      return "terraform-vars";
     default:
       return undefined;
   }
@@ -30,6 +61,9 @@ export function languageForPath(relativePath: string) {
   const id = languageIdForPath(relativePath);
   if (id === "typescriptreact") return "typescript";
   if (id === "javascriptreact") return "javascript";
+  if (id === "shellscript") return "bash";
+  if (id === "jsonc") return "json";
+  if (id === "terraform-vars") return "terraform";
   return id;
 }
 
@@ -52,6 +86,16 @@ export function languageServerCommands(
       return [["gopls"]];
     case "rust":
       return [["rust-analyzer"]];
+    case "yaml":
+      return [["yaml-language-server", "--stdio"]];
+    case "ansible":
+      return [["ansible-language-server", "--stdio"]];
+    case "bash":
+      return [["bash-language-server", "start"]];
+    case "json":
+      return [["vscode-json-language-server", "--stdio"]];
+    case "terraform":
+      return [["terraform-ls", "serve"]];
     default:
       return [];
   }

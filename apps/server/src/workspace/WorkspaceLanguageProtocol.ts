@@ -142,6 +142,7 @@ export async function resolveLaunch(
     GOPROXY: "off",
     CARGO_NET_OFFLINE: "true",
     RUSTUP_AUTO_INSTALL: "0",
+    CHECKPOINT_DISABLE: "1",
   };
   for (const name of [
     "HOME",
@@ -183,6 +184,7 @@ export async function resolveLaunch(
 type Launch = NonNullable<Awaited<ReturnType<typeof resolveLaunch>>>;
 type Document = {
   id: string;
+  uri: string;
   cwd: string;
   relativePath: string;
   contents: string;
@@ -195,6 +197,49 @@ type Document = {
   waiters: Set<() => void>;
   cancelled: AbortController;
 };
+
+function languageSettings(language: string, rootUri: string, section: string | undefined) {
+  if (language === "yaml") {
+    if (section === "http") return { proxyStrictSSL: true };
+    if (section === "yaml") {
+      // YAML matches full URIs, skipping hidden folders under **. Its separate Kubernetes parser
+      // treats **/ as a required subdirectory and only understands * as a wildcard.
+      const root = rootUri.replace(/\/$/, "").replace(/[()+|*]+/g, "*");
+      return {
+        format: { enable: true },
+        schemaStore: { enable: false },
+        kubernetesCRDStore: { enable: false },
+        schemas: {
+          // Patterns also match the revision fragment appended to each document URI.
+          kubernetes: [
+            `${root}/k8s/**`,
+            `${root}/**/k8s/**`,
+            `${root}/kubernetes/**`,
+            `${root}/**/kubernetes/**`,
+            `!${root}/**/kustomization.*`,
+            `!${root}/**/values.*`,
+          ],
+          "https://www.schemastore.org/kustomization.json": [`${root}/**/kustomization.y*`],
+          "https://www.schemastore.org/github-workflow.json": [`${root}/**/.github/workflows/*`],
+        },
+      };
+    }
+  }
+  if (language === "bash" && section === "bashIde")
+    return { backgroundAnalysisMaxFiles: 0, shellcheckExternalSources: false };
+  if (language === "ansible" && section === "ansible")
+    return { validation: { lint: { enabled: false } } };
+  return null;
+}
+
+// JSON and YAML mark even literal keys as snippets. Never expand editor variables or run transforms.
+function plainCompletion(text: string) {
+  const plain = text.replace(
+    /\$\d+|\$\{\d+(?::([^${}]*))?\}/g,
+    (_match, value?: string) => value ?? "",
+  );
+  return plain && !plain.includes("$") && !plain.includes("\\") ? plain : undefined;
+}
 
 function waitForDiagnostics(doc: Document, token: Lsp.CancellationToken) {
   const waiter = Promise.withResolvers<void>();
@@ -313,6 +358,8 @@ export function start(root: string, launch: Launch) {
   const rootUri = NodeURL.pathToFileURL(root).href;
   const workspaceFolders = [{ uri: rootUri, name: NodePath.basename(root) }];
   const documents = new Map<string, Document>();
+  // These servers echo the URI but omit the version. Never reuse one URI across revisions.
+  const revisionUri = launch.language === "yaml" || launch.language === "ansible";
   let sequence = 0;
   let inFlight = 0;
   let indexing = launch.language === "rust";
@@ -331,7 +378,9 @@ export function start(root: string, launch: Launch) {
   connection.onClose(dispose);
   connection.onError(dispose);
   connection.onRequest(Lsp.WorkspaceFoldersRequest.type, () => workspaceFolders);
-  connection.onRequest(Lsp.ConfigurationRequest.type, ({ items }) => items.map(() => null));
+  connection.onRequest(Lsp.ConfigurationRequest.type, ({ items }) =>
+    items.map(({ section }) => languageSettings(launch.language, rootUri, section)),
+  );
   connection.onRequest(Lsp.RegistrationRequest.type, () => undefined);
   if (indexing) {
     // rust-analyzer returns a full empty report until its crate graph is ready.
@@ -345,13 +394,13 @@ export function start(root: string, launch: Launch) {
   connection.onNotification(
     Lsp.PublishDiagnosticsNotification.type,
     ({ uri, version, diagnostics }) => {
-      const doc = documents.get(uri);
-      if (!doc || capabilities?.diagnosticProvider) return;
+      const doc = documents.get(revisionUri ? uri.split("#", 1)[0]! : uri);
+      if (!doc || doc.uri !== uri || capabilities?.diagnosticProvider) return;
       // An unversioned push can describe a previous owner of the same URI.
-      if (version === undefined || version === null) {
+      if (version == null && !revisionUri) {
         if (doc.diagnostics !== undefined) return;
         doc.diagnostics = null;
-      } else if (version === doc.wireVersion) {
+      } else if (version == null || version === doc.wireVersion) {
         if (!Array.isArray(diagnostics) || !diagnostics.every(Lsp.Diagnostic.is)) {
           void dispose();
           return;
@@ -380,10 +429,11 @@ export function start(root: string, launch: Launch) {
           hover: { contentFormat: ["plaintext"] },
           diagnostic: {},
           publishDiagnostics: { versionSupport: true },
-          completion: { completionItem: { snippetSupport: false } },
+          completion: { completionItem: { snippetSupport: launch.language === "json" } },
           codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix"] } } },
         },
       },
+      ...(launch.language === "json" ? { initializationOptions: { provideFormatter: true } } : {}),
       ...(launch.language === "rust"
         ? {
             initializationOptions: {
@@ -415,6 +465,40 @@ export function start(root: string, launch: Launch) {
       if (action === "quickFix" && (!position || !capabilities.codeActionProvider))
         return unsupported;
       const pull = capabilities.diagnosticProvider;
+      // terraform-ls strips URI fragments and omits versions. Its formatter parses the current
+      // buffer on stdin. Discard all edits and report only syntax errors tied to this request.
+      if (launch.language === "terraform" && !pull && action === "diagnostics") {
+        if (!capabilities.documentFormattingProvider)
+          return { version, unavailable: "diagnostics-unavailable" };
+        try {
+          await connection.sendRequest(
+            Lsp.DocumentFormattingRequest.type,
+            {
+              textDocument,
+              options: { tabSize: 2, insertSpaces: true },
+            },
+            token,
+          );
+          return { version, diagnostics: [] };
+        } catch (error) {
+          if (!(error instanceof Lsp.ResponseError) || token.isCancellationRequested) throw error;
+          const matches = error.message.matchAll(/^Error: ([^\r\n]+)\s+on <stdin> line (\d+)/gm);
+          const lines = doc.contents.split(/\r\n|\r|\n/);
+          const diagnostics = Array.from(matches)
+            .slice(0, 250)
+            .map((match) => {
+              const line = Math.min(lines.length - 1, Math.max(0, Number(match[2]) - 1));
+              return {
+                message: match[1]!.slice(0, 4096),
+                severity: 1,
+                range: Lsp.Range.create(line, 0, line, lines[line]!.length),
+              };
+            });
+          return diagnostics.length
+            ? { version, diagnostics }
+            : { version, unavailable: "diagnostics-unavailable" };
+        }
+      }
       const pending = {
         version,
         unavailable: "pending",
@@ -554,12 +638,11 @@ export function start(root: string, launch: Launch) {
               additionalTextEdits,
               command,
             }) => {
-              if (
-                insertTextFormat === Lsp.InsertTextFormat.Snippet ||
-                additionalTextEdits?.length ||
-                command
-              )
-                return [];
+              if (additionalTextEdits?.length || command) return [];
+              const raw = textEdit?.newText ?? insertText ?? label;
+              const text =
+                insertTextFormat === Lsp.InsertTextFormat.Snippet ? plainCompletion(raw) : raw;
+              if (!text) return [];
               const range = textEdit && ("range" in textEdit ? textEdit.range : textEdit.replace);
               if (
                 textEdit &&
@@ -574,7 +657,7 @@ export function start(root: string, launch: Launch) {
               return [
                 {
                   label,
-                  insertText: textEdit?.newText ?? insertText ?? label,
+                  insertText: text,
                   ...(range ? { range } : {}),
                   ...(detail ? { detail } : {}),
                   ...(sortText ? { sortText } : {}),
@@ -612,10 +695,12 @@ export function start(root: string, launch: Launch) {
   };
 
   const close = async (uri: string) => {
-    documents.get(uri)?.cancelled.abort();
+    const doc = documents.get(uri);
+    if (!doc) return;
+    doc.cancelled.abort();
     documents.delete(uri);
     await connection.sendNotification(Lsp.DidCloseTextDocumentNotification.type, {
-      textDocument: { uri },
+      textDocument: { uri: doc.uri },
     });
   };
 
@@ -661,14 +746,16 @@ export function start(root: string, launch: Launch) {
     if (inFlight >= 16 || (!previous && documents.size >= 16))
       return { version, unavailable: "busy" };
     const changed = !previous || previous.version !== version;
+    if (changed) sequence++;
     const doc: Document = changed
       ? {
           id,
+          uri: revisionUri ? `${uri}#t3-${sequence}` : uri,
           cwd: input.cwd,
           relativePath: input.relativePath,
           version,
           contents,
-          wireVersion: ++sequence,
+          wireVersion: sequence,
           keepOpen: input.keepOpen === true,
           revision: SecureRandom.uuidV4Unsafe(),
           waiters: new Set(),
@@ -684,20 +771,27 @@ export function start(root: string, launch: Launch) {
       if (changed) {
         previous?.cancelled.abort();
         documents.set(uri, doc);
-        const textDocument = { uri, version: doc.wireVersion };
-        if (previous) {
+        const textDocument = { uri: doc.uri, version: doc.wireVersion };
+        if (previous && !revisionUri) {
           await connection.sendNotification(Lsp.DidChangeTextDocumentNotification.type, {
             textDocument,
             contentChanges: [{ text: contents }],
           });
         } else {
-          await connection.sendNotification(Lsp.DidOpenTextDocumentNotification.type, {
-            textDocument: { ...textDocument, languageId, text: contents },
-          });
+          // Queue both writes before a concurrent lookup can use the replacement URI.
+          await Promise.all([
+            previous &&
+              connection.sendNotification(Lsp.DidCloseTextDocumentNotification.type, {
+                textDocument: { uri: previous.uri },
+              }),
+            connection.sendNotification(Lsp.DidOpenTextDocumentNotification.type, {
+              textDocument: { ...textDocument, languageId, text: contents },
+            }),
+          ]);
         }
       }
       if (signal.aborted || documents.get(uri) !== doc) return { version, unavailable: "stale" };
-      const result = await dispatch(input, uri, doc, cancel.token);
+      const result = await dispatch(input, doc.uri, doc, cancel.token);
       if (signal.aborted || documents.get(uri) !== doc) return { version, unavailable: "stale" };
       return Buffer.byteLength(JSON.stringify(result)) <= 1024 * 1024
         ? result

@@ -570,7 +570,18 @@ export const ProjectLanguageApprovalInput = Schema.Struct({
   cwd: ProjectLanguageInput.fields.cwd,
   relativePath: ProjectReadFileInput.fields.relativePath,
   editorId: ProjectLanguageInput.fields.documentId,
-  language: Schema.Literals(["typescript", "javascript", "python", "go", "rust"]),
+  language: Schema.Literals([
+    "typescript",
+    "javascript",
+    "python",
+    "go",
+    "rust",
+    "yaml",
+    "ansible",
+    "bash",
+    "json",
+    "terraform",
+  ]),
   action: Schema.Literals(["open", "close", "allow", "revoke"]),
 });
 export type ProjectLanguageApprovalInput = typeof ProjectLanguageApprovalInput.Type;

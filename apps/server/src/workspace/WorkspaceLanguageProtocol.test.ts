@@ -143,6 +143,88 @@ it("bounds fragmented stdio headers and declared bodies before decoding", () => 
   expect(messages).toHaveLength(3);
 });
 
+it.each(["yaml", "ansible"])(
+  "isolates unversioned %s reports across edits and reopens",
+  async (language) => {
+    await using host = await fixture(
+      `
+    let first, current;
+    connection.onRequest("initialize", () => ({ capabilities: { hoverProvider: true } }));
+    connection.onNotification("textDocument/didOpen", async ({ textDocument: {uri,text} }) => {
+      first ??= uri;
+      current = uri;
+      await publish({uri}, text === "x" ? [problem] : []);
+    });
+    connection.onRequest("textDocument/hover", async ({textDocument}) => {
+      await publish({uri:first}, [problem]);
+      return { contents: current === textDocument.uri ? "opened" : "missing" };
+    });
+  `,
+      language,
+    );
+    expect((await host.request()).diagnostics?.[0]?.message).toBe("missing field");
+    const fixed = { version: 2, contents: "ok" };
+    const [report, lookup] = await Promise.all([
+      host.request(fixed),
+      host.request({ ...fixed, ...hover }),
+    ]);
+    expect(lookup.hover).toBe("opened");
+    expect(report.diagnostics).toEqual([]);
+    expect((await host.request(fixed)).diagnostics).toEqual([]);
+    await host.session.closeDocument(host.input);
+    const reopened = { documentId: "next", contents: "ok" };
+    expect((await host.request(reopened)).diagnostics).toEqual([]);
+    await host.request({ ...reopened, ...hover });
+    expect((await host.request(reopened)).diagnostics).toEqual([]);
+  },
+);
+
+it("checks Terraform syntax against the current buffer without applying formatting or trusting late pushes", async () => {
+  await using host = await fixture(
+    `
+    let count = 0;
+    connection.onRequest("initialize", () => ({ capabilities: { documentFormattingProvider: true } }));
+    connection.onNotification("textDocument/didOpen", ({textDocument}) => publish({uri:textDocument.uri}, []));
+    connection.onRequest("textDocument/formatting", () => {
+      if (++count === 1) throw new lsp.ResponseError(-32098, "exit status 2\\n\\nError: Unclosed block\\n\\n  on <stdin> line 2:");
+      if (count === 2) return [{ range, newText:"not a diagnostic" }];
+      throw new lsp.ResponseError(-32098, "formatter missing");
+    });
+  `,
+    "terraform",
+  );
+  const result = await host.request({ contents: "\nx" });
+  expect(result.diagnostics?.[0]).toMatchObject({
+    message: "Unclosed block",
+    range: { start: { line: 1 } },
+  });
+  expect(await host.request({ version: 2, contents: "fixed" })).toEqual({
+    version: 2,
+    diagnostics: [],
+  });
+  expect((await host.request({ version: 3, contents: "other" })).unavailable).toBe(
+    "diagnostics-unavailable",
+  );
+});
+
+it("keeps safe JSON property completions as plain text", async () => {
+  await using host = await fixture(
+    `
+    connection.onRequest("initialize", ({capabilities}) => ({
+      capabilities: { completionProvider: capabilities.textDocument.completion.completionItem.snippetSupport && {} }
+    }));
+    connection.onRequest("textDocument/completion", () => [
+      { label:"bucket", insertTextFormat:2, insertText:'"bucket": "$1"' },
+      { label:"variable", insertTextFormat:2, insertText:"$CLIPBOARD" },
+      { label:"command", insertTextFormat:2, insertText:"property", command:{command:"run"} }
+    ]);
+  `,
+    "json",
+  );
+  const result = await host.request({ ...hover, action: "completion" });
+  expect(result.completions).toEqual([{ label: "bucket", insertText: '"bucket": ""' }]);
+});
+
 it("rejects unversioned and late reports after replacing the same URI", async () => {
   await using host = await fixture(`
     let previous;

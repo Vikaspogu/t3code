@@ -2481,6 +2481,7 @@ export const layerServerConfigWsRpc = (options: {
           threadFindServerSkills: true,
           artifactLibrary: true,
           projectLanguage: true,
+          projectInfrastructureLanguages: true,
           projectLanguageApproval: true,
           secretProviderSettings: true,
           secretReferences: true,

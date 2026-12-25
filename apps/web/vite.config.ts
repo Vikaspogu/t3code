@@ -155,6 +155,8 @@ const browserTestProject = {
       "@betteroffice/xlsx",
       "@betteroffice/xlsx/headless",
       "fast-xml-parser",
+      "monaco-editor/languages/definitions/hcl/register",
+      "monaco-editor/languages/features/json/tokenization",
       "parse5",
       "entities",
       "dompurify",

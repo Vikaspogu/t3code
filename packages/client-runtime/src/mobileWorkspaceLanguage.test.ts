@@ -162,24 +162,41 @@ it("requires fresh consent and permission for native lookups and never grants ed
     { ...file, relativePath: "Other.ts" },
   ]) {
     const blocked = createMobileCodeActions({ ...selection, target: null, file: unsafe });
-    expect(blocked?.canQuery).toBeFalsy();
+    expect(blocked?.canQuery({ projectLanguage: true })).toBeFalsy();
     await blocked?.open(options, "problems");
   }
   expect(calls).toHaveLength(2);
-  await header.open(
-    {
-      ...options,
-      config: Atom.make({ projectLanguage: true, environment: { label: "Remote VM" } }),
-      command: {
-        ...options.command,
-        run: () => Effect.succeed({ version: 1, unavailable: "missing" as const }),
-      },
+  const remote = {
+    ...options,
+    config: Atom.make({
+      projectLanguage: true,
+      projectInfrastructureLanguages: true,
+      environment: { label: "Remote VM" },
+    }),
+    command: {
+      ...options.command,
+      run: () => Effect.succeed({ version: 1, unavailable: "missing" as const }),
     },
-    "problems",
-  );
+  };
+  await header.open(remote, "problems");
   expect(options.alert).toHaveBeenCalledWith(
     "Problems",
     expect.stringContaining("Remote VM: tsgo / typescript-language-server"),
+  );
+  const playbook = "ansible/Deploy.yaml";
+  const ansible = createMobileCodeActions({
+    ...selection,
+    file: { ...file, relativePath: playbook },
+    target: null,
+    relativePath: playbook,
+  })!;
+  expect(ansible.canQuery(registry.get(options.config))).toBe(false);
+  await ansible.open({ ...remote, config: options.config }, "problems");
+  expect(options.alert).toHaveBeenCalledTimes(1);
+  await ansible.open(remote, "problems");
+  expect(options.alert).toHaveBeenLastCalledWith(
+    "Problems",
+    expect.stringContaining("Remote VM: ansible-language-server"),
   );
   registry.dispose();
 });
