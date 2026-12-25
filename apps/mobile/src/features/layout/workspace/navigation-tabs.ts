@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-react-native";
 import { AsyncResult } from "effect/reactivity";
-import { Platform } from "react-native";
+import { Platform, useWindowDimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   NAVIGATION_TAB_LABELS,
+  androidNavigationLayout,
   effectiveHiddenNavigationTabs,
   enabledNavigationTabs,
   type NavigationTab,
@@ -12,6 +14,8 @@ import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import { mobilePreferencesAtom } from "../../../state/preferences";
 import { openItemsEnabledAtom } from "../../open-items/open-items-state";
 import { PullRequestGlyph } from "../../pull-requests/pullRequestGlyphs";
+import { useAndroidFloatingTabs } from "../../settings/appearance/AppearancePreferencesProvider";
+import { useAdaptiveWorkspaceLayout } from "../adaptive-workspace-context";
 import { useWorkspaceTabsSelector } from "./WorkspaceTabsContext";
 import { resolveWorkspaceTabOrder } from "./workspace-tabs-state";
 
@@ -31,6 +35,7 @@ export const NAVIGATION_TAB_ICONS = {
   issues: "git.issue",
   workflows: "point.3.connected.trianglepath.dotted",
   usage: "chart.bar.xaxis",
+  library: "books.vertical",
   openItems: "checkmark.circle",
 } as const satisfies Readonly<Record<NavigationTab, AppSymbolName>>;
 
@@ -39,7 +44,7 @@ export function useNavigationTabOrder() {
   const saved = AsyncResult.isSuccess(preferences)
     ? preferences.value.navigationTabOrder
     : undefined;
-  return resolveWorkspaceTabOrder(saved);
+  return resolveWorkspaceTabOrder(saved, Platform.OS === "android");
 }
 
 export function useHiddenNavigationTabs() {
@@ -52,6 +57,7 @@ export function useHiddenNavigationTabs() {
     selected,
     saved?.sharedSlotTab,
     openItemsEnabled,
+    saved?.showLibraryTab,
   );
 }
 
@@ -59,4 +65,17 @@ export function useEnabledNavigationTabs() {
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   return enabledNavigationTabs(order, hidden);
+}
+
+export function useSettingsNavigationTabs() {
+  const enabled = useEnabledNavigationTabs();
+  const { layout } = useAdaptiveWorkspaceLayout();
+  const floating = useAndroidFloatingTabs();
+  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  if (Platform.OS !== "android")
+    return { visible: enabled.slice(0, 4), overflow: enabled.slice(4) };
+  const rail = layout.usesSplitView && !floating;
+  const paneWidth = layout.usesSplitView ? (layout.listPaneWidth ?? width) : width;
+  return androidNavigationLayout(enabled, rail ? Infinity : paneWidth - insets.left, floating);
 }

@@ -438,6 +438,7 @@ class T3WorkspaceNavigationView(
     "issues" -> "Issues"
     "workflows" -> "Workflows"
     "usage" -> "Usage"
+    "library" -> "Library"
     "openItems" -> "Open items"
     else -> "Settings"
   }
@@ -485,6 +486,7 @@ class T3WorkspaceNavigationView(
       "issues" -> R.drawable.t3_issues
       "workflows" -> R.drawable.t3_workflows
       "usage" -> R.drawable.t3_usage
+      "library" -> R.drawable.t3_library
       "openItems" -> R.drawable.t3_open_items
       else -> R.drawable.t3_settings
     }

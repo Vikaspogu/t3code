@@ -14,6 +14,7 @@ import {
   artifactLibraryPreviewInput,
   artifactLibraryPreviewTarget,
   artifactLibraryRevisionPicker,
+  artifactLibraryTarget,
   type ArtifactLibraryScope,
 } from "@t3tools/client-runtime/state/artifact-library";
 import {
@@ -30,6 +31,8 @@ import { Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
+import { useIsFocused } from "../../lib/screenState.ts";
+import { useAtomValueWhileVisible } from "../../lib/useAtomValueWhileVisible.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
@@ -61,12 +64,44 @@ function Retry({ text, retry }: { readonly text: string; readonly retry: () => v
 }
 
 export function LibraryScreen() {
+  return (
+    <LibraryBrowser initial={useRoute().params as DetailRoutes["Library"]} workspace={false} />
+  );
+}
+
+export function LibraryTabScreen() {
   const m = useMessages();
   const theme = useTheme();
-  const initial = useRoute().params as DetailRoutes["Library"];
+  const environments = useAtomValue(environmentPresentations.presentationsAtom);
+  const ids = useAtomValue(library.enabledEnvironmentIdsAtom([...environments.keys()]));
+  const target = artifactLibraryTarget(ids);
+  const focused = useIsFocused();
+  if (target) return <LibraryBrowser initial={target} workspace active={focused} />;
+  return (
+    <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
+      <NavigationBar title={{ text: m(msg("Library")) }} />
+      <SettingsPage>
+        <Note>{m(msg("Library unavailable"))}</Note>
+      </SettingsPage>
+    </View>
+  );
+}
+
+function LibraryBrowser({
+  initial,
+  workspace,
+  active = true,
+}: {
+  readonly initial: DetailRoutes["Library"];
+  readonly workspace: boolean;
+  readonly active?: boolean;
+}) {
+  const m = useMessages();
+  const theme = useTheme();
   const [target, setTarget] = useState(initial);
   const { environmentId, projectId, threadId } = target;
-  const [scope, setScope] = useState<ArtifactLibraryScope>(initial.query ? "all" : "project");
+  const initialScope = workspace || initial.query ? "all" : "project";
+  const [scope, setScope] = useState<ArtifactLibraryScope>(initialScope);
   const [kind, setKind] = useState<"all" | "artifact" | "command">(initial.kind ?? "all");
   const [days, setDays] = useState<0 | 7 | 30 | 90>(0);
   const [agent, setAgent] = useState("");
@@ -128,7 +163,7 @@ export function LibraryScreen() {
           ? initial
           : { environmentId: selected },
       );
-      setScope(initial.query ? "all" : "project");
+      setScope(initialScope);
     },
   };
   return (
@@ -206,6 +241,7 @@ export function LibraryScreen() {
                 key={JSON.stringify([environmentId, input])}
                 environmentId={environmentId}
                 input={input}
+                active={active}
               />
             ) : (
               <GroupedSection title={m(msg("Choose project"))} separated>
@@ -229,9 +265,11 @@ export function LibraryScreen() {
 function Results({
   environmentId,
   input,
+  active,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ArtifactLibraryListInput;
+  readonly active: boolean;
 }) {
   const m = useMessages();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
@@ -242,8 +280,8 @@ function Results({
     environmentId,
     input: cursor === null ? input : { ...input, cursor },
   });
-  const result = useAtomValue(atom);
-  const retry = useAtomRefresh(atom);
+  const result = useAtomValueWhileVisible(atom, active);
+  const retry = () => appAtomRegistry.refresh(atom);
   if (AsyncResult.isInitial(result)) return <Note>{m(msg("Loading…"))}</Note>;
   if (AsyncResult.isFailure(result))
     return <Retry text={m(msg("Could not load the Library"))} retry={retry} />;

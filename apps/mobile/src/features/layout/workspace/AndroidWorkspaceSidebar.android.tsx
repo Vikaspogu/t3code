@@ -1,7 +1,7 @@
 import { useAndroidFloatingTabs } from "../../settings/appearance/AppearancePreferencesProvider";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
-import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
+import { ANDROID_NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { isWorkspacePage, workspaceUsesColumns } from "./workspace-tabs-state";
 import { useNavigationState } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -49,7 +49,7 @@ export function AndroidWorkspaceSidebar() {
     <AndroidHomeFabLayout sidebar disabled={coveredByPage} onStartNewTask={startNewTask}>
       <WorkspaceAppBarScope>
         <WorkspaceTabPanes
-          tabs={NAVIGATION_TAB_ORDER}
+          tabs={ANDROID_NAVIGATION_TAB_ORDER}
           selected={selectedTab}
           renderTab={(tab) =>
             tab === "threads" ? (

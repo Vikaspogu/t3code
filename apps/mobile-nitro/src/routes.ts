@@ -412,5 +412,6 @@ export type TabRoutes = {
   PullRequests: undefined;
   IssuesTab: undefined;
   UsageTab: undefined;
+  LibraryTab: undefined;
   SettingsTab: undefined;
 };

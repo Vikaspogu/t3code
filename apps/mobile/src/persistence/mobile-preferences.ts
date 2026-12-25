@@ -167,6 +167,7 @@ export interface Preferences {
   readonly readAloud?: ReadAloudSettings;
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
+  readonly showLibraryTab?: boolean;
   /** Whether pull requests or issues last held the tab bar slot they share. */
   readonly sharedSlotTab?: "pullRequests" | "issues";
   readonly pullRequestHideTestFiles?: boolean;
@@ -303,6 +304,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     readAloud?: ReadAloudSettings;
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
+    showLibraryTab?: boolean;
     sharedSlotTab?: "pullRequests" | "issues";
     pullRequestHideTestFiles?: boolean;
     pullRequestHideViewedFiles?: boolean;
@@ -374,6 +376,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   } = {};
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
+
+  if (typeof parsed.showLibraryTab === "boolean")
+    preferences.showLibraryTab = parsed.showLibraryTab;
 
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
     preferences.hiddenNavigationTabs = parsed.hiddenNavigationTabs.filter(

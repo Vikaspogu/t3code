@@ -3,7 +3,7 @@ import { AndroidHomeFabLayout } from "../../home/AndroidHomeFab";
 import { useAndroidFloatingTabs } from "../../settings/appearance/AppearancePreferencesProvider";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
-import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
+import { ANDROID_NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
 import { useMemo, type ReactNode } from "react";
 import { View } from "react-native";
@@ -33,8 +33,6 @@ import { AndroidWorkspaceSidebar } from "./AndroidWorkspaceSidebar.android";
 import { isWorkspacePage, workspaceUsesColumns, type WorkspaceTab } from "./workspace-tabs-state";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useHardwareBack } from "../../../lib/backHandler";
-
-const TABS: readonly WorkspaceTab[] = NAVIGATION_TAB_ORDER;
 
 export function WorkspaceRootScreen() {
   return usePaneRole() === "sidebar" ? <AndroidWorkspaceSidebar /> : <WorkspaceRoot />;
@@ -130,7 +128,9 @@ function WorkspaceRoot() {
           <WorkspaceAppBarScope enabled={!layout.usesSplitView}>
             <SafeAreaInsetsContext value={paneInsets}>
               <WorkspaceTabPanes
-                tabs={TABS}
+                tabs={ANDROID_NAVIGATION_TAB_ORDER.filter(
+                  (entry) => !isWorkspacePage(entry) || enabled.includes(entry),
+                )}
                 selected={tab}
                 renderTab={(tab) => (
                   <WorkspaceTabsContext value={paneContext}>

@@ -25,6 +25,7 @@ import {
   floatingTabsMetrics,
 } from "../layout/workspace/floating-workspace-tabs";
 import { useEnabledNavigationTabs } from "../layout/workspace/navigation-tabs";
+import { androidNavigationLayout } from "../layout/workspace/navigation-tab-order";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
 import {
   useAppearancePreferences,
@@ -42,8 +43,13 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
   const { scale, fabSize } = useAndroidControlSizing();
   const enabledTabs = useEnabledNavigationTabs();
   const floatingWidth = props.paneWidth ?? layoutWidth;
+  const { visible } = androidNavigationLayout(
+    enabledTabs,
+    (floatingWidth ?? Infinity) - insets.left,
+    true,
+  );
   const metrics = floatingTabsEnabled
-    ? floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize, {
+    ? floatingTabsMetrics(visible.length + 1, scale, fabSize, {
         paneWidth: floatingWidth ?? undefined,
         leftInset: insets.left,
       })

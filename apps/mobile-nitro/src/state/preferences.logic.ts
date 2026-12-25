@@ -276,6 +276,7 @@ const Preferences = Schema.Struct({
   lastThreadProject: Schema.NullOr(ThreadProjectRef),
   navigationTabOrder: Schema.Array(NavigationTabSchema),
   hiddenNavigationTabs: Schema.Array(NavigationTabSchema),
+  showLibraryTab: Schema.Boolean,
   threadSwipes: ThreadSwipePreferences,
   threadRowLayout: ThreadRowLayoutSchema,
   /** When `threadRowLayout` last changed here or by an agent; only newer agent sets apply. */
@@ -345,6 +346,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   lastThreadProject: null,
   navigationTabOrder: [],
   hiddenNavigationTabs: [],
+  showLibraryTab: false,
   threadSwipes: DEFAULT_THREAD_SWIPES,
   threadRowLayout: {},
   threadRowLayoutSetAt: "",
@@ -535,6 +537,7 @@ export function decodePreferences(raw: string | undefined): Preferences {
     ),
     navigationTabOrder: decodeNavigationTabs(record.navigationTabOrder),
     hiddenNavigationTabs: decodeNavigationTabs(record.hiddenNavigationTabs),
+    showLibraryTab: boolOr(record.showLibraryTab, DEFAULT_PREFERENCES.showLibraryTab),
     threadSwipes: fieldOr(ThreadSwipePreferences, record.threadSwipes, DEFAULT_THREAD_SWIPES),
     threadRowLayout: decodeThreadRowLayout(record.threadRowLayout),
     threadRowLayoutSetAt: stringOr(
