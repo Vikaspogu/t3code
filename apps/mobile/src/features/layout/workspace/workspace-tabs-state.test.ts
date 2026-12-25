@@ -166,7 +166,14 @@ vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => [
+    "threads",
+    "pullRequests",
+    "usage",
+    ...(mocks.state?.selectedTab === "library" || mocks.state?.selectedTab === "openItems"
+      ? [mocks.state.selectedTab]
+      : []),
+  ],
 }));
 vi.mock("./WorkspaceTabsContext", async () => {
   const { createContext, useContext } = await import("react");
@@ -184,8 +191,9 @@ vi.mock("./WorkspaceTabsContext", async () => {
   };
 });
 vi.mock("./WorkspaceExtraTab", () => ({
-  WorkspaceExtraTab: function UsageProbe() {
+  WorkspaceExtraTab: function UsageProbe({ tab: page }: { tab: WorkspaceTab }) {
     const [tab, setTab] = useState("Limits");
+    if (page === "library") return createElement("div", null, "Library");
     return createElement("button", { onClick: () => setTab("Usage") }, tab);
   },
 }));
@@ -253,17 +261,22 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-it("Back from the Pulls tab returns to Threads instead of leaving the app", async () => {
-  using _actEnvironment = setup(false, false, selected("pullRequests"));
-  const opened: string[] = [];
-  mocks.openWorkspaceTab = (tab) => opened.push(tab);
-  const root = createRoot(document.createElement("div"));
-  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+it.each(["pullRequests", "library", "openItems"] as const)(
+  "Back from %s returns to Threads instead of leaving the app",
+  async (tab) => {
+    using _actEnvironment = setup(false, false, selected(tab));
+    const opened: string[] = [];
+    mocks.openWorkspaceTab = (tab) => opened.push(tab);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
-  expect(pressBack()).toBe(true);
-  expect(opened).toEqual(["threads"]);
-});
+    if (tab === "library") expect(container.textContent).toBe("Library");
+    expect(pressBack()).toBe(true);
+    expect(opened).toEqual(["threads"]);
+  },
+);
 
 it("fits five 48dp tabs and Compose in a narrow pane, including a left cutout", () => {
   for (const [width, inset, left] of [

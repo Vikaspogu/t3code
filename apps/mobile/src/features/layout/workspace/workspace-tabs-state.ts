@@ -1,12 +1,14 @@
 import { Atom } from "effect/reactivity";
 import {
+  ANDROID_NAVIGATION_TAB_ORDER,
   NAVIGATION_TAB_ORDER,
   navigationCustomizationAvailable,
   resolveNavigationTabOrder,
   type NavigationTab,
 } from "./navigation-tab-order";
 
-export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined) {
+export function resolveWorkspaceTabOrder(saved: readonly unknown[] | undefined, android = false) {
+  if (android) return ANDROID_NAVIGATION_TAB_ORDER;
   return navigationCustomizationAvailable()
     ? resolveNavigationTabOrder(saved)
     : NAVIGATION_TAB_ORDER;
@@ -18,7 +20,7 @@ export type WorkspaceSearchTab = WorkspaceTab | "settings";
 export type WorkspaceSearchMode = "resting" | "active" | "expanded";
 
 export function isWorkspacePage(tab: WorkspaceSearchTab) {
-  return tab === "usage" || tab === "workflows" || tab === "openItems";
+  return tab === "usage" || tab === "workflows" || tab === "library" || tab === "openItems";
 }
 
 export function workspaceUsesColumns(tab: WorkspaceTab, settingsOpen = false) {
@@ -68,6 +70,7 @@ export function initialWorkspaceTabsState(
       issues: emptyTab(),
       workflows: emptyTab(),
       usage: emptyTab(),
+      library: emptyTab(),
       openItems: emptyTab(),
       settings: emptyTab(),
     },

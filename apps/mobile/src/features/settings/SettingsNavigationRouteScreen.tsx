@@ -2,10 +2,10 @@ import { useGT, useMessages } from "gt-react-native";
 import { OPTIONAL_NAVIGATION_ENTRIES } from "@t3tools/client-runtime/navigation-entries";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
-import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  type NavigationTab,
   moveNavigationTab,
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
@@ -22,7 +22,7 @@ import {
   NAVIGATION_TAB_ICONS,
   WORKSPACE_TAB_LABELS,
   useNavigationTabOrder,
-  useEnabledNavigationTabs,
+  useSettingsNavigationTabs,
 } from "../layout/workspace/navigation-tabs";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -33,16 +33,22 @@ export function SettingsNavigationRouteScreen() {
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const order = useNavigationTabOrder();
-  const { layout } = useAdaptiveWorkspaceLayout();
-  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
-  const enabled = useEnabledNavigationTabs();
+  const { visible, overflow } = useSettingsNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const hidden = resolveHiddenNavigationTabs(
-    AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
-  );
+  const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
+  const hidden = resolveHiddenNavigationTabs(saved?.hiddenNavigationTabs);
+  const android = Platform.OS === "android";
   const customizable = navigationCustomizationAvailable();
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const save = useAtomCommand(saveMobilePreferences);
+  const isHidden = (tab: NavigationTab) =>
+    tab === "library" ? !saved?.showLibraryTab : hidden.includes(tab);
+  const status = (tab: NavigationTab) => {
+    if (isHidden(tab)) return gt({ context: "navigation tab visibility status" })`Hidden`;
+    if (overflow.includes(tab)) return gt`In Settings`;
+    if (tab === "openItems" && !visible.includes(tab)) return gt`Unavailable`;
+    return customizable ? gt`Tab ${{ position: visible.indexOf(tab) + 1 }}` : gt`Enabled`;
+  };
   return (
     <SettingsScreen title={gt`Navigation tabs`}>
       <ScreenScrollView
@@ -58,7 +64,10 @@ export function SettingsNavigationRouteScreen() {
         <SettingsSection title={customizable ? gt`Tab order` : gt`Navigation entries`}>
           {order
             .filter(
-              (tab) => customizable || OPTIONAL_NAVIGATION_ENTRIES.some((entry) => entry === tab),
+              (tab) =>
+                customizable ||
+                OPTIONAL_NAVIGATION_ENTRIES.some((entry) => entry === tab) ||
+                (android && (tab === "library" || tab === "openItems")),
             )
             .map((tab, index) => (
               <View key={tab} className="flex-row items-center gap-3 px-4 py-3">
@@ -69,32 +78,27 @@ export function SettingsNavigationRouteScreen() {
                 />
                 <View className="flex-1">
                   <Text>{m(WORKSPACE_TAB_LABELS[tab])}</Text>
-                  <Text className="text-xs text-foreground-muted">
-                    {hidden.includes(tab)
-                      ? gt({ context: "navigation tab visibility status" })`Hidden`
-                      : !customizable
-                        ? gt`Enabled`
-                        : enabled.indexOf(tab) >= 0 && enabled.indexOf(tab) < capacity
-                          ? gt`Tab ${{ position: enabled.indexOf(tab) + 1 }}`
-                          : gt`In Settings`}
-                  </Text>
+                  <Text className="text-xs text-foreground-muted">{status(tab)}</Text>
                 </View>
                 <IconButton
-                  icon={hidden.includes(tab) ? "eye.slash" : "eye"}
+                  icon={isHidden(tab) ? "eye.slash" : "eye"}
                   accessibilityLabel={
-                    hidden.includes(tab)
+                    isHidden(tab)
                       ? gt`Show ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
                       : gt`Hide ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
                   }
                   disabled={!ready}
                   onPress={() => {
                     void save({
-                      transform: (current) => ({
-                        hiddenNavigationTabs: toggleNavigationTabVisibility(
-                          current.hiddenNavigationTabs,
-                          tab,
-                        ),
-                      }),
+                      transform: (current) =>
+                        tab === "library"
+                          ? { showLibraryTab: !current.showLibraryTab }
+                          : {
+                              hiddenNavigationTabs: toggleNavigationTabVisibility(
+                                current.hiddenNavigationTabs,
+                                tab,
+                              ),
+                            },
                     });
                   }}
                 />
@@ -142,7 +146,11 @@ export function SettingsNavigationRouteScreen() {
           tone="text"
           disabled={!ready}
           onPress={() => {
-            void save({ navigationTabOrder: [], hiddenNavigationTabs: [] });
+            void save({
+              navigationTabOrder: [],
+              hiddenNavigationTabs: [],
+              ...(android ? { showLibraryTab: false } : {}),
+            });
           }}
         />
       </ScreenScrollView>

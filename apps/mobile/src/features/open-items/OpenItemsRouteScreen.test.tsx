@@ -635,6 +635,12 @@ it("keeps the badge live while the hidden tab waits to refresh its list", () => 
     show(true);
     expect(badge()).toBe("2");
     show(false);
+    act(() =>
+      registry.update(preferences, (saved) => ({ ...saved, hiddenNavigationTabs: ["openItems"] })),
+    );
+    expect(badge()).toBe(process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "" : "2");
+    act(() => registry.update(preferences, (saved) => ({ ...saved, hiddenNavigationTabs: [] })));
+    expect(badge()).toBe("2");
     act(() => registry.set(counts, { items: 0, agents: 0 }));
     expect(badge()).toBe("");
     expect(container.textContent).toContain("Review Gitea");

@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { msg } from "gt-i18n";
+import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -16,7 +17,7 @@ import {
 } from "../../navigation/navigationTabs.ts";
 import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { Button } from "../../ui/Button.tsx";
-import { GroupedSection } from "../../ui/Grouped.tsx";
+import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -68,8 +69,11 @@ export function NavigationTabsScreen() {
     preferences.hiddenNavigationTabs,
   );
   const capacity = DEFAULT_NAVIGATION_TAB_CAPACITY;
+  const android = Platform.OS === "android";
   const isDefault =
-    hidden.length === 0 && order.every((tab, index) => tab === NAVIGATION_TAB_ORDER[index]);
+    (!android || !preferences.showLibraryTab) &&
+    hidden.length === 0 &&
+    order.every((tab, index) => tab === NAVIGATION_TAB_ORDER[index]);
 
   return (
     <SettingsPage>
@@ -159,12 +163,37 @@ export function NavigationTabsScreen() {
           );
         })}
       </GroupedSection>
+      {android && (
+        <GroupedSection title={m(msg("Navigation entries"))}>
+          <GroupedRow
+            icon="book"
+            title={m(msg("Library"))}
+            subtitle={
+              preferences.showLibraryTab
+                ? m(msg("Enabled"))
+                : m(msg({ context: "navigation tab visibility status" })`Hidden`)
+            }
+            accessory={
+              <Icon
+                name={preferences.showLibraryTab ? "eye" : "eye.slash"}
+                size={20}
+                color={theme.icon}
+              />
+            }
+            onPress={() => void savePreferences({ showLibraryTab: !preferences.showLibraryTab })}
+          />
+        </GroupedSection>
+      )}
       <Button
         label={m(msg("Reset tabs"))}
         tone="secondary"
         disabled={isDefault}
         onPress={() => {
-          void savePreferences({ navigationTabOrder: [], hiddenNavigationTabs: [] });
+          void savePreferences({
+            navigationTabOrder: [],
+            hiddenNavigationTabs: [],
+            ...(android ? { showLibraryTab: false } : {}),
+          });
         }}
       />
     </SettingsPage>

@@ -1,15 +1,16 @@
 import { msg, type Msg } from "gt-react-native";
+import { MIN_TAB_SIZE } from "./floating-workspace-tabs";
 
-export const NAVIGATION_TAB_ORDER = [
-  "threads",
-  "pullRequests",
-  "issues",
-  "usage",
+const LIST_AND_USAGE_TABS = ["threads", "pullRequests", "issues", "usage"] as const;
+export const NAVIGATION_TAB_ORDER = [...LIST_AND_USAGE_TABS, "openItems"] as const;
+export const ANDROID_NAVIGATION_TAB_ORDER = [
+  ...LIST_AND_USAGE_TABS,
+  "library",
   "openItems",
 ] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "workflows";
-export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
+export type NavigationTab = (typeof ANDROID_NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
 
 const SHARED_SLOT_TABS = ["pullRequests", "issues"] as const;
 export type SharedSlotTab = (typeof SHARED_SLOT_TABS)[number];
@@ -37,10 +38,12 @@ export function effectiveHiddenNavigationTabs(
   selected: NavigationTab,
   last: unknown,
   openItemsEnabled = false,
+  libraryTabEnabled = false,
 ) {
   const hidden = resolveHiddenNavigationTabs(saved);
   const excluded = [...hidden, sharedSlotAbsentee(selected, last, hidden)];
   if (!openItemsEnabled) excluded.push("openItems");
+  if (!libraryTabEnabled) excluded.push("library");
   return excluded;
 }
 
@@ -56,11 +59,12 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
+  library: msg`Library`,
   openItems: msg`Open items`,
 };
 
 function isNavigationTab(value: unknown): value is NavigationTab {
-  return NAVIGATION_TAB_ORDER.some((tab) => tab === value);
+  return ANDROID_NAVIGATION_TAB_ORDER.some((tab) => tab === value);
 }
 
 /** Complete older preferences without losing their order or retaining removed sections. */
@@ -107,8 +111,19 @@ export function visibleNavigationTabs(
   return enabledNavigationTabs(saved, hidden).slice(0, capacity);
 }
 
-export function overflowNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {
-  return enabledNavigationTabs(saved, hidden).slice(4);
+export function androidNavigationLayout(
+  enabled: readonly NavigationTab[],
+  availableWidth: number,
+  floating: boolean,
+): { visible: readonly NavigationTab[]; overflow: readonly NavigationTab[] } {
+  // Reserve Settings and, in the floating layout, the separate compose button.
+  const capacity = Math.max(1, Math.floor(availableWidth / MIN_TAB_SIZE) - (floating ? 2 : 1));
+  if (enabled.length <= capacity) return { visible: enabled, overflow: [] };
+  const ordered = [
+    ...enabled.filter((tab) => !isSharedSlotTab(tab)),
+    ...enabled.filter(isSharedSlotTab),
+  ];
+  return { visible: ordered.slice(0, capacity), overflow: ordered.slice(capacity) };
 }
 
 export function selectedNavigationTab(

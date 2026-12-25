@@ -101,7 +101,7 @@ jobs:
               -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
             gh release create "$tag" --verify-tag --target "$GITHUB_SHA" --title "$tag" \
               --draft --prerelease --latest=false \
-              --notes "Android-only native notifications prerelease. Server and desktop are unchanged. Real-phone validation is pending."
+              --notes "Android-only prerelease ${VERSION}. Server and desktop are unchanged. Real-phone validation is pending."
             exit 0
           fi
           if gh release view "$tag" >/dev/null 2>&1; then
@@ -358,7 +358,11 @@ jobs:
           set -euo pipefail
           baseline_dir="$(mktemp -d "$RUNNER_TEMP/orbit-baseline.XXXXXX")"
           trap 'rm -rf "$baseline_dir"' EXIT
-          gh release download orbit-v0.1.2-orbit.23 --repo "$GH_REPO" \
+          # Old tags are pruned. Compare with the latest stable Orbit APK.
+          baseline_tag="$(gh release list --repo "$GH_REPO" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq 'first(.[] | .tagName | select(startswith("orbit-v"))) // empty')"
+          [[ "$baseline_tag" == orbit-v* ]] || { echo "No stable Orbit release found" >&2; exit 1; }
+          gh release download "$baseline_tag" --repo "$GH_REPO" \
             --pattern '*-android-arm64.apk' --dir "$baseline_dir"
           baseline=("$baseline_dir/"*-android-arm64.apk)
           [[ ${#baseline[@]} == 1 && -f "${baseline[0]}" ]] || { echo "Expected one prior Orbit APK" >&2; exit 1; }

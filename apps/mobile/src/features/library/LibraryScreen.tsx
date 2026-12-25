@@ -1,5 +1,5 @@
 import { LibraryFile, LibraryManagement, LibraryStorage, libraryStatus } from "./LibraryControls";
-import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { StackActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
   artifactLibraryDraftReference,
@@ -10,6 +10,7 @@ import {
   artifactLibraryPreviewInput,
   artifactLibraryPreviewTarget,
   artifactLibraryRevisionPicker,
+  artifactLibraryTarget,
   type ArtifactLibraryPreviewTarget,
   type ArtifactLibraryScope,
   type ArtifactLibraryTarget,
@@ -18,17 +19,19 @@ import {
   ARTIFACT_LIBRARY_QUERY_MAX_LENGTH,
   AuthOrchestrationOperateScope,
   MessageId,
+  type ArtifactLibraryItem,
   type ArtifactLibraryListInput,
   type ArtifactLibraryReadResult,
   type ProjectId,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { msg, useGT, useMessages } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { msg, useGT, useMessages, type M } from "gt-react-native";
+import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { AppBarMenu } from "../../components/ui/AppBar.types";
 import { AppText, AppTextInput } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -45,6 +48,8 @@ import {
   createNewTaskDraft,
   insertComposerDraftContext,
 } from "../../state/use-composer-drafts";
+import { useAtomValueWhileVisible, useHomeRouteVisible } from "../home/home-route-visibility";
+import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { requestThreadMessageJump } from "../threads/threadMessageJump";
@@ -81,14 +86,54 @@ function Notice({ text, retry }: { readonly text: string; readonly retry?: () =>
 }
 
 export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibraryTarget>>) {
+  return <LibraryBrowser initial={route.params} workspace={false} />;
+}
+
+export function WorkspaceLibraryScreen() {
   const gt = useGT();
-  const initial = route.params;
+  const active = useHomeRouteVisible();
+  const { environments } = useEnvironments();
+  const ids = useAtomValue(
+    library.enabledEnvironmentIdsAtom(environments.map((entry) => entry.environmentId)),
+  );
+  const target = artifactLibraryTarget(ids);
+  if (target) return <LibraryBrowser initial={target} workspace active={active} />;
+  return (
+    <SettingsScreen title={gt`Library`} workspaceRoot>
+      <Page>
+        <Notice text={gt`Library unavailable`} />
+        {environments.some(
+          (entry) =>
+            entry.serverConfig?.artifactLibrary &&
+            !entry.serverConfig.settings.enableArtifactLibrary,
+        ) && (
+          <AppText className="text-sm text-foreground-muted">
+            {gt`Settings`} → {gt`General`} → {gt`Enable Artifact Library`}
+          </AppText>
+        )}
+      </Page>
+    </SettingsScreen>
+  );
+}
+
+function LibraryBrowser({
+  initial,
+  workspace,
+  active = true,
+}: {
+  readonly initial: ArtifactLibraryTarget;
+  readonly workspace: boolean;
+  readonly active?: boolean;
+}) {
+  const gt = useGT();
   const [target, setTarget] = useState(initial);
   const { environmentId, projectId, threadId } = target;
-  const [scope, setScope] = useState<ArtifactLibraryScope>(initial.query ? "all" : "project");
+  const initialScope = workspace || initial.query ? "all" : "project";
+  const [scope, setScope] = useState<ArtifactLibraryScope>(initialScope);
   const [kind, setKind] = useState<"all" | "artifact" | "command">(initial.kind ?? "all");
   const [days, setDays] = useState<0 | 7 | 30 | 90>(0);
   const [agent, setAgent] = useState("");
+  const [showAgent, setShowAgent] = useState(false);
   const agentFilter = useDebouncedValue(agent, 220);
   const [query, setQuery] = useState(initial.query ?? "");
   const search = useDebouncedValue(query, 220);
@@ -111,7 +156,7 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
   const enabled = ids.includes(environmentId);
   if (target.pickEnvironment) {
     return (
-      <SettingsScreen title={gt`Library`}>
+      <SettingsScreen title={gt`Library`} workspaceRoot={workspace}>
         <Page>
           {ids.length === 0 ? (
             <Notice text={gt`Library unavailable`} />
@@ -148,14 +193,47 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
               ? initial
               : { environmentId: entry.environmentId },
           );
-          setScope(initial.query ? "all" : "project");
+          setScope(initialScope);
         },
       })),
+  };
+  const showEnvironments = ids.length > 1 || (!enabled && ids.length > 0);
+  const dateOptions = [
+    { value: 0, label: gt`Any time` },
+    { value: 7, label: gt`7 days` },
+    { value: 30, label: gt`30 days` },
+    { value: 90, label: gt`90 days` },
+  ] as const;
+  const filters: AppBarMenu = {
+    title: gt`Filters`,
+    icon:
+      days || agent.trim()
+        ? "line.3.horizontal.decrease.circle.fill"
+        : "line.3.horizontal.decrease",
+    items: [
+      ...(showEnvironments ? [{ id: "environments", ...environmentMenu }] : []),
+      ...dateOptions.map(({ value, label }) => ({
+        id: `days:${value}`,
+        title: label,
+        selected: days === value,
+        onPress: () => setDays(value),
+      })),
+      {
+        id: "agent",
+        title: gt`Agent`,
+        selected: showAgent,
+        onPress: () => {
+          setShowAgent(!showAgent);
+          setAgent("");
+        },
+      },
+    ],
   };
   return (
     <SettingsScreen
       title={gt`Library`}
-      menus={ids.length > 1 || (!enabled && ids.length > 0) ? [environmentMenu] : undefined}
+      workspaceRoot={workspace}
+      menus={workspace && enabled ? [filters] : showEnvironments ? [environmentMenu] : undefined}
       search={
         enabled
           ? {
@@ -167,7 +245,7 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
       }
     >
       <Page>
-        {environment && (
+        {environment && (!workspace || !enabled) && (
           <AppText className="text-sm text-foreground-muted">{environment.label}</AppText>
         )}
         {!enabled ? (
@@ -178,19 +256,53 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
           />
         ) : (
           <>
-            <SegmentedControl<ArtifactLibraryScope>
-              selected={scope}
-              onSelect={setScope}
-              options={[
-                ...(threadId ? [{ value: "thread" as const, label: gt`This thread` }] : []),
-                { value: "project", label: gt`This project` },
-                {
-                  value: "all",
-                  label: gt`All projects`,
-                  accessibilityLabel: gt`All accessible projects`,
-                },
-              ]}
-            />
+            {workspace ? (
+              <View className="flex-row items-center justify-between gap-3">
+                <View className="shrink">
+                  <ListFilterMenu
+                    label={
+                      project?.title ?? (projectId ? gt`Unavailable project` : gt`All projects`)
+                    }
+                    selectionIcon="folder"
+                    accessibilityLabel={gt`Choose project`}
+                    active={Boolean(project)}
+                    actions={[
+                      { id: "all", title: gt`All projects`, state: projectId ? "off" : "on" },
+                      ...projects.map((entry) => ({
+                        id: `project:${entry.id}`,
+                        title: entry.title,
+                        state: entry.id === projectId ? ("on" as const) : ("off" as const),
+                      })),
+                    ]}
+                    onSelect={(id) => {
+                      const selected = projects.find((entry) => `project:${entry.id}` === id);
+                      if (!selected && id !== "all") return;
+                      setTarget(
+                        selected ? { environmentId, projectId: selected.id } : { environmentId },
+                      );
+                      setScope(selected ? "project" : "all");
+                    }}
+                  />
+                </View>
+                <AppText className="shrink text-sm text-foreground-muted" numberOfLines={1}>
+                  {environment?.label}
+                </AppText>
+              </View>
+            ) : (
+              <SegmentedControl<ArtifactLibraryScope>
+                selected={scope}
+                onSelect={setScope}
+                options={[
+                  ...(threadId ? [{ value: "thread" as const, label: gt`This thread` }] : []),
+                  { value: "project", label: gt`This project` },
+                  {
+                    value: "all",
+                    label: gt`All projects`,
+                    accessibilityLabel: gt`All accessible projects`,
+                  },
+                ]}
+              />
+            )}
             <SegmentedControl<"all" | "artifact" | "command">
               selected={kind}
               onSelect={setKind}
@@ -200,28 +312,28 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
                 { value: "command", label: gt`Agent commands` },
               ]}
             />
-            <SegmentedControl<0 | 7 | 30 | 90>
-              selected={days}
-              onSelect={setDays}
-              options={[
-                { value: 0, label: gt`Any time` },
-                { value: 7, label: gt`7 days` },
-                { value: 30, label: gt`30 days` },
-                { value: 90, label: gt`90 days` },
-              ]}
-            />
-            <SettingsSection>
-              <AppTextInput
-                accessibilityLabel={gt`Agent`}
-                placeholder={gt`All agents`}
-                value={agent}
-                onChangeText={setAgent}
-                autoCapitalize="none"
-                autoCorrect={false}
-                className="min-h-11 px-4 py-2 text-base text-foreground"
+            {(!workspace || days !== 0) && (
+              <SegmentedControl<0 | 7 | 30 | 90>
+                selected={days}
+                onSelect={setDays}
+                options={dateOptions}
               />
-            </SettingsSection>
-            {scope === "project" && project && (
+            )}
+            {(!workspace || showAgent) && (
+              <SettingsSection>
+                <AppTextInput
+                  accessibilityLabel={gt`Agent`}
+                  placeholder={gt`All agents`}
+                  autoFocus={workspace}
+                  value={agent}
+                  onChangeText={setAgent}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  className="min-h-11 px-4 py-2 text-base text-foreground"
+                />
+              </SettingsSection>
+            )}
+            {!workspace && scope === "project" && project && (
               <SettingsSection>
                 <ListRow
                   label={project.title}
@@ -237,6 +349,8 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
                 key={JSON.stringify([environmentId, input])}
                 environmentId={environmentId}
                 input={input}
+                workspace={workspace}
+                active={active}
               />
             ) : (
               <SettingsSection title={gt`Choose project`} separated>
@@ -257,12 +371,31 @@ export function LibraryScreen({ route }: StaticScreenProps<Readonly<ArtifactLibr
   );
 }
 
+function commandOutcome(item: ArtifactLibraryItem, m: M) {
+  if (item.outcome === "succeeded") return m(msg("Succeeded"));
+  if (item.outcome === "failed") return m(msg("Failed"));
+  if (item.outcome === "interrupted") return m(msg("Interrupted"));
+  return m(msg("Unknown"));
+}
+
+function libraryIcon(item: ArtifactLibraryItem) {
+  if (item.kind === "command") return "terminal";
+  if (item.kind === "html") return "chevron.left.forwardslash.chevron.right";
+  if (item.kind === "message") return "text.bubble";
+  if (item.mimeType?.startsWith("image/")) return "photo";
+  return "doc.text";
+}
+
 function Results({
   environmentId,
   input,
+  workspace,
+  active,
 }: {
   readonly environmentId: EnvironmentId;
   readonly input: ArtifactLibraryListInput;
+  readonly workspace: boolean;
+  readonly active: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -274,12 +407,22 @@ function Results({
     environmentId,
     input: cursor === null ? input : { ...input, cursor },
   });
-  const result = useAtomValue(atom);
-  const retry = useAtomRefresh(atom);
+  const result = useAtomValueWhileVisible(atom, active);
+  const registry = use(RegistryContext);
+  const retry = () => registry.refresh(atom);
   if (AsyncResult.isInitial(result)) return <Notice text={gt`Loading…`} />;
   if (AsyncResult.isFailure(result))
     return <Notice text={gt`Could not load the Library`} retry={retry} />;
   const { items, indexing, nextCursor } = result.value;
+  const sections: { title: string; rows: ArtifactLibraryItem[] }[] = [];
+  for (const item of items) {
+    const title = workspace
+      ? new Date(item.updatedAt).toLocaleDateString(locale, { dateStyle: "medium" })
+      : "";
+    const last = sections.at(-1);
+    if (last && last.title === title) last.rows.push(item);
+    else sections.push({ title, rows: [item] });
+  }
   return (
     <>
       {indexing && <Notice text={gt`Importing older items…`} />}
@@ -293,26 +436,36 @@ function Results({
           }
         />
       )}
-      {items.length > 0 && (
-        <SettingsSection separated>
-          {items.map((item) => (
+      {sections.map(({ title, rows }) => (
+        <SettingsSection key={rows[0]!.id} title={title} separated>
+          {rows.map((item) => (
             <ListRow
               key={item.id}
               label={item.title}
+              {...(workspace ? { icon: libraryIcon(item) } : {})}
               description={[
+                workspace && item.kind === "command" ? commandOutcome(item, m) : null,
+                workspace && item.kind !== "command" && !item.matchedVersions?.length
+                  ? m(msg`Version ${{ version: item.version }}`)
+                  : null,
                 libraryStatus(item, m),
                 item.redacted ? gt`Redacted` : null,
-                projects.find(
-                  (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
-                )?.title,
+                workspace && input.projectId
+                  ? null
+                  : projects.find(
+                      (entry) =>
+                        entry.environmentId === environmentId && entry.id === item.projectId,
+                    )?.title,
                 item.agent,
               ]
                 .filter(Boolean)
                 .join(" • ")}
               detail={
-                item.kind === "command" || item.matchedVersions?.length
-                  ? new Date(item.updatedAt).toLocaleDateString(locale)
-                  : gt`v${{ version: item.version }} • ${{ date: new Date(item.updatedAt).toLocaleDateString(locale) }}`
+                workspace
+                  ? new Date(item.updatedAt).toLocaleTimeString(locale, { timeStyle: "short" })
+                  : item.kind === "command" || item.matchedVersions?.length
+                    ? new Date(item.updatedAt).toLocaleDateString(locale)
+                    : gt`v${{ version: item.version }} • ${{ date: new Date(item.updatedAt).toLocaleDateString(locale) }}`
               }
               onPress={() =>
                 navigation.dispatch(
@@ -325,7 +478,7 @@ function Results({
             />
           ))}
         </SettingsSection>
-      )}
+      ))}
       {input.query && <Notice text={gt`Narrow your search to find older matches.`} />}
       {(cursor !== null || nextCursor !== null) && (
         <SettingsSection separated>
@@ -449,14 +602,7 @@ function Revision({
       StackActions.push("Thread", { draft: { draftId, title: destination.title } }),
     );
   };
-  const outcome =
-    item.outcome === "succeeded"
-      ? gt`Succeeded`
-      : item.outcome === "failed"
-        ? gt`Failed`
-        : item.outcome === "interrupted"
-          ? gt`Interrupted`
-          : gt`Unknown`;
+  const outcome = commandOutcome(item, m);
   return (
     <>
       <AppText className="font-t3-medium text-lg text-foreground">{item.title}</AppText>

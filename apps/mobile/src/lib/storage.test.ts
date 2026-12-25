@@ -238,13 +238,18 @@ describe("mobile connection storage", () => {
   it.effect("persists tab order locally and retains it when another preference changes", () =>
     Effect.gen(function* () {
       const navigationTabOrder = ["usage", "threads", "pullRequests"];
-      const hiddenNavigationTabs = ["issues", "home"];
-      yield* savePreferencesPatch({ navigationTabOrder, hiddenNavigationTabs });
+      const hiddenNavigationTabs = ["issues", "home", "openItems"];
+      yield* savePreferencesPatch({
+        navigationTabOrder,
+        hiddenNavigationTabs,
+        showLibraryTab: true,
+      });
       yield* savePreferencesPatch({ baseFontSize: 19 });
       expect(yield* loadPreferences).toEqual({
         openItemsEnvironmentId: null,
         navigationTabOrder,
         hiddenNavigationTabs,
+        showLibraryTab: true,
         baseFontSize: 19,
       });
     }).pipe(Effect.provide(PreferencesLayer)),

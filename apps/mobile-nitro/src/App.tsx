@@ -10,6 +10,7 @@ import {
 } from "nitro-ui-navigation";
 
 import pullRequestIcon from "./assets/pull-request.png";
+import bookIcon from "./ui/icons/pierre-android/book.svg";
 import barChartFillIcon from "./ui/icons/pierre/bar-chart-fill.svg";
 import barChartIcon from "./ui/icons/pierre/bar-chart.svg";
 import commentFillIcon from "./ui/icons/pierre/comment-fill.svg";
@@ -24,6 +25,7 @@ import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectD
 import { WelcomeCoordinator } from "./features/connection/WelcomeCoordinator.tsx";
 import { HomeScreen } from "./features/home/HomeScreen.tsx";
 import { IssuesScreen } from "./features/issues/IssuesScreen.tsx";
+import { LibraryTabScreen } from "./features/library/LibraryScreen.tsx";
 import { HardwareKeyboardCommandProvider } from "./features/keyboard/HardwareKeyboardCommandProvider.tsx";
 import { ForgeListScreen } from "./features/forge/forgeList.tsx";
 import { SettingsTab } from "./features/settings/SettingsTab.tsx";
@@ -54,7 +56,7 @@ import {
 } from "./navigation/rootNavigation.ts";
 import { SplitEmptyDetail } from "./navigation/SplitEmptyDetail.tsx";
 import { subscribeTabSplitLayout } from "./navigation/splitView.ts";
-import type { RootRoutes, TabRoutes, TabStackRoutes, UsageRoutes } from "./routes.ts";
+import type { DetailRoutes, RootRoutes, TabRoutes, TabStackRoutes, UsageRoutes } from "./routes.ts";
 import { beginNewChat, restoreUnsentNewChats } from "./state/newChat.ts";
 import { preferencesAtom, preferencesLoadedAtom } from "./state/preferences.ts";
 import { installIdleThreadPages } from "./state/threads.ts";
@@ -71,14 +73,19 @@ import { installComposeTab, setAlertButtonTitles, setAndroidNavigationStyle } fr
 const Tabs = createBottomTabNavigator<TabRoutes>();
 const RootStack = createStackNavigator<RootRoutes>();
 const UsageStack = createStackNavigator<UsageRoutes>();
+const LibraryStack = createStackNavigator<DetailRoutes & { LibraryHome: undefined }>();
 // Tab roots sit in native split navigators (collapsing to a single stack on phones and expanding
 // to sidebar + detail columns on iPad, iPhone Duo, foldables, and tablets).
 const TabStack = createSheetSplitNavigator<TabStackRoutes>();
 
 /** Selector-scoped visible tab list so unrelated preference changes never re-render TabsScreen. */
-const visibleTabsKeyAtom = Atom.map(preferencesAtom, (prefs) =>
-  visibleNavigationTabs(prefs.navigationTabOrder, prefs.hiddenNavigationTabs).join(","),
-).pipe(Atom.keepAlive);
+type VisibleTab = NavigationTab | "library";
+const visibleTabsKeyAtom = Atom.map(preferencesAtom, (prefs) => {
+  const tabs = visibleNavigationTabs(prefs.navigationTabOrder, prefs.hiddenNavigationTabs);
+  return (Platform.OS === "android" && prefs.showLibraryTab ? [...tabs, "library"] : tabs).join(
+    ",",
+  );
+}).pipe(Atom.keepAlive);
 
 function ChatsTab() {
   const m = useMessages();
@@ -156,11 +163,26 @@ function UsageTab() {
   );
 }
 
-const ROUTE_FOR_TAB: Readonly<Record<NavigationTab, keyof TabRoutes>> = {
+function LibraryTab() {
+  const m = useMessages();
+  return (
+    <LibraryStack.Navigator initialRouteName="LibraryHome">
+      <LibraryStack.Screen
+        name="LibraryHome"
+        component={LibraryTabScreen}
+        options={{ title: m(msg("Library")) }}
+      />
+      {detailScreens(m)}
+    </LibraryStack.Navigator>
+  );
+}
+
+const ROUTE_FOR_TAB: Readonly<Record<VisibleTab, keyof TabRoutes>> = {
   threads: "Chats",
   pullRequests: "PullRequests",
   issues: "IssuesTab",
   usage: "UsageTab",
+  library: "LibraryTab",
 };
 
 export function App() {
@@ -248,7 +270,7 @@ function TabsScreen() {
   const visibleTabsKey = useAtomValue(visibleTabsKeyAtom);
   const visibleTabs = (
     visibleTabsKey ? visibleTabsKey.split(",") : []
-  ) as ReadonlyArray<NavigationTab>;
+  ) as ReadonlyArray<VisibleTab>;
   // Saved tabs arrive after the first render and remount the navigator. Only a change after that,
   // which the user makes in Settings, keeps them on Settings.
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
@@ -272,7 +294,7 @@ function TabsScreen() {
   useLayoutEffect(() => {
     const activeTabs = (
       visibleTabsKey ? visibleTabsKey.split(",") : []
-    ) as ReadonlyArray<NavigationTab>;
+    ) as ReadonlyArray<VisibleTab>;
     // Selected-state symbols per tab, in active tab order: Chats fills its bubble like apps/mobile.
     const selectedSymbols = activeTabs.map((tab) => (tab === "threads" ? "text.bubble.fill" : ""));
     installComposeTab(composeTitle, "square.and.pencil", selectedSymbols, () => {
@@ -344,6 +366,15 @@ function TabsScreen() {
                       android: squircleDotFillIcon,
                     }),
                   }}
+                />
+              );
+            case "library":
+              return (
+                <Tabs.Screen
+                  key="LibraryTab"
+                  name="LibraryTab"
+                  component={LibraryTab}
+                  options={{ title: m(msg("Library")), tabBarIcon: bookIcon }}
                 />
               );
             case "usage":

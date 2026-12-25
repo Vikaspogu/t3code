@@ -151,6 +151,11 @@ function apkUpgradeCheck(
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
+if (args[1] === "list" && args.includes("--exclude-drafts") && args.includes("--exclude-pre-releases")) {
+  console.log("orbit-vtest-stable");
+  process.exit(0);
+}
+if (args[1] !== "download" || args[2] !== "orbit-vtest-stable") process.exit(1);
 fs.writeFileSync(path.join(args[args.indexOf("--dir") + 1], "baseline-android-arm64.apk"), "baseline");
 `,
       { mode: 0o700 },
