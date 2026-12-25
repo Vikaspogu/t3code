@@ -1,7 +1,12 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Tests construct a legacy SQLite DB on disk to verify schema migration.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { HermesGateway, hermesOrigin } from "./gateway.ts";
+import { HermesGateway, HermesSessionStore, hermesOrigin } from "./gateway.ts";
 
 const socketMock = vi.hoisted(() => ({
   current: null as unknown as new (
@@ -424,5 +429,143 @@ describe("HermesGateway deadlines", () => {
     await vi.advanceTimersByTimeAsync(40_001);
     await expect(result).rejects.toThrow(/timed out/i);
     expect(IdleWebSocket.last?.readyState).toBe(3);
+  });
+});
+
+describe("HermesSessionStore image table migration", () => {
+  it("migrates legacy single-image tables to (input_id, attachment_id) PK while preserving durable rows", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-store-migration-"));
+    const dbPath = NodePath.join(dir, "hermes.sqlite");
+    try {
+      const legacyDb = new NodeSqlite.DatabaseSync(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE hermes_text_turns (
+          input_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          attempt_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          profile_id TEXT NOT NULL,
+          instance_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL,
+          authority_epoch INTEGER NOT NULL,
+          text_hash TEXT NOT NULL,
+          UNIQUE (thread_id, run_id)
+        );
+        CREATE TABLE hermes_pending_images (
+          input_id TEXT PRIMARY KEY REFERENCES hermes_text_turns(input_id),
+          session_id TEXT NOT NULL,
+          attachment_id TEXT NOT NULL,
+          filename TEXT NOT NULL,
+          content_base64 TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          upload_claimed INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE hermes_attached_images (
+          input_id TEXT PRIMARY KEY REFERENCES hermes_text_turns(input_id),
+          attachment_id TEXT NOT NULL,
+          path TEXT NOT NULL,
+          mime TEXT NOT NULL,
+          bytes INTEGER NOT NULL
+        );
+        INSERT INTO hermes_text_turns
+          (input_id, thread_id, run_id, attempt_id, session_id, profile_id, instance_id, principal_id, authority_epoch, text_hash)
+        VALUES
+          ('input-claimed', 'thread-1', 'run-1', 'attempt-1', 'session-1', 'profile-1', 'inst-1', 'princ-1', 1, 'hash-1'),
+          ('input-attached', 'thread-1', 'run-2', 'attempt-2', 'session-1', 'profile-1', 'inst-1', 'princ-1', 1, 'hash-2');
+        INSERT INTO hermes_pending_images
+          (input_id, session_id, attachment_id, filename, content_base64, mime, upload_claimed)
+        VALUES
+          ('input-claimed', 'session-1', 'att-1', 'one.png', '', 'image/png', 1),
+          ('input-attached', 'session-1', 'att-2', 'two.jpg', 'AAECAw==', 'image/jpeg', 0);
+        INSERT INTO hermes_attached_images
+          (input_id, attachment_id, path, mime, bytes)
+        VALUES
+          ('input-attached', 'att-2', '/cache/two.jpg', 'image/jpeg', 4);
+      `);
+      legacyDb.close();
+
+      const store = new HermesSessionStore(dbPath);
+      try {
+        expect(store.getPendingImages("input-claimed")).toEqual([
+          {
+            inputId: "input-claimed",
+            sessionId: "session-1",
+            attachmentId: "att-1",
+            filename: "one.png",
+            contentBase64: "",
+            mime: "image/png",
+            uploadClaimed: true,
+          },
+        ]);
+        expect(store.getPendingImages("input-attached")).toEqual([
+          {
+            inputId: "input-attached",
+            sessionId: "session-1",
+            attachmentId: "att-2",
+            filename: "two.jpg",
+            contentBase64: "AAECAw==",
+            mime: "image/jpeg",
+            uploadClaimed: false,
+          },
+        ]);
+        expect(store.getAttachedImages("input-attached")).toEqual([
+          {
+            inputId: "input-attached",
+            attachmentId: "att-2",
+            path: "/cache/two.jpg",
+            mime: "image/jpeg",
+            bytes: 4,
+          },
+        ]);
+
+        store.reservePendingImage(
+          {
+            inputId: "input-attached",
+            sessionId: "session-1",
+            attachmentId: "att-3",
+            filename: "three.webp",
+            contentBase64: "BQYHCA==",
+            mime: "image/webp",
+          },
+          1,
+        );
+        expect(store.getPendingImages("input-attached").map((img) => img.attachmentId)).toEqual([
+          "att-2",
+          "att-3",
+        ]);
+      } finally {
+        store.close();
+      }
+
+      const verifyDb = new NodeSqlite.DatabaseSync(dbPath);
+      try {
+        const pendingPk = (
+          verifyDb.prepare("PRAGMA table_info(hermes_pending_images)").all() as Array<{
+            name: string;
+            pk: number;
+          }>
+        )
+          .filter((col) => col.pk > 0)
+          .sort((a, b) => a.pk - b.pk)
+          .map((col) => col.name);
+        const attachedPk = (
+          verifyDb.prepare("PRAGMA table_info(hermes_attached_images)").all() as Array<{
+            name: string;
+            pk: number;
+          }>
+        )
+          .filter((col) => col.pk > 0)
+          .sort((a, b) => a.pk - b.pk)
+          .map((col) => col.name);
+        expect(pendingPk).toEqual(["input_id", "attachment_id"]);
+        expect(attachedPk).toEqual(["input_id", "attachment_id"]);
+      } finally {
+        verifyDb.close();
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1123,6 +1123,17 @@ describe("HermesAdapterV2 G2 text turns", () => {
       failNextResponseSend: false,
       imageBytes: 4 as number | null,
       imageMime: "image/png" as string,
+      imageAttachCount: 0,
+      imageResponder: null as
+        | null
+        | ((
+            params: Record<string, unknown>,
+            index: number,
+          ) => {
+            readonly path: string;
+            readonly mime: string;
+            readonly bytes?: number | null;
+          }),
 
       restartStatus: null as null | "queued" | "started" | "unknown" | "terminal",
       restartOutcome: "interrupted" as string | null,
@@ -1407,11 +1418,17 @@ describe("HermesAdapterV2 G2 text turns", () => {
             return;
           }
           if (rpc.method === "image.attach_bytes") {
-            this.respond(rpc.id, {
-              attached: true,
+            const index = ++state.imageAttachCount;
+            const reply = state.imageResponder?.(params, index) ?? {
               path: "/profile/cache/images/upload-1.png",
               mime: state.imageMime,
-              ...(state.imageBytes === null ? {} : { bytes: state.imageBytes }),
+              bytes: state.imageBytes,
+            };
+            this.respond(rpc.id, {
+              attached: true,
+              path: reply.path,
+              mime: reply.mime,
+              ...(reply.bytes === null || reply.bytes === undefined ? {} : { bytes: reply.bytes }),
             });
             return;
           }
@@ -4361,6 +4378,353 @@ describe("HermesAdapterV2 G2 text turns", () => {
         store.close();
       }),
     ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live("G3 stages multiple images in order before the exact prompt submission", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const directory = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "hermes-g3-multi-image-"),
+        );
+        cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+        const state = installSocket();
+        state.imageResponder = (params, index) => {
+          const filename = String(params.filename ?? `upload-${index}.jpg`);
+          const mime = filename.endsWith(".png") ? "image/png" : "image/jpeg";
+          const bytes = Buffer.from(String(params.content_base64 ?? ""), "base64").byteLength;
+          return {
+            path: `/profile/cache/images/${index}-${filename}`,
+            mime,
+            bytes,
+          };
+        };
+        const settings = configure(directory);
+        const cwd = NodePath.join(directory, "work");
+        const firstPath = NodePath.join(directory, "ribeye.jpg");
+        const secondPath = NodePath.join(directory, "tenderloin.jpg");
+        const thirdPath = NodePath.join(directory, "seasoning.png");
+        NodeFS.writeFileSync(firstPath, Buffer.from([1, 2, 3, 4]));
+        NodeFS.writeFileSync(secondPath, Buffer.from([5, 6, 7, 8, 9]));
+        NodeFS.writeFileSync(thirdPath, Buffer.from([10, 11, 12]));
+        const paths = new Map([
+          ["image-1", firstPath],
+          ["image-2", secondPath],
+          ["image-3", thirdPath],
+        ]);
+        const adapter = makeHermesAdapterV2({
+          instanceId,
+          settings,
+          enableTextTurns: true,
+          resolveAttachmentPath: (attachment) => paths.get(attachment.id) ?? null,
+        });
+        const opened = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-g3-multi-image"),
+          modelSelection,
+          runtimePolicy: {
+            cwd,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+        });
+        const providerThread = yield* opened.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy: {
+            cwd,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+        });
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+        yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
+          Effect.forkScoped,
+        );
+        const input = turnInput(providerThread, cwd, 1, "Season these cuts");
+        yield* opened.startTurn({
+          ...input,
+          message: {
+            ...input.message,
+            attachments: [
+              {
+                type: "image",
+                id: "image-1",
+                name: "ribeye.jpg",
+                mimeType: "image/jpeg",
+                sizeBytes: 4,
+              },
+              {
+                type: "image",
+                id: "image-2",
+                name: "tenderloin.jpg",
+                mimeType: "image/jpeg",
+                sizeBytes: 5,
+              },
+              {
+                type: "image",
+                id: "image-3",
+                name: "seasoning.png",
+                mimeType: "image/png",
+                sizeBytes: 3,
+              },
+            ],
+          },
+        });
+        let terminal: ProviderAdapter.ProviderAdapterEvent | undefined;
+        while (terminal?.type !== "turn.terminal") terminal = yield* Queue.take(events);
+        expect(terminal.status).toBe("completed");
+        expect(
+          state.calls
+            .filter((call) => ["image.attach_bytes", "prompt.submit"].includes(call.method))
+            .map((call) => call.method),
+        ).toEqual([
+          "image.attach_bytes",
+          "image.attach_bytes",
+          "image.attach_bytes",
+          "prompt.submit",
+        ]);
+        expect(state.submissions).toEqual([
+          {
+            session_id: "session-a",
+            input_id: expect.any(String),
+            text: "Season these cuts",
+            attachments: [
+              { path: "/profile/cache/images/1-ribeye.jpg", mime: "image/jpeg" },
+              { path: "/profile/cache/images/2-tenderloin.jpg", mime: "image/jpeg" },
+              { path: "/profile/cache/images/3-seasoning.png", mime: "image/png" },
+            ],
+          },
+        ]);
+        const store = new HermesSessionStore(
+          NodePath.join(directory, "state", "sessions.sqlite3"),
+          true,
+        );
+        const inputId = state.submissions[0]!.input_id as string;
+        expect(store.getPendingImages(inputId)).toEqual([]);
+        expect(store.getAttachedImages(inputId).map((image) => image.path)).toEqual([
+          "/profile/cache/images/1-ribeye.jpg",
+          "/profile/cache/images/2-tenderloin.jpg",
+          "/profile/cache/images/3-seasoning.png",
+        ]);
+        store.close();
+      }),
+    ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live("G3 recovers a multi-image turn without re-uploading an already attached image", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const state = installSocket();
+        state.imageResponder = () => ({
+          path: "/profile/cache/images/upload-2.jpg",
+          mime: "image/jpeg",
+          bytes: 5,
+        });
+        const { original, terminal } = yield* runD6Turn(state, (reserved) => {
+          state.resumePending = [];
+          const store = new HermesSessionStore(
+            NodePath.join(process.env.HERMES_STATE_DIR!, "sessions.sqlite3"),
+          );
+          store.reservePendingImage(
+            {
+              inputId: reserved!.input_id,
+              sessionId: "session-a",
+              attachmentId: "image-1",
+              filename: "first.png",
+              contentBase64: "AAECAw==",
+              mime: "image/png",
+            },
+            0,
+          );
+          store.recordAttachedImage({
+            inputId: reserved!.input_id,
+            attachmentId: "image-1",
+            path: "/profile/cache/images/upload-1.png",
+            mime: "image/png",
+            bytes: 4,
+          });
+          store.reservePendingImage(
+            {
+              inputId: reserved!.input_id,
+              sessionId: "session-a",
+              attachmentId: "image-2",
+              filename: "second.jpg",
+              contentBase64: "BQYHCAk=",
+              mime: "image/jpeg",
+            },
+            1,
+          );
+          store.close();
+        });
+        expect(terminal.status).toBe("completed");
+        expect(state.calls.filter((call) => call.method === "image.attach_bytes")).toHaveLength(1);
+        expect(state.calls.find((call) => call.method === "image.attach_bytes")?.params).toEqual({
+          session_id: "session-a",
+          filename: "second.jpg",
+          content_base64: "BQYHCAk=",
+        });
+        expect(state.submissions).toEqual([
+          {
+            session_id: "session-a",
+            input_id: original!.input_id,
+            text: "exact journal-only input",
+            attachments: [
+              { path: "/profile/cache/images/upload-1.png", mime: "image/png" },
+              { path: "/profile/cache/images/upload-2.jpg", mime: "image/jpeg" },
+            ],
+          },
+        ]);
+      }),
+    ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live(
+    "G3 rejects non-image files and over-limit image batches with typed attachment reasons",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-g3-reject-"));
+          cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+          const state = installSocket();
+          const settings = configure(directory);
+          const cwd = NodePath.join(directory, "work");
+          const imagePath = NodePath.join(directory, "image.png");
+          NodeFS.writeFileSync(imagePath, Buffer.from([0, 1, 2, 3]));
+          const adapter = makeHermesAdapterV2({
+            instanceId,
+            settings,
+            enableTextTurns: true,
+            resolveAttachmentPath: () => imagePath,
+          });
+          const opened = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-g3-reject"),
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const providerThread = yield* opened.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const input = turnInput(providerThread, cwd, 1, "check attachment");
+
+          const videoError = yield* Effect.flip(
+            opened.startTurn({
+              ...input,
+              message: {
+                ...input.message,
+                attachments: [
+                  {
+                    type: "file",
+                    id: "video-1",
+                    name: "spice-rack.mp4",
+                    mimeType: "video/mp4",
+                    sizeBytes: 1024,
+                  },
+                ],
+              },
+            }),
+          );
+          expect(videoError).toMatchObject({
+            _tag: "ProviderAdapterProtocolError",
+            reason: "unsupported_attachment",
+            detail: expect.stringContaining("PNG, JPEG, GIF, and WebP"),
+          });
+          if (videoError._tag === "ProviderAdapterProtocolError") {
+            expect(videoError.detail).not.toContain("one image");
+          }
+
+          const tooManyError = yield* Effect.flip(
+            opened.startTurn({
+              ...input,
+              message: {
+                ...input.message,
+                attachments: Array.from({ length: 11 }, (_, idx) => ({
+                  type: "image" as const,
+                  id: `image-${idx + 1}`,
+                  name: `image-${idx + 1}.png`,
+                  mimeType: "image/png",
+                  sizeBytes: 4,
+                })),
+              },
+            }),
+          );
+          expect(tooManyError).toMatchObject({
+            _tag: "ProviderAdapterProtocolError",
+            reason: "too_many_attachments",
+          });
+
+          const tooLargeBatchError = yield* Effect.flip(
+            opened.startTurn({
+              ...input,
+              message: {
+                ...input.message,
+                attachments: Array.from({ length: 9 }, (_, idx) => ({
+                  type: "image" as const,
+                  id: `big-${idx + 1}`,
+                  name: `big-${idx + 1}.jpg`,
+                  mimeType: "image/jpeg",
+                  sizeBytes: 10 * 1024 * 1024,
+                })),
+              },
+            }),
+          );
+          expect(tooLargeBatchError).toMatchObject({
+            _tag: "ProviderAdapterProtocolError",
+            reason: "attachment_too_large",
+          });
+
+          expect(state.calls.filter((call) => call.method === "image.attach_bytes")).toHaveLength(
+            0,
+          );
+          expect(state.submissions).toEqual([]);
+
+          const filtered = opened.filterCarriedAttachments?.([
+            {
+              type: "file",
+              id: "video-1",
+              name: "spice-rack.mp4",
+              mimeType: "video/mp4",
+              sizeBytes: 1024,
+            },
+            {
+              type: "image",
+              id: "oversize-1",
+              name: "huge.png",
+              mimeType: "image/png",
+              sizeBytes: 11 * 1024 * 1024,
+            },
+            {
+              type: "image",
+              id: "ok-1",
+              name: "ok-1.jpg",
+              mimeType: "image/jpeg",
+              sizeBytes: 4,
+            },
+            {
+              type: "image",
+              id: "ok-2",
+              name: "ok-2.png",
+              mimeType: "image/png",
+              sizeBytes: 4,
+            },
+          ]);
+          expect(filtered?.map((attachment) => attachment.id)).toEqual([
+            "oversize-1",
+            "ok-1",
+            "ok-2",
+          ]);
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
   );
 
   it.live("G3 uses the configured profile selection without a model mutation", () =>

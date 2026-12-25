@@ -302,3 +302,142 @@ it.effect("keys terminal failure items by provider turn across retries and fallb
     assert.equal(firstAttempt.ordinal, 101);
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
+
+it("makeProviderFailure surfaces actionable validation errors for typed attachment rejections", () => {
+  const unsupported = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+      reason: "unsupported_attachment",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(unsupported.class, "validation_error");
+  assert.equal(unsupported.code, "unsupported_attachment");
+  assert.equal(unsupported.retryable, false);
+  assert.include(
+    unsupported.message,
+    "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+  );
+  assert.include(unsupported.message, "Remove the unsupported attachment or switch providers");
+  assert.notEqual(unsupported.message, "Provider turn failed.");
+
+  const tooMany = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "Hermes accepts up to 10 image attachments per turn",
+      reason: "too_many_attachments",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(tooMany.class, "validation_error");
+  assert.equal(tooMany.code, "too_many_attachments");
+  assert.equal(tooMany.retryable, false);
+  assert.include(tooMany.message, "Hermes accepts up to 10 image attachments per turn");
+  assert.include(tooMany.message, "Send fewer images");
+
+  const tooLarge = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "Hermes image attachments exceed the 40 MiB total per-turn limit",
+      reason: "attachment_too_large",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(tooLarge.class, "validation_error");
+  assert.equal(tooLarge.code, "attachment_too_large");
+  assert.equal(tooLarge.retryable, false);
+  assert.include(tooLarge.message, "exceeds the provider's size limit");
+  assert.include(tooLarge.message, "Use a smaller file");
+
+  const unreadable = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "Hermes image attachment is missing",
+      reason: "attachment_unreadable",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(unreadable.class, "validation_error");
+  assert.equal(unreadable.code, "attachment_unreadable");
+  assert.equal(unreadable.retryable, false);
+  assert.include(unreadable.message, "could not be read");
+
+  const wrappedTurnStart = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+      driver: ProviderDriverKind.make("hermes"),
+      threadId: ThreadId.make("thread-1"),
+      providerThreadId: ProviderThreadId.make("provider-thread-1"),
+      runId: RunId.make("run-1"),
+      cause: new ProviderAdapter.ProviderAdapterProtocolError({
+        driver: ProviderDriverKind.make("hermes"),
+        detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+        reason: "unsupported_attachment",
+      }),
+    }),
+    class: "provider_error",
+  });
+  assert.equal(wrappedTurnStart.class, "validation_error");
+  assert.equal(wrappedTurnStart.code, "unsupported_attachment");
+  assert.equal(wrappedTurnStart.retryable, false);
+  assert.include(
+    wrappedTurnStart.message,
+    "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+  );
+  assert.notInclude(wrappedTurnStart.message, "check the provider setup and server logs");
+
+  const genericProtocol = makeProviderFailure({
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "internal socket framing mismatch",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(genericProtocol.class, "provider_error");
+  assert.equal(genericProtocol.message, "Provider turn failed.");
+
+  const maskedCode = makeProviderFailure({
+    code: "generic_error",
+    cause: new ProviderAdapter.ProviderAdapterProtocolError({
+      driver: ProviderDriverKind.make("hermes"),
+      detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+      reason: "unsupported_attachment",
+    }),
+    class: "provider_error",
+  });
+  assert.equal(maskedCode.code, "unsupported_attachment");
+  assert.equal(maskedCode.class, "validation_error");
+
+  const spoofedCause = makeProviderFailure({
+    cause: Object.assign(new Error("raw upstream error"), { code: "unsupported_attachment" }),
+    class: "provider_error",
+  });
+  assert.isNull(spoofedCause.code);
+
+  const spoofedPaddedCause = makeProviderFailure({
+    cause: Object.assign(new Error("raw upstream error"), { code: " unsupported_attachment " }),
+    class: "provider_error",
+  });
+  assert.isNull(spoofedPaddedCause.code);
+
+  const spoofedControlCharCause = makeProviderFailure({
+    cause: Object.assign(new Error("raw upstream error"), {
+      code: "\u0000unsupported_attachment",
+    }),
+    class: "provider_error",
+  });
+  assert.isNull(spoofedControlCharCause.code);
+
+  const spoofedTaggedProtocol = makeProviderFailure({
+    cause: {
+      _tag: "ProviderAdapterProtocolError",
+      driver: "hermes",
+      detail: "spoofed remote object",
+      reason: "unsupported_attachment",
+    },
+    class: "provider_error",
+  });
+  assert.isNull(spoofedTaggedProtocol.code);
+  assert.equal(spoofedTaggedProtocol.class, "provider_error");
+  assert.equal(spoofedTaggedProtocol.message, "Provider turn failed.");
+});

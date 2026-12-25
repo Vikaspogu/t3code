@@ -569,6 +569,9 @@ export class ProviderAdapterEventStreamError extends Schema.TaggedError<Provider
 const ProviderAdapterFailureReason = Schema.Literals([
   "previous_turn_active",
   "attachment_unreadable",
+  "unsupported_attachment",
+  "too_many_attachments",
+  "attachment_too_large",
 ]);
 export type ProviderAdapterFailureReason = typeof ProviderAdapterFailureReason.Type;
 
@@ -967,6 +970,13 @@ export interface ProviderAdapterSessionRuntime {
       readonly providerThread: OrchestrationV2ProviderThread;
     },
   ) => Effect.Effect<boolean, ProviderAdapterError>;
+  /**
+   * Filters missed attachments carried forward from prior failed turns to those this provider
+   * supports structurally. Absent means all carried attachments stay.
+   */
+  readonly filterCarriedAttachments?: (
+    carried: ReadonlyArray<ChatAttachment>,
+  ) => ReadonlyArray<ChatAttachment>;
   readonly startTurn: (
     input: ProviderAdapterTurnInput,
   ) => Effect.Effect<void, ProviderAdapterError>;
