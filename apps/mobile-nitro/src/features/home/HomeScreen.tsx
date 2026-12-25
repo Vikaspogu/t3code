@@ -169,7 +169,6 @@ import * as Actions from "./threadListActions.ts";
 import { ThreadListSelectionBar } from "./ThreadListSelectionBar.tsx";
 import { ThreadSearchRecents } from "./ThreadSearchRecents.tsx";
 import {
-  openFleetMonitor,
   openArtifactLibrary,
   openAppLink,
   openNewChatWithDraft,
@@ -1843,23 +1842,14 @@ function ChatsContent() {
           onActiveChange: setSearchOpen,
           field: searchField,
         }}
-        actions={{
-          items: [
-            { id: "fleet", title: m(msg("Fleet")), systemImage: "waveform.path.ecg" },
-            ...(libraryTarget
-              ? [{ id: "library", title: m(msg("Library")), systemImage: "doc.text" }]
-              : []),
-          ],
-          onSelect: (id) => {
-            if (id === "fleet") {
-              openFleetMonitor();
-              return;
+        {...(libraryTarget
+          ? {
+              actions: {
+                items: [{ id: "library", title: m(msg("Library")), systemImage: "doc.text" }],
+                onSelect: () => openArtifactLibrary(libraryTarget),
+              },
             }
-            if (id === "library" && libraryTarget) {
-              openArtifactLibrary(libraryTarget);
-            }
-          },
-        }}
+          : {})}
         {...(headerFilterGroups.length > 0 ? { filters: filterMenu(headerFilterGroups) } : {})}
         {...(Platform.OS === "android" && hasVisibleThreads && !selectionMode
           ? {

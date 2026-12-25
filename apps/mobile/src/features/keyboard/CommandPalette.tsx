@@ -109,7 +109,6 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   appearance: "paintbrush",
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
-  fleet: "square.grid.2x2",
   library: "doc.text",
   usage: "chart.bar.xaxis",
   archive: "archivebox",
@@ -441,13 +440,6 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
-    actions.push({
-      key: "fleet",
-      kind: "action",
-      title: gt`Fleet`,
-      searchTerms: ["fleet", "monitor", "agents", "status", "attention", "dashboard"],
-      run: () => navigation.dispatch(StackActions.push("Fleet")),
-    });
     if (libraryTarget && (activeThreadRef === null || activeThread !== null)) {
       actions.push({
         key: "library",
