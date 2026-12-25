@@ -112,7 +112,7 @@ export function makeArtifactSearch(sql: SqlClient.SqlClient, fullText: boolean) 
     v.keep_pending AS "pendingKeep",v.workspace_path IS NOT NULL AS "pendingSave",v.detached AS independent,v.source_item AS "sourceItem",
     v.message_id AS message,v.file_name AS name,v.mime_type AS mime,v.size_bytes AS bytes,v.save_state AS state,
     ${fullText ? sql`v.index_status` : sql`'metadata'`} AS "indexStatus"`;
-  const commandFields = sql`${fields},v.id,COALESCE(NULLIF(trim(substr(v.command,1,120)),''),'[redacted]') AS title,
+  const commandFields = sql`${fields},v.id,trim(substr(v.command,1,120)) AS title,
     'command' AS kind,1 AS version,NULL AS accepted,NULL AS manual,v.outcome,v.exit_code AS "exitCode",v.redacted,
     NULL AS "permanentlyKept",NULL AS "pendingKeep",NULL AS "pendingSave",NULL AS independent,NULL AS "sourceItem",
     NULL AS message,NULL AS name,NULL AS mime,NULL AS bytes,NULL AS state,NULL AS "indexStatus"`;
@@ -151,20 +151,17 @@ export function makeArtifactSearch(sql: SqlClient.SqlClient, fullText: boolean) 
     `;
     const item = job ? yield* Effect.orElseSucceed(decodeItem(job.json), () => null) : null;
     const evidence = item && commandEvidence(item);
-    if (!job || !item || !evidence) {
+    const request = item && evidence ? yield* commandRequest(sql, item) : null;
+    const safe = evidence && sanitizeExecution(evidence.command, request?.text ?? null);
+    if (!job || !evidence || !safe?.command) {
       yield* sql`DELETE FROM artifact_commands WHERE row_id=${next.rowId}`;
       return true;
     }
-    const request = yield* commandRequest(sql, item);
-    const safe = sanitizeExecution(evidence.command, request?.text ?? null);
     const commandWords = terms(safe.command);
     const requestWords = terms(safe.request);
     // Allow for the data and WAL plus page overhead for the metadata and indexes.
     const chars =
-      (safe.command?.length ?? 0) +
-      (safe.request?.length ?? 0) +
-      commandWords.length +
-      requestWords.length;
+      safe.command.length + (safe.request?.length ?? 0) + commandWords.length + requestWords.length;
     if (!reserve(chars * 6 + 32 * 1024)) return "paused" as const;
     yield* sql`
       UPDATE artifact_commands SET updated_at=${job.updated},request_id=${request?.messageId ?? null},

@@ -6,6 +6,8 @@ Open items is a personal list of follow-ups across your T3 Code threads and conn
 
 In **Settings → General**, turn on **Open items** for the environment you want to use. On mobile, tap the checkmark next to **Settings**. On web and desktop, select **Open items** in the sidebar for a **Quick look**. Choose **Open full inbox** to see the full list over your current conversation.
 
+If the shortcut is hidden on web or desktop, check **Open items** under **Settings → General → Sidebar → Navigation entries**. Hiding the shortcut keeps Open items enabled.
+
 If you use several environments, choose **Open items on this device** in General settings or in **Settings → Environments** on mobile. Your list, badge and Open items notifications follow that choice. If the environment goes offline, reconnect or choose another. Existing combined lists stay combined until you choose an environment.
 
 Choose the same environment on your phone and computer to share one list. Changing this setting doesn’t pause schedules or remove access to other environments. For strict separation, pair only the environment you want on that device.

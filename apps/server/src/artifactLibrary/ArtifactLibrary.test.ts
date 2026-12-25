@@ -814,7 +814,13 @@ it.effect(
     Effect.gen(function* () {
       const { sink, library, settings, sql } = yield* prepare;
       const cloud = "gcloud container clusters resize pool --num-nodes=5";
-      yield* sink.write({ events: [execution("past", "first", cloud, 0)] });
+      yield* sink.write({
+        events: [
+          execution("past", "first", cloud, 0),
+          execution("list", "list", "ls -la", 0),
+          execution("script", "script", "kubectl get pods && cat canary", 0),
+        ],
+      });
       yield* settings.updateSettings({ enableArtifactLibrary: true });
       yield* library.drain;
       const first = (yield* library.list({ kind: "command", query: "increase cache" })).items;
@@ -839,11 +845,14 @@ it.effect(
             ),
             execution("unproven", "fourth", "gcloud neverRan"),
             execution("denied", "fifth", "gcloud neverRan", 0, true),
+            execution("local", "local", "git status", 0),
+            execution("masked", "masked", "kubectl --token fakecanary get pods", 0),
             plan("plan-command", "Setup"),
           ],
         }),
       );
       yield* library.drain;
+      assert.lengthOf(yield* sql`SELECT id FROM artifact_commands`, 3);
       const page = yield* library.list({
         query: "cache",
         agent: "codex",
@@ -881,10 +890,14 @@ it.effect(
         /fakecanary|output-canary|neverRan/,
       );
       yield* sql`UPDATE artifact_commands SET sanitizer_version=-1, command='old-terms' WHERE id=${id}`;
+      yield* sql`INSERT INTO artifact_commands (item_id, thread_id, run_id, command, sanitizer_version)
+        VALUES ('list', ${threadId}, ${run.id}, 'ls -la', 1)`;
       assert.equal((yield* Effect.flip(library.read({ id }))).code, "not_found");
+      assert.lengthOf((yield* library.list({ kind: "command" })).items, 2);
       assert.lengthOf((yield* library.list({ kind: "command", query: "gcloud" })).items, 1);
       yield* library.drain;
       assert.equal((yield* library.read({ id })).command, cloud);
+      assert.isEmpty(yield* sql`SELECT id FROM artifact_commands WHERE item_id='list'`);
       yield* sink.write({ events: [execution("revoked", "second", cloud, 0, true)] });
       yield* library.drain;
       assert.lengthOf((yield* library.list({ kind: "command", query: "gcloud" })).items, 1);

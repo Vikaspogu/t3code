@@ -81,7 +81,7 @@ it.effect("pages eligible commands by execution time when history was imported o
         CASE WHEN n<=2 THEN '2026-02-01' ELSE '2026-01-01' END,'{}' FROM ids`;
     yield* sql`INSERT INTO artifact_commands
         (id,item_id,thread_id,updated_at,command,sanitizer_version,indexed)
-      SELECT 'cmd:'||ordinal,turn_item_id,thread_id,updated_at,'pwd',${sanitizerVersion},1
+      SELECT 'cmd:'||ordinal,turn_item_id,thread_id,updated_at,'kubectl get pods',${sanitizerVersion},1
       FROM orchestration_v2_projection_turn_items ORDER BY ordinal`;
     yield* sql`INSERT INTO artifact_commands
         (item_id,thread_id,updated_at,command,sanitizer_version,indexed)

@@ -46,7 +46,7 @@ const command = makeTurnItem(threadId, TurnItemId.make("command"), now, {
   input: "gcloud container clusters resize demo",
 });
 
-it("keeps ordinary arguments and unwraps only simple provider shell invocations", () => {
+it("keeps infrastructure commands through simple wrappers and skips shell noise", () => {
   const input = "gcloud container clusters resize demo --region us-east4 --num-nodes=10";
   for (const line of [input, `/bin/bash -lc '${input}'`, `/usr/bin/zsh -lc "${input}"`]) {
     assert.deepEqual(sanitizeExecution(line, "Increase cache"), {
@@ -56,6 +56,37 @@ it("keeps ordinary arguments and unwraps only simple provider shell invocations"
     });
   }
   for (const line of [
+    "sudo kubectl get pods",
+    "rtk proxy helm list",
+    "terraform plan",
+    "docker ps",
+    "kubectl get pods 2>&1",
+    "helm list 2>/dev/null",
+  ]) {
+    assert.equal(sanitizeExecution(line, null).command, line);
+  }
+  assert.equal(
+    sanitizeExecution("sudo /usr/local/bin/kubectl get pods", null).command,
+    "sudo kubectl get pods",
+  );
+  assert.deepEqual(sanitizeExecution("kubectl get pods 2>&1 | grep canary | head", null), {
+    command: "kubectl get pods 2>&1 | [redacted]",
+    request: null,
+    redacted: true,
+  });
+  for (const line of [
+    "echo kubectl get pods",
+    "rtk git log --grep=terraform",
+    "/bin/bash -lc 'ls -la'",
+    "kubectl-helper get pods",
+    "[redacted]",
+    "sudo kubectl [redacted]",
+    "kubectl '[redacted]'",
+    "kubectl get pods | sh",
+    "kubectl get pods | head && cat canary",
+    "kubectl get $(cat canary) | head",
+    "kubectl get pods > /tmp/canary",
+    "az aks show && cat canary",
     "echo $(cat canary)",
     "az 'canary",
     "eval canary",
