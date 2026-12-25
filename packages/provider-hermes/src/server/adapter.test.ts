@@ -1134,6 +1134,19 @@ describe("HermesAdapterV2 G2 text turns", () => {
             readonly mime: string;
             readonly bytes?: number | null;
           }),
+      mediaAttachCount: 0,
+      rejectMediaMethodNotFound: false,
+      mediaResponder: null as
+        | null
+        | ((
+            params: Record<string, unknown>,
+            index: number,
+          ) => {
+            readonly path: string;
+            readonly mime: string;
+            readonly kind?: "video" | "audio";
+            readonly bytes?: number | null;
+          }),
 
       restartStatus: null as null | "queued" | "started" | "unknown" | "terminal",
       restartOutcome: "interrupted" as string | null,
@@ -1428,6 +1441,34 @@ describe("HermesAdapterV2 G2 text turns", () => {
               attached: true,
               path: reply.path,
               mime: reply.mime,
+              ...(reply.bytes === null || reply.bytes === undefined ? {} : { bytes: reply.bytes }),
+            });
+            return;
+          }
+          if (rpc.method === "media.attach_bytes") {
+            const index = ++state.mediaAttachCount;
+            if (state.rejectMediaMethodNotFound) {
+              this.emit({
+                jsonrpc: "2.0",
+                id: rpc.id,
+                error: { code: -32601, message: "Method not found: media.attach_bytes" },
+              });
+              return;
+            }
+            const reply = state.mediaResponder?.(params, index) ?? {
+              path: `/profile/cache/media/upload-${index}.mp4`,
+              mime: "video/mp4",
+              kind: "video" as const,
+              bytes:
+                typeof params.content_base64 === "string"
+                  ? Buffer.from(params.content_base64, "base64").length
+                  : 4,
+            };
+            this.respond(rpc.id, {
+              attached: true,
+              path: reply.path,
+              mime: reply.mime,
+              ...(reply.kind === undefined ? {} : { kind: reply.kind }),
               ...(reply.bytes === null || reply.bytes === undefined ? {} : { bytes: reply.bytes }),
             });
             return;
@@ -4579,7 +4620,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
   );
 
   it.live(
-    "G3 rejects non-image files and over-limit image batches with typed attachment reasons",
+    "G3 rejects unsupported files and over-limit media batches with typed attachment reasons",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -4617,7 +4658,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
           });
           const input = turnInput(providerThread, cwd, 1, "check attachment");
 
-          const videoError = yield* Effect.flip(
+          const unsupportedError = yield* Effect.flip(
             opened.startTurn({
               ...input,
               message: {
@@ -4625,22 +4666,22 @@ describe("HermesAdapterV2 G2 text turns", () => {
                 attachments: [
                   {
                     type: "file",
-                    id: "video-1",
-                    name: "spice-rack.mp4",
-                    mimeType: "video/mp4",
+                    id: "pdf-1",
+                    name: "layout.pdf",
+                    mimeType: "application/pdf",
                     sizeBytes: 1024,
                   },
                 ],
               },
             }),
           );
-          expect(videoError).toMatchObject({
+          expect(unsupportedError).toMatchObject({
             _tag: "ProviderAdapterProtocolError",
             reason: "unsupported_attachment",
             detail: expect.stringContaining("PNG, JPEG, GIF, and WebP"),
           });
-          if (videoError._tag === "ProviderAdapterProtocolError") {
-            expect(videoError.detail).not.toContain("one image");
+          if (unsupportedError._tag === "ProviderAdapterProtocolError") {
+            expect(unsupportedError.detail).not.toContain("one image");
           }
 
           const tooManyError = yield* Effect.flip(
@@ -4663,7 +4704,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             reason: "too_many_attachments",
           });
 
-          const tooLargeBatchError = yield* Effect.flip(
+          const tooLargeImageBatchError = yield* Effect.flip(
             opened.startTurn({
               ...input,
               message: {
@@ -4678,17 +4719,46 @@ describe("HermesAdapterV2 G2 text turns", () => {
               },
             }),
           );
-          expect(tooLargeBatchError).toMatchObject({
+          expect(tooLargeImageBatchError).toMatchObject({
             _tag: "ProviderAdapterProtocolError",
             reason: "attachment_too_large",
           });
 
-          expect(state.calls.filter((call) => call.method === "image.attach_bytes")).toHaveLength(
-            0,
+          const tooLargeMediaBatchError = yield* Effect.flip(
+            opened.startTurn({
+              ...input,
+              message: {
+                ...input.message,
+                attachments: Array.from({ length: 3 }, (_, idx) => ({
+                  type: "file" as const,
+                  id: `video-${idx + 1}`,
+                  name: `clip-${idx + 1}.mp4`,
+                  mimeType: "video/mp4",
+                  sizeBytes: 45 * 1024 * 1024,
+                })),
+              },
+            }),
           );
+          expect(tooLargeMediaBatchError).toMatchObject({
+            _tag: "ProviderAdapterProtocolError",
+            reason: "attachment_too_large",
+          });
+
+          expect(
+            state.calls.filter((call) =>
+              ["image.attach_bytes", "media.attach_bytes"].includes(call.method),
+            ),
+          ).toHaveLength(0);
           expect(state.submissions).toEqual([]);
 
           const filtered = opened.filterCarriedAttachments?.([
+            {
+              type: "file",
+              id: "pdf-1",
+              name: "layout.pdf",
+              mimeType: "application/pdf",
+              sizeBytes: 1024,
+            },
             {
               type: "file",
               id: "video-1",
@@ -4719,9 +4789,326 @@ describe("HermesAdapterV2 G2 text turns", () => {
             },
           ]);
           expect(filtered?.map((attachment) => attachment.id)).toEqual([
+            "video-1",
             "oversize-1",
             "ok-1",
             "ok-2",
+          ]);
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live(
+    "G3 attaches a video alongside multiple images via media.attach_bytes and image.attach_bytes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-g3-mixed-"));
+          cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+          const state = installSocket();
+          state.imageResponder = (params, index) => ({
+            path: `/profile/cache/images/${index}-${String(params.filename)}`,
+            mime: String(params.filename).endsWith(".jpg") ? "image/jpeg" : "image/png",
+            bytes: Buffer.from(String(params.content_base64), "base64").length,
+          });
+          state.mediaResponder = (params, index) => ({
+            path: `/profile/cache/media/${index}-${String(params.filename)}`,
+            mime: "video/mp4",
+            kind: "video",
+            bytes: Buffer.from(String(params.content_base64), "base64").length,
+          });
+          const settings = configure(directory);
+          const cwd = NodePath.join(directory, "work");
+          const videoDiskPath = NodePath.join(directory, "video-1.bin");
+          const imagePath1 = NodePath.join(directory, "corner.jpg");
+          const imagePath2 = NodePath.join(directory, "wall.png");
+          NodeFS.writeFileSync(videoDiskPath, Buffer.from([10, 11, 12, 13, 14, 15]));
+          NodeFS.writeFileSync(imagePath1, Buffer.from([1, 2, 3, 4]));
+          NodeFS.writeFileSync(imagePath2, Buffer.from([5, 6, 7]));
+          const pathsById: Record<string, string> = {
+            "video-1": videoDiskPath,
+            "image-1": imagePath1,
+            "image-2": imagePath2,
+          };
+          const adapter = makeHermesAdapterV2({
+            instanceId,
+            settings,
+            enableTextTurns: true,
+            resolveAttachmentPath: (attachment) => pathsById[attachment.id] ?? null,
+          });
+          const opened = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-g3-mixed"),
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const providerThread = yield* opened.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
+            Effect.forkScoped,
+          );
+          const input = turnInput(providerThread, cwd, 1, "How should I arrange this play area?");
+          yield* opened.startTurn({
+            ...input,
+            message: {
+              ...input.message,
+              attachments: [
+                {
+                  type: "file",
+                  id: "video-1",
+                  name: "PXL_20261225_154138205.mp4",
+                  mimeType: "video/mp4",
+                  sizeBytes: 6,
+                },
+                {
+                  type: "image",
+                  id: "image-1",
+                  name: "corner.jpg",
+                  mimeType: "image/jpeg",
+                  sizeBytes: 4,
+                },
+                {
+                  type: "image",
+                  id: "image-2",
+                  name: "wall.png",
+                  mimeType: "image/png",
+                  sizeBytes: 3,
+                },
+              ],
+            },
+          });
+          let terminal: ProviderAdapter.ProviderAdapterEvent | undefined;
+          while (terminal?.type !== "turn.terminal") terminal = yield* Queue.take(events);
+          expect(terminal.status).toBe("completed");
+          expect(
+            state.calls
+              .filter((call) =>
+                ["media.attach_bytes", "image.attach_bytes", "prompt.submit"].includes(call.method),
+              )
+              .map((call) => call.method),
+          ).toEqual([
+            "media.attach_bytes",
+            "image.attach_bytes",
+            "image.attach_bytes",
+            "prompt.submit",
+          ]);
+          expect(state.calls.find((call) => call.method === "media.attach_bytes")?.params).toEqual({
+            session_id: "session-a",
+            filename: "video-1.mp4",
+            content_base64: Buffer.from([10, 11, 12, 13, 14, 15]).toString("base64"),
+          });
+          expect(state.submissions).toEqual([
+            {
+              session_id: "session-a",
+              input_id: expect.any(String),
+              text: "How should I arrange this play area?",
+              attachments: [
+                { path: "/profile/cache/media/1-video-1.mp4", mime: "video/mp4" },
+                { path: "/profile/cache/images/1-corner.jpg", mime: "image/jpeg" },
+                { path: "/profile/cache/images/2-wall.png", mime: "image/png" },
+              ],
+            },
+          ]);
+          const store = new HermesSessionStore(
+            NodePath.join(directory, "state", "sessions.sqlite3"),
+            true,
+          );
+          const inputId = state.submissions[0]!.input_id as string;
+          expect(store.getPendingImages(inputId)).toEqual([]);
+          expect(store.getAttachedImages(inputId).map((item) => item.path)).toEqual([
+            "/profile/cache/media/1-video-1.mp4",
+            "/profile/cache/images/1-corner.jpg",
+            "/profile/cache/images/2-wall.png",
+          ]);
+          store.close();
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live(
+    "G3 accepts audio-only mp4 container responses and maps -32601 to unsupported_attachment",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const directory = NodeFS.mkdtempSync(
+            NodePath.join(NodeOS.tmpdir(), "hermes-g3-video-edge-"),
+          );
+          cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+          const state = installSocket();
+          state.mediaResponder = () => ({
+            path: "/profile/cache/media/audio-only.mp4",
+            mime: "audio/mp4",
+            kind: "audio",
+            bytes: 4,
+          });
+          const settings = configure(directory);
+          const cwd = NodePath.join(directory, "work");
+          const videoPath = NodePath.join(directory, "clip.mp4");
+          NodeFS.writeFileSync(videoPath, Buffer.from([1, 2, 3, 4]));
+          const adapter = makeHermesAdapterV2({
+            instanceId,
+            settings,
+            enableTextTurns: true,
+            resolveAttachmentPath: () => videoPath,
+          });
+          const opened = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-g3-video-edge"),
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const providerThread = yield* opened.ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy: {
+              cwd,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          });
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          yield* Stream.runForEach(opened.events, (event) => Queue.offer(events, event)).pipe(
+            Effect.forkScoped,
+          );
+          const firstInput = turnInput(providerThread, cwd, 1, "audio-only mp4");
+          yield* opened.startTurn({
+            ...firstInput,
+            message: {
+              ...firstInput.message,
+              attachments: [
+                {
+                  type: "file",
+                  id: "video-audio",
+                  name: "voice-note.mp4",
+                  mimeType: "video/mp4",
+                  sizeBytes: 4,
+                },
+              ],
+            },
+          });
+          let terminal: ProviderAdapter.ProviderAdapterEvent | undefined;
+          while (terminal?.type !== "turn.terminal") terminal = yield* Queue.take(events);
+          expect(terminal.status).toBe("completed");
+          expect(state.submissions[0]?.attachments).toEqual([
+            { path: "/profile/cache/media/audio-only.mp4", mime: "audio/mp4" },
+          ]);
+
+          state.rejectMediaMethodNotFound = true;
+          const secondInput = turnInput(providerThread, cwd, 2, "unsupported on older server");
+          const error = yield* Effect.flip(
+            opened.startTurn({
+              ...secondInput,
+              message: {
+                ...secondInput.message,
+                attachments: [
+                  {
+                    type: "file",
+                    id: "video-old-server",
+                    name: "clip.mp4",
+                    mimeType: "video/mp4",
+                    sizeBytes: 4,
+                  },
+                ],
+              },
+            }),
+          );
+          expect(error).toMatchObject({
+            _tag: "ProviderAdapterProtocolError",
+            reason: "unsupported_attachment",
+            detail: expect.stringContaining("media.attach_bytes"),
+          });
+          expect(state.submissions).toHaveLength(1);
+          const thirdInput = turnInput(providerThread, cwd, 3, "follow-up text works after -32601");
+          yield* opened.startTurn(thirdInput);
+          terminal = undefined;
+          while (terminal?.type !== "turn.terminal") terminal = yield* Queue.take(events);
+          expect(terminal.status).toBe("completed");
+          expect(state.submissions).toHaveLength(2);
+          expect(state.submissions[1]?.attachments).toBeUndefined();
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+  );
+
+  it.live(
+    "G3 recovers a mixed video and image turn without re-uploading an already attached video",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const state = installSocket();
+          state.imageResponder = () => ({
+            path: "/profile/cache/images/upload-2.jpg",
+            mime: "image/jpeg",
+            bytes: 5,
+          });
+          const { original, terminal } = yield* runD6Turn(state, (reserved) => {
+            state.resumePending = [];
+            const store = new HermesSessionStore(
+              NodePath.join(process.env.HERMES_STATE_DIR!, "sessions.sqlite3"),
+            );
+            store.reservePendingImage(
+              {
+                inputId: reserved!.input_id,
+                sessionId: "session-a",
+                attachmentId: "video-1",
+                filename: "room.mp4",
+                contentBase64: "AAECAw==",
+                mime: "video/mp4",
+              },
+              0,
+            );
+            store.recordAttachedImage({
+              inputId: reserved!.input_id,
+              attachmentId: "video-1",
+              path: "/profile/cache/media/upload-1.mp4",
+              mime: "video/mp4",
+              bytes: 4,
+            });
+            store.reservePendingImage(
+              {
+                inputId: reserved!.input_id,
+                sessionId: "session-a",
+                attachmentId: "image-2",
+                filename: "second.jpg",
+                contentBase64: "BQYHCAk=",
+                mime: "image/jpeg",
+              },
+              1,
+            );
+            store.close();
+          });
+          expect(terminal.status).toBe("completed");
+          expect(state.calls.filter((call) => call.method === "media.attach_bytes")).toHaveLength(
+            0,
+          );
+          expect(state.calls.filter((call) => call.method === "image.attach_bytes")).toHaveLength(
+            1,
+          );
+          expect(state.submissions).toEqual([
+            {
+              session_id: "session-a",
+              input_id: original!.input_id,
+              text: "exact journal-only input",
+              attachments: [
+                { path: "/profile/cache/media/upload-1.mp4", mime: "video/mp4" },
+                { path: "/profile/cache/images/upload-2.jpg", mime: "image/jpeg" },
+              ],
+            },
           ]);
         }),
       ).pipe(Effect.timeout("10 seconds")),

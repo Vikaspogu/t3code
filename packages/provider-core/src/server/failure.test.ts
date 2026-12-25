@@ -307,7 +307,8 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
   const unsupported = makeProviderFailure({
     cause: new ProviderAdapter.ProviderAdapterProtocolError({
       driver: ProviderDriverKind.make("hermes"),
-      detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+      detail:
+        "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)",
       reason: "unsupported_attachment",
     }),
     class: "provider_error",
@@ -317,7 +318,7 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
   assert.equal(unsupported.retryable, false);
   assert.include(
     unsupported.message,
-    "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+    "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments",
   );
   assert.include(unsupported.message, "Remove the unsupported attachment or switch providers");
   assert.notEqual(unsupported.message, "Provider turn failed.");
@@ -325,7 +326,7 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
   const tooMany = makeProviderFailure({
     cause: new ProviderAdapter.ProviderAdapterProtocolError({
       driver: ProviderDriverKind.make("hermes"),
-      detail: "Hermes accepts up to 10 image attachments per turn",
+      detail: "Hermes accepts up to 10 image or video attachments per turn",
       reason: "too_many_attachments",
     }),
     class: "provider_error",
@@ -333,8 +334,8 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
   assert.equal(tooMany.class, "validation_error");
   assert.equal(tooMany.code, "too_many_attachments");
   assert.equal(tooMany.retryable, false);
-  assert.include(tooMany.message, "Hermes accepts up to 10 image attachments per turn");
-  assert.include(tooMany.message, "Send fewer images");
+  assert.include(tooMany.message, "Hermes accepts up to 10 image or video attachments per turn");
+  assert.include(tooMany.message, "Send fewer attachments");
 
   const tooLarge = makeProviderFailure({
     cause: new ProviderAdapter.ProviderAdapterProtocolError({
@@ -371,7 +372,8 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
       runId: RunId.make("run-1"),
       cause: new ProviderAdapter.ProviderAdapterProtocolError({
         driver: ProviderDriverKind.make("hermes"),
-        detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+        detail:
+          "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)",
         reason: "unsupported_attachment",
       }),
     }),
@@ -382,7 +384,7 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
   assert.equal(wrappedTurnStart.retryable, false);
   assert.include(
     wrappedTurnStart.message,
-    "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+    "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments",
   );
   assert.notInclude(wrappedTurnStart.message, "check the provider setup and server logs");
 
@@ -400,7 +402,8 @@ it("makeProviderFailure surfaces actionable validation errors for typed attachme
     code: "generic_error",
     cause: new ProviderAdapter.ProviderAdapterProtocolError({
       driver: ProviderDriverKind.make("hermes"),
-      detail: "Hermes only supports PNG, JPEG, GIF, and WebP image attachments",
+      detail:
+        "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV)",
       reason: "unsupported_attachment",
     }),
     class: "provider_error",

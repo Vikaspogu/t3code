@@ -135,11 +135,11 @@ function attachmentRejectionMessage(
   switch (reason) {
     case "unsupported_attachment":
       return driver === "hermes"
-        ? "Hermes only supports PNG, JPEG, GIF, and WebP image attachments. Remove the unsupported attachment or switch providers, then send your message again."
+        ? "Hermes only supports PNG, JPEG, GIF, and WebP images and video attachments (MP4, M4V, MOV, WebM, MKV, AVI, MPEG, 3GP, WMV, FLV). Remove the unsupported attachment or switch providers, then send your message again."
         : "This provider does not support one or more of the attached files. Remove the unsupported attachment or switch providers, then send your message again.";
     case "too_many_attachments":
       return driver === "hermes"
-        ? "Hermes accepts up to 10 image attachments per turn. Send fewer images at once."
+        ? "Hermes accepts up to 10 image or video attachments per turn. Send fewer attachments at once."
         : "This message has more attachments than the provider allows per turn. Send fewer attachments at once.";
     case "attachment_too_large":
       return "An attached file exceeds the provider's size limit. Use a smaller file and try again.";
