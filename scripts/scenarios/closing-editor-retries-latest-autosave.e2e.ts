@@ -79,9 +79,7 @@ test(
     await browser.keyboard.press("Control+p");
     await screen.getByPlaceholder("Search files…").fill("notes.txt");
     await screen.getByRole("option", "notes.txt", { exact: false }).tap();
-    const editor = browser.locator('[data-content][contenteditable="true"]');
-    await editor.waitFor({ state: "visible", timeout: 30_000 });
-    await editor.tap();
+    await browser.locator(".monaco-editor .view-line").first().tap();
     await browser.keyboard.press("ControlOrMeta+a");
     await browser.keyboard.type("First draft");
     await browser

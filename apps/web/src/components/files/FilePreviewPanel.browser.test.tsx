@@ -5,7 +5,7 @@ import {
   ProjectReadFileError,
   type ProjectReadFileResult,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -211,6 +211,9 @@ vi.mock(import("./projectFilesQueryState"), async (original) => ({
 
 import { __resetClientSettingsPersistenceForTests } from "~/hooks/useSettings";
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { environmentCatalog } from "~/connection/catalog";
+import { projectEnvironment } from "~/state/projects";
+import { serverEnvironment } from "~/state/server";
 import { shouldTypeToFocusComposer } from "~/components/chat/composerFocusRedirect";
 import FilePreviewPanel from "./FilePreviewPanel";
 
@@ -222,6 +225,7 @@ function setup() {
   const previous = keys.map((key) => localStorage.getItem(key));
   localStorage.setItem(keys[0]!, "false");
   localStorage.setItem(keys[1]!, "true");
+  localStorage.setItem(monacoKey, "false");
   state.file = null;
   state.readError = null;
   state.fileRefresh.mockReset();
@@ -414,9 +418,23 @@ describe("source file focus", () => {
     await vi.waitFor(() => expect(content.textContent).toContain("const bravo = 2;xy"));
   });
 
-  it("keeps the Monaco draft when switching back and never undoes a disk reload", async () => {
+  it("defaults to Monaco without trusting the workspace and keeps drafts across editor changes", async () => {
     using _settings = setup();
-    localStorage.setItem(monacoKey, "true");
+    localStorage.removeItem(monacoKey);
+    using _config = vi
+      .spyOn(serverEnvironment, "configValueAtom")
+      .mockReturnValue(
+        Atom.make({ projectLanguage: true, projectLanguageApproval: true }) as never,
+      );
+    using _session = vi
+      .spyOn(environmentCatalog, "sessionGenerationAtom")
+      .mockReturnValue(Atom.make(1));
+    using _language = vi
+      .spyOn(projectEnvironment.language, "permissionAtom")
+      .mockReturnValue(Atom.make(true));
+    using _agent = vi
+      .spyOn(projectEnvironment.languageApproval, "permissionAtom")
+      .mockReturnValue(Atom.make(true));
     const file = (contents: string) => {
       state.file = {
         relativePath: "MixedCase.ts",
@@ -433,13 +451,17 @@ describe("source file focus", () => {
     };
     const old = "const old = 1;\n";
     const disk = "const first = 1;\r\nconst next = 2;\n";
+    state.diffWorkersReady = false;
     await using screen = await render(file(old));
+    await expect.element(screen.getByRole("button", { name: "Switch to Pierre" })).toBeVisible();
     // Calling getEditors before the lazy chunk loads freezes Monaco's service registry too early.
     await import("./MonacoFileEditor");
     const { editor } = await import("monaco-editor/editor/editor.api");
     const instance = () =>
       editor.getEditors().find((item) => item.getModel()?.uri.path === "/MixedCase.ts");
     await vi.waitFor(() => expect(instance()?.getValue()).toBe(old));
+    expect(instance()?.getAction("t3.references")).toBeNull();
+    expect(state.writeFile).not.toHaveBeenCalled();
     await screen.rerender(file(disk));
     await vi.waitFor(() => expect(instance()?.getValue()).toContain("first"));
     const current = instance()!;
@@ -458,7 +480,9 @@ describe("source file focus", () => {
     await userEvent.click(screen.getByRole("button", { name: "Comment", exact: true }));
     const note = screen.getByRole("textbox", { name: "Comment on lines L1" });
     await note.fill("Unsent note");
+    state.diffWorkersReady = true;
     await userEvent.click(screen.getByRole("button", { name: "Switch to Pierre" }));
+    expect(localStorage.getItem(monacoKey)).toBe("false");
     await vi.waitFor(() => expect(instance()).toBeUndefined());
     await vi.waitFor(() =>
       expect(document.querySelector("diffs-container")?.shadowRoot?.textContent).toContain(
@@ -468,21 +492,40 @@ describe("source file focus", () => {
     await expect.element(note).toHaveValue("Unsent note");
     const toggle = screen.getByRole("button", { name: "Use Monaco editor" });
     await userEvent.click(toggle);
+    await vi.waitFor(() => expect(instance()?.getValue()).toContain("yconst first"));
+    const draft = instance();
+    const enable = screen.getByRole("button", { name: "Enable language tools" });
+    await userEvent.click(enable);
     const dialog = page.getByRole("alertdialog");
     await expect.element(dialog).toMatchTextContent("Remote VM /workspace");
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     await expect.element(cancel).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dialog).not.toBeInTheDocument();
-    expect(instance()).toBeUndefined();
-    await userEvent.click(toggle);
+    expect(instance()).toBe(draft);
+    expect(instance()?.getAction("t3.references")).toBeNull();
+    expect(localStorage.getItem(monacoKey)).toBeNull();
+    await userEvent.click(enable);
     await expect.element(cancel).toHaveFocus();
     await userEvent.keyboard("{Tab}");
     await expect
-      .element(dialog.getByRole("button", { name: "Trust workspace and use Monaco" }))
+      .element(dialog.getByRole("button", { name: "Enable language tools" }))
       .toHaveFocus();
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(instance()?.getValue()).toContain("yconst first"));
+    await vi.waitFor(() => expect(instance()?.getAction("t3.references")).toBeTruthy());
+    expect(localStorage.getItem(monacoKey)).toBe("true");
+    expect(instance()).toBe(draft);
+    expect(state.writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ action: "open" }) }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Code actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Disable language tools" }));
+    await expect.element(enable).toBeVisible();
+    expect(instance()).toBe(draft);
+    expect(instance()?.getAction("t3.references")).toBeNull();
+    expect(state.writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ action: "close" }) }),
+    );
     await expect.element(note).toHaveValue("Unsent note");
   });
 

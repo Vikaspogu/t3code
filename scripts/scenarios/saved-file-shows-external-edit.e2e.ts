@@ -20,10 +20,22 @@ test(
       const watched = new WeakSet<WebSocket>();
       Object.assign(window, { fileRpcLog: log });
       const send = WebSocket.prototype.send;
+      let holdNextRead = false;
       WebSocket.prototype.send = function (data) {
         if (typeof data === "string") {
           for (const message of [JSON.parse(data)].flat()) {
-            if (message?._tag === "Request") tags.set(String(message.id), message.tag);
+            if (message?._tag !== "Request") continue;
+            tags.set(String(message.id), message.tag);
+            if (message.payload?.relativePath !== "notes.txt") continue;
+            if (message.tag === "projects.writeFile") holdNextRead = true;
+            if (message.tag === "projects.readFile" && holdNextRead) {
+              holdNextRead = false;
+              document.addEventListener("release-notes-read", () => send.call(this, data), {
+                once: true,
+              });
+              document.documentElement.dataset.heldNotesRead = "yes";
+              return;
+            }
           }
         }
         if (!watched.has(this)) {
@@ -48,7 +60,7 @@ test(
         },
         { after, entry },
       );
-    // The file tree and editor render in shadow roots that locators do not reach.
+    // The file tree renders in a shadow root that locators do not reach.
     const openTreeRow = (path: string) =>
       browser.evaluate((path) => {
         for (const host of document.querySelectorAll("*")) {
@@ -60,14 +72,7 @@ test(
         }
         return false;
       }, path);
-    const editorText = () =>
-      browser.evaluate(() => {
-        for (const host of document.querySelectorAll("*")) {
-          const content = host.shadowRoot?.querySelector("[data-content]");
-          if (content) return content.textContent ?? "";
-        }
-        return null;
-      });
+    const editor = browser.locator(".monaco-editor .view-lines");
 
     const project = await t3.project("demo", { "notes.txt": "before save" });
     const notes = `${project}/notes.txt`;
@@ -77,17 +82,26 @@ test(
     await screen.getByRole("button", "Toggle right panel").tap();
     await screen.getByText("Files").tap();
     await expect.poll(() => openTreeRow("notes.txt")).toBe(true);
-    await expect.poll(editorText).toContain("before save");
+    await expect(editor).toContainText("before save");
+    await browser.locator(".monaco-editor .view-line").first().tap();
 
-    // Requires a non-root server and in-place writes: autosave succeeds, confirmation read fails.
-    await chmod(notes, 0o200);
     await browser.keyboard.press("ControlOrMeta+a");
     await browser.keyboard.type("saved draft");
-    await expect
-      .poll(() => loggedAfter("projects.writeFile:Success", "projects.readFile:Failure"))
-      .toBe(true);
+    // The save itself needs read access to check the previous revision. Fail only its confirmation.
+    await browser.locator('html[data-held-notes-read="yes"]').waitFor({ state: "attached" });
+    await chmod(notes, 0o200);
+    try {
+      await browser.evaluate(() => {
+        document.dispatchEvent(new Event("release-notes-read"));
+        return null;
+      });
+      await expect
+        .poll(() => loggedAfter("projects.writeFile:Success", "projects.readFile:Failure"))
+        .toBe(true);
+    } finally {
+      await chmod(notes, 0o644);
+    }
 
-    await chmod(notes, 0o644);
     await runPromise(
       Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(notes, "external update")),
     );
@@ -96,6 +110,6 @@ test(
       .poll(() => loggedAfter("projects.readFile:Failure", "projects.readFile:Success"))
       .toBe(true);
     await app.screenshot("after-external-edit");
-    await expect.poll(editorText).toContain("external update");
+    await expect(editor).toContainText("external update");
   },
 );

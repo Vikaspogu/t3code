@@ -206,6 +206,8 @@ import {
 } from "./projectFilesQueryState";
 
 const MonacoFileEditor = lazy(() => import("./MonacoFileEditor"));
+// Existing booleans record explicit choices. An unset workspace uses Monaco without running tools.
+const MonacoPreference = Schema.NullOr(Schema.Boolean);
 const NO_FILE_REVISION_ATOM = Atom.make(null);
 
 interface FilePreviewPanelProps {
@@ -1045,7 +1047,14 @@ interface EditableFileSurfaceProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   onEditorChange: (focus: ((line: number | null) => void) | null) => void;
   threadRef: ScopedThreadRef;
-  monaco?: { revealLine: number | null; disable: () => void } | undefined;
+  monaco?:
+    | {
+        revealLine: number | null;
+        disable: () => void;
+        trusted: boolean;
+        toggleLanguageTools: () => void;
+      }
+    | undefined;
 }
 
 interface FileSelectionOverride {
@@ -1123,10 +1132,6 @@ function EditableFileSurface({
       );
     }
   }
-  const { ready: editable, onPostRender: onEditablePostRender } = useEditableAfterHighlight(
-    externalFile,
-    !monaco,
-  );
   const editorRef = useRef<FileEditor | null>(null);
   const editorOptions: EditorOptions<"file", FileCommentAnnotationGroup, undefined> = {
     onAttach: (editor) => {
@@ -1400,7 +1405,6 @@ function EditableFileSurface({
   const handlePostRender: FilePostRender = (fileContainer, instance, phase) => {
     noteLongLines(fileContainer);
     onPostRender(fileContainer, instance, phase);
-    onEditablePostRender(instance.file, phase);
 
     if (selectionFrameRef.current !== null) {
       cancelAnimationFrame(selectionFrameRef.current);
@@ -1464,6 +1468,8 @@ function EditableFileSurface({
             theme={resolvedTheme}
             wordWrap={wordWrap}
             revealLine={monaco.revealLine}
+            trusted={monaco.trusted}
+            onToggleLanguageTools={monaco.toggleLanguageTools}
             revealRequestId={revealRequestId}
             onEditorChange={onEditorChange}
             onChange={changeContents}
@@ -1478,7 +1484,7 @@ function EditableFileSurface({
     );
   }
 
-  return (
+  const pierreEditor = (
     <EditProvider createEditor={createFileEditor}>
       <div ref={setSurfaceElement} className="flex min-h-0 flex-1">
         <Virtualizer
@@ -1488,9 +1494,8 @@ function EditableFileSurface({
             intersectionObserverMargin: 1200,
           }}
         >
-          <File<FileCommentAnnotationGroup>
+          <EditablePierreFile
             file={externalFile}
-            edit={editable}
             editorOptions={editorOptions}
             onEditChange={handleEditChange}
             options={{
@@ -1526,6 +1531,24 @@ function EditableFileSurface({
         />
       </div>
     </EditProvider>
+  );
+  return <DiffWorkerPoolProvider>{pierreEditor}</DiffWorkerPoolProvider>;
+}
+
+function EditablePierreFile(props: ComponentProps<typeof File<FileCommentAnnotationGroup>>) {
+  const { ready, onPostRender } = useEditableAfterHighlight(props.file);
+  return (
+    <File
+      {...props}
+      edit={ready}
+      options={{
+        ...props.options,
+        onPostRender(container, instance, phase) {
+          props.options?.onPostRender?.(container, instance, phase);
+          onPostRender(instance.file, phase);
+        },
+      }}
+    />
   );
 }
 
@@ -1834,20 +1857,22 @@ function FilePreviewPanelContent({
   const os = browserClientOs(view.navigator);
   const supportsMonaco = os !== "iOS" && os !== "Android";
   const monacoKey = `t3code.monaco:${JSON.stringify([environmentId, cwd])}`;
-  const [monacoEnabled] = useLocalStorage(monacoKey, false, Schema.Boolean);
+  const [monacoPreference] = useLocalStorage(monacoKey, null, MonacoPreference);
+  const monacoEnabled = supportsMonaco && monacoPreference !== false;
+  const trusted = monacoPreference === true;
   const hostLabel = useEnvironmentLabel(environmentId) ?? environmentId;
   // A storage quota failure must not trap the user in a broken editor.
-  const setMonacoEnabled = (enabled: boolean) =>
-    writeLocalStorageValue(monacoKey, enabled, false, Schema.Boolean, { keepRejected: true });
-  const disableMonaco = useStableCallback(() => setMonacoEnabled(false));
-  const toggleMonaco = async () => {
-    if (monacoEnabled) return disableMonaco();
+  const setMonacoPreference = (value: boolean | null) =>
+    writeLocalStorageValue(monacoKey, value, null, MonacoPreference, { keepRejected: true });
+  const disableMonaco = useStableCallback(() => setMonacoPreference(false));
+  const toggleLanguageTools = async () => {
+    if (trusted) return setMonacoPreference(null);
     const confirmed = await requestConfirmDialog(
       `${hostLabel}\n${cwd}\n\n${m(languageTrustMessage)}`,
-      { confirmLabel: gt`Trust workspace and use Monaco` },
+      { confirmLabel: gt`Enable language tools` },
       view,
     );
-    if (confirmed) setMonacoEnabled(true);
+    if (confirmed) setMonacoPreference(true);
   };
   const practice = useAtomValue(practiceLocationAtom(threadRef));
   const copyableContents =
@@ -2115,7 +2140,7 @@ function FilePreviewPanelContent({
               <MapPinIcon className="size-3.5" />
             </FileSurfaceAction>
           ) : null}
-          {supportsMonaco && monacoEnabled && mayOpenEditor && relativePath ? (
+          {monacoEnabled && trusted && mayOpenEditor && relativePath ? (
             <LanguageApproval
               threadRef={threadRef}
               cwd={cwd}
@@ -2127,7 +2152,7 @@ function FilePreviewPanelContent({
             <FileSurfaceAction
               label={monacoEnabled ? gt`Switch to Pierre` : gt`Use Monaco editor`}
               pressed={monacoEnabled}
-              onPress={() => void toggleMonaco()}
+              onPress={() => setMonacoPreference(monacoEnabled ? false : null)}
             >
               <SquareCodeIcon className="size-3.5" />
             </FileSurfaceAction>
@@ -2503,29 +2528,27 @@ function FilePreviewPanelContent({
                 onQuoteSelection={(selection) => quoteReadOnlySelection(relativePath, selection)}
               />
             ) : (
-              <DiffWorkerPoolProvider>
-                <EditableFileSurface
-                  key={JSON.stringify([environmentId, threadRef.threadId, cwd, relativePath])}
-                  threadRef={threadRef}
-                  monaco={
-                    supportsMonaco && monacoEnabled
-                      ? { revealLine, disable: disableMonaco }
-                      : undefined
-                  }
-                  environmentId={environmentId}
-                  projectId={projectId}
-                  cwd={cwd}
-                  relativePath={relativePath}
-                  composerDraftTarget={composerDraftTarget}
-                  contents={file.data.contents}
-                  resolvedTheme={resolvedTheme}
-                  revealRequestId={revealRequestId}
-                  wordWrap={wordWrap}
-                  onPostRender={fileLineReveal("virtualizer")}
-                  onPendingChange={handlePendingChange}
-                  onEditorChange={handleEditorChangeStable}
-                />
-              </DiffWorkerPoolProvider>
+              <EditableFileSurface
+                key={JSON.stringify([environmentId, threadRef.threadId, cwd, relativePath])}
+                threadRef={threadRef}
+                monaco={
+                  monacoEnabled
+                    ? { revealLine, disable: disableMonaco, trusted, toggleLanguageTools }
+                    : undefined
+                }
+                environmentId={environmentId}
+                projectId={projectId}
+                cwd={cwd}
+                relativePath={relativePath}
+                composerDraftTarget={composerDraftTarget}
+                contents={file.data.contents}
+                resolvedTheme={resolvedTheme}
+                revealRequestId={revealRequestId}
+                wordWrap={wordWrap}
+                onPostRender={fileLineReveal("virtualizer")}
+                onPendingChange={handlePendingChange}
+                onEditorChange={handleEditorChangeStable}
+              />
             )
           ) : null}
         </div>

@@ -74,6 +74,8 @@ interface Props {
   initialContents: string;
   theme: "light" | "dark";
   wordWrap: boolean;
+  trusted: boolean;
+  onToggleLanguageTools: () => void;
   revealLine: number | null;
   revealRequestId: number;
   onEditorChange: (focus: ((line: number | null) => void) | null) => void;
@@ -127,7 +129,8 @@ export default function MonacoFileEditor(props: Props) {
   );
   const session = useAtomValue(environmentCatalog.sessionGenerationAtom(environmentId));
   const language = languageForPath(relativePath);
-  const enabled = supported && allowed && Boolean(language);
+  const canUseLanguageTools = supported && allowed && Boolean(language);
+  const enabled = canUseLanguageTools && props.trusted;
   const run = useAtomCommand(projectEnvironment.language, { reportFailure: false });
   const request = useStableCallback(run);
   const openFile = useStableCallback((path: string, line: number) => {
@@ -344,6 +347,11 @@ export default function MonacoFileEditor(props: Props) {
             {languageUnavailableText(m, unavailable, language, hostLabel)}
           </span>
         )}
+        {canUseLanguageTools && !props.trusted && (
+          <Button variant="ghost" size="xs" onClick={props.onToggleLanguageTools}>
+            {gt`Enable language tools`}
+          </Button>
+        )}
         {enabled && (
           <Button
             variant="ghost"
@@ -399,6 +407,10 @@ export default function MonacoFileEditor(props: Props) {
                   <MenuItem
                     onClick={() => command("editor.action.formatDocument")}
                   >{gt`Format document`}</MenuItem>
+                  <MenuSeparator />
+                  <MenuItem onClick={props.onToggleLanguageTools}>
+                    {gt`Disable language tools`}
+                  </MenuItem>
                 </>
               )}
             </MenuPopup>
