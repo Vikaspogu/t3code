@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   ProjectLanguageUnavailable,
   ScopedThreadRef,
+  ServerConfig,
 } from "@t3tools/contracts";
 import {
   type languageForPath,
@@ -14,6 +15,29 @@ import { scopedThreadKey } from "./environment/scoped.ts";
 export const languageTrustMessage = msg(
   "Language tools can run project code on this host. Only continue if you trust this workspace.",
 );
+
+export type WorkspaceLanguageConfig = Pick<
+  ServerConfig,
+  "projectLanguage" | "projectInfrastructureLanguages"
+>;
+
+export function supportsWorkspaceLanguage(
+  config: WorkspaceLanguageConfig | null,
+  language: ReturnType<typeof languageForPath>,
+) {
+  if (!config?.projectLanguage || !language) return false;
+  // Older hosts reject newer language literals on the agent approval RPC.
+  switch (language) {
+    case "typescript":
+    case "javascript":
+    case "python":
+    case "go":
+    case "rust":
+      return true;
+    default:
+      return config.projectInfrastructureLanguages === true;
+  }
+}
 
 export function languageUnavailableText(
   m: M,

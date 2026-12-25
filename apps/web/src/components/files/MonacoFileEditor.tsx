@@ -2,7 +2,10 @@ import { languageForPath } from "@t3tools/shared/languageServerCommands";
 import { useAtomValue } from "@effect/atom-react";
 import { lineEndingOf, normalizeLineBreaks } from "@pierre/diffs";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
-import { languageUnavailableText } from "@t3tools/client-runtime/workspaceLanguage";
+import {
+  languageUnavailableText,
+  supportsWorkspaceLanguage,
+} from "@t3tools/client-runtime/workspaceLanguage";
 import type {
   ProjectLanguageDiagnostic,
   ProjectLanguageLocation,
@@ -11,7 +14,7 @@ import type {
 } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, CircleAlertIcon } from "lucide-react";
-import { editor, Range, Uri } from "monaco-editor/editor/editor.api";
+import { editor, languages, Range, Uri } from "monaco-editor/editor/editor.api";
 import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import "monaco-editor/features/bracketMatching/register";
 import "monaco-editor/features/clipboard/register";
@@ -44,6 +47,7 @@ import "monaco-editor/languages/definitions/rust/register";
 import "monaco-editor/languages/definitions/markdown/register";
 import "monaco-editor/languages/definitions/yaml/register";
 import "monaco-editor/languages/definitions/shell/register";
+import "monaco-editor/languages/definitions/hcl/register";
 import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -65,7 +69,36 @@ import { attachLanguage, positionOf } from "./monacoLanguage";
 import { createPositionMemory, PreviewPositionKey } from "./previewPosition";
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
+// Monaco's full JSON mode installs a second set of providers and late editor services.
+languages.register({ id: "json" });
+languages.registerTokensProviderFactory("json", {
+  async create() {
+    const { createTokenizationSupport } =
+      await import("monaco-editor/languages/features/json/tokenization");
+    return createTokenizationSupport(true);
+  },
+});
+languages.setLanguageConfiguration("json", {
+  comments: { lineComment: "//", blockComment: ["/*", "*/"] },
+  brackets: [
+    ["{", "}"],
+    ["[", "]"],
+  ],
+});
 const positions = createPositionMemory<editor.ICodeEditorViewState>();
+
+function monacoLanguage(language: ReturnType<typeof languageForPath>) {
+  switch (language) {
+    case "ansible":
+      return "yaml";
+    case "bash":
+      return "shell";
+    case "terraform":
+      return "hcl";
+    default:
+      return language;
+  }
+}
 
 interface Props {
   threadRef: ScopedThreadRef;
@@ -123,13 +156,12 @@ export default function MonacoFileEditor(props: Props) {
   const [showProblems, setShowProblems] = useState(false);
   const referenceRequest = useRef(0);
   const allowed = useAtomValue(projectEnvironment.language.permissionAtom(environmentId));
-  const supported = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.projectLanguage === true,
+  const language = languageForPath(relativePath);
+  const supported = useAtomValue(serverEnvironment.configValueAtom(environmentId), (config) =>
+    supportsWorkspaceLanguage(config, language),
   );
   const session = useAtomValue(environmentCatalog.sessionGenerationAtom(environmentId));
-  const language = languageForPath(relativePath);
-  const canUseLanguageTools = supported && allowed && Boolean(language);
+  const canUseLanguageTools = supported && allowed;
   const enabled = canUseLanguageTools && props.trusted;
   const run = useAtomCommand(projectEnvironment.language, { reportFailure: false });
   const request = useStableCallback(run);
@@ -157,7 +189,11 @@ export default function MonacoFileEditor(props: Props) {
       authority: id,
       path: "/" + relativePath,
     });
-    const model = editor.createModel(normalizeLineBreaks(initialContents), language, uri);
+    const model = editor.createModel(
+      normalizeLineBreaks(initialContents),
+      monacoLanguage(language),
+      uri,
+    );
     const instance = editor.create(element, {
       model,
       automaticLayout: true,

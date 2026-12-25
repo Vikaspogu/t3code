@@ -1,5 +1,6 @@
 import { languageForPath } from "@t3tools/shared/languageServerCommands";
 import { useAtomValue } from "@effect/atom-react";
+import { supportsWorkspaceLanguage } from "@t3tools/client-runtime/workspaceLanguage";
 import type { ProjectLanguageApprovalInput, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { ShieldCheckIcon, ShieldIcon } from "lucide-react";
@@ -25,13 +26,14 @@ interface Props {
 
 export function LanguageApproval(props: Props) {
   const { environmentId, threadId } = props.threadRef;
+  const language = languageForPath(props.relativePath);
   const supported = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
-    (config) => config?.projectLanguageApproval === true,
+    (config) =>
+      config?.projectLanguageApproval === true && supportsWorkspaceLanguage(config, language),
   );
   const allowed = useAtomValue(projectEnvironment.languageApproval.permissionAtom(environmentId));
   const session = useAtomValue(environmentCatalog.sessionGenerationAtom(environmentId));
-  const language = languageForPath(props.relativePath);
   if (!supported || !allowed || !language || !session) return null;
   return (
     <ApprovalButton

@@ -960,7 +960,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const languagePermission = projectEnvironment.language.permissionAtom(environmentId);
   const languageSupported = useAtomValue(
     languageConfig,
-    (config) => config?.projectLanguage === true,
+    (config) => codeActions?.canQuery(config) === true,
   );
   const languagePermitted = useAtomValue(languagePermission);
   const showCodeActions = (mode: "selection" | "problems") => {
@@ -1094,7 +1094,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setTextSelectionPath(selectingText ? null : relativePath),
           } as const)
         : null,
-      codeActions?.canQuery && languageSupported && languagePermitted
+      languageSupported && languagePermitted
         ? ({
             id: "problems",
             title: gt`Problems`,

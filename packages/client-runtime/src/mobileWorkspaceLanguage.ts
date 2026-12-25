@@ -19,6 +19,8 @@ import {
   languageUnavailableText,
   pairingPrompt,
   practiceLocationAtom,
+  supportsWorkspaceLanguage,
+  type WorkspaceLanguageConfig,
 } from "./workspaceLanguage.ts";
 
 type Choice = { title: string; onPress: () => void | Promise<void> };
@@ -41,10 +43,9 @@ interface MobileCodeActions {
     unknown
   >;
   readonly permission: Atom.Atom<boolean>;
-  readonly config: Atom.Atom<{
-    readonly projectLanguage?: boolean;
-    readonly environment?: { readonly label: string };
-  } | null>;
+  readonly config: Atom.Atom<
+    (WorkspaceLanguageConfig & { readonly environment?: { readonly label: string } }) | null
+  >;
   readonly focused: () => boolean;
   readonly randomUUID: () => string;
   readonly addToDraft: (text: string) => boolean;
@@ -72,13 +73,15 @@ export function createMobileCodeActions(selection: MobileCodeSelection) {
   )
     return null;
   const language = languageForPath(relativePath);
-  const canQuery =
+  const queryableFile =
     file !== null &&
     !file.readOnly &&
     !file.truncated &&
     projectEntryPath(relativePath) === projectEntryPath(file.relativePath) &&
     language !== undefined;
-  if (!canQuery && !target) return null;
+  if (!queryableFile && !target) return null;
+  const canQuery = (config: WorkspaceLanguageConfig | null) =>
+    queryableFile && supportsWorkspaceLanguage(config, language);
   let current: AbortController | undefined;
   const cancel = () => current?.abort();
   const open = (options: MobileCodeActions, mode: "selection" | "problems" = "selection") => {
@@ -87,7 +90,7 @@ export function createMobileCodeActions(selection: MobileCodeSelection) {
     const { signal } = current;
     const { m, registry, alert } = options;
     const allowed = () =>
-      registry.get(options.config)?.projectLanguage === true && registry.get(options.permission);
+      canQuery(registry.get(options.config)) && registry.get(options.permission);
     const active = () => !signal.aborted && options.focused();
     const jump = (path: string, index: number) => {
       if (active() && allowed()) options.jump(projectPanelPath(path), index + 1);
@@ -109,7 +112,7 @@ export function createMobileCodeActions(selection: MobileCodeSelection) {
       return show(entries.next(), openSingle);
     };
     const query = async (title: string, action: Lookup, position?: ProjectLanguagePosition) => {
-      if (!canQuery || !active() || !allowed()) return;
+      if (!queryableFile || !active() || !allowed()) return;
       const hostLabel = registry.get(options.config)?.environment?.label ?? environmentId;
       const trusted = await options.confirm({
         title,
@@ -184,7 +187,7 @@ export function createMobileCodeActions(selection: MobileCodeSelection) {
       { title: m(msg("Check my work")), onPress: () => pair("check") },
     ];
 
-    if (canQuery && allowed()) {
+    if (allowed()) {
       // Native source views select lines, so let the user pick the token within that line.
       const line = target.startIndex;
       const content = target.lines[line]?.content ?? "";

@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import {
   EnvironmentId,
@@ -5,7 +6,7 @@ import {
   ProjectReadFileError,
   type ProjectReadFileResult,
 } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { StrictMode, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -527,6 +528,52 @@ describe("source file focus", () => {
       expect.objectContaining({ input: expect.objectContaining({ action: "close" }) }),
     );
     await expect.element(note).toHaveValue("Unsent note");
+  });
+
+  it("highlights JSON locally without sending new language requests to an older host", async () => {
+    using _settings = setup();
+    localStorage.setItem(monacoKey, "true");
+    const registry = AtomRegistry.make();
+    const config = Atom.make({
+      projectLanguage: true,
+      projectLanguageApproval: true,
+      projectInfrastructureLanguages: false,
+    });
+    using _host = vi.spyOn(serverEnvironment, "configValueAtom").mockReturnValue(config as never);
+    using _session = vi
+      .spyOn(environmentCatalog, "sessionGenerationAtom")
+      .mockReturnValue(Atom.make(1));
+    using _language = vi
+      .spyOn(projectEnvironment.language, "permissionAtom")
+      .mockReturnValue(Atom.make(true));
+    using _agent = vi
+      .spyOn(projectEnvironment.languageApproval, "permissionAtom")
+      .mockReturnValue(Atom.make(true));
+    const content = '{"version": 1}';
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        {markdownPreview(false, content, "settings.jsonc")}
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Switch to Pierre" })).toBeVisible();
+    await import("./MonacoFileEditor");
+    const { editor } = await import("monaco-editor/editor/editor.api");
+    const model = () => editor.getModels().find((item) => item.uri.path === "/settings.jsonc");
+    await vi.waitFor(() => expect(model()?.getLanguageId()).toBe("json"));
+    await vi.waitFor(() =>
+      expect(
+        editor.tokenize(content, "json")[0]?.some((token) => token.type === "string.key.json"),
+      ).toBe(true),
+    );
+    expect(state.writeFile).not.toHaveBeenCalled();
+    registry.set(config, { ...registry.get(config), projectInfrastructureLanguages: true });
+    await vi.waitFor(() =>
+      expect(state.writeFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({ action: "open", language: "json" }),
+        }),
+      ),
+    );
   });
 
   it("does not undo a reload from disk back over the reloaded file", async () => {

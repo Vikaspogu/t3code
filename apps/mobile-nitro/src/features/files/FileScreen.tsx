@@ -453,7 +453,7 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
   const languagePermission = projectEnvironment.language.permissionAtom(threadRef.environmentId);
   const languageSupported = useAtomValue(
     languageConfig,
-    (config) => config?.projectLanguage === true,
+    (config) => codeActions?.canQuery(config) === true,
   );
   const languagePermitted = useAtomValue(languagePermission);
   const showCodeActions = (mode: "selection" | "problems") => {
@@ -537,7 +537,7 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
       icon: "doc.on.doc",
       onPress: () => copyText(path),
     },
-    ...(codeActions?.canQuery && languageSupported && languagePermitted
+    ...(languageSupported && languagePermitted
       ? [
           {
             id: "problems",
