@@ -52,23 +52,12 @@ export function buildHomeListFilterMenuItems(
     readonly selectedProjectKey: string | null;
     readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
     readonly onProjectChange: (projectKey: string | null) => void;
-    readonly onOpenFleet?: (() => void) | undefined;
     readonly onOpenLibrary?: (() => void) | undefined;
     readonly onSelectThreads?: () => void;
   },
   resolve: MessageResolver = mSource,
 ): AppBarMenuItem[] {
   const items: AppBarMenuItem[] = [
-    ...(props.onOpenFleet
-      ? [
-          {
-            id: "fleet",
-            title: resolve(msg("Fleet")),
-            icon: "waveform.path.ecg",
-            onPress: props.onOpenFleet,
-          },
-        ]
-      : []),
     ...(props.onOpenLibrary
       ? [
           {

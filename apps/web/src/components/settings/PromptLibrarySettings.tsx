@@ -193,11 +193,14 @@ function EnvironmentPromptLibrary({
             {gt`No saved prompts yet. Create one to insert it quickly via / in the chat composer.`}
           </p>
         ) : (
-          <div className="divide-y divide-border rounded-lg border border-border">
+          <div className="divide-y divide-border/50 rounded-lg border border-border/60 bg-background/40">
             {entries.map((entry) => {
               const isDeleting = deletingId === entry.id;
               return (
-                <div key={entry.id} className="flex items-start justify-between gap-3 px-3 py-2.5">
+                <div
+                  key={entry.id}
+                  className="flex items-start justify-between gap-3 px-3.5 py-2.5 transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-muted/25"
+                >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />

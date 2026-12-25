@@ -2141,16 +2141,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push({
-    kind: "action",
-    value: "action:fleet",
-    searchTerms: ["fleet", "monitor", "agents", "status", "attention", "dashboard"],
-    title: gt`Open Fleet`,
-    icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await navigate({ to: "/fleet" });
-    },
-  });
   if (libraryTarget) {
     actionItems.push({
       kind: "action",
