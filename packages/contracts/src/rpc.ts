@@ -213,6 +213,12 @@ import {
   VcsRemoveWorktreeInput,
   GitResolvePullRequestResult,
   GitRunStackedActionInput,
+  GitStagingStatusInput,
+  GitStagingStatusResult,
+  GitStageFilesInput,
+  GitUnstageFilesInput,
+  GitListWorktreesInput,
+  GitListWorktreesResult,
   VcsStatusInput,
   VcsBranchStatus,
   VcsStatusSubscriptionInput,
@@ -695,6 +701,10 @@ export const WS_METHODS = {
   gitRunStackedAction: "git.runStackedAction",
   gitResolvePullRequest: "git.resolvePullRequest",
   gitPreparePullRequestThread: "git.preparePullRequestThread",
+  gitGetStagingStatus: "git.getStagingStatus",
+  gitStageFiles: "git.stageFiles",
+  gitUnstageFiles: "git.unstageFiles",
+  gitListWorktrees: "git.listWorktrees",
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
@@ -2370,6 +2380,30 @@ const WsVcsRemoveWorktreeRpc = Rpc.make(WS_METHODS.vcsRemoveWorktree, {
   error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
 });
 
+const WsGitGetStagingStatusRpc = Rpc.make(WS_METHODS.gitGetStagingStatus, {
+  payload: GitStagingStatusInput,
+  success: GitStagingStatusResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsGitStageFilesRpc = Rpc.make(WS_METHODS.gitStageFiles, {
+  payload: GitStageFilesInput,
+  success: GitStagingStatusResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsGitUnstageFilesRpc = Rpc.make(WS_METHODS.gitUnstageFiles, {
+  payload: GitUnstageFilesInput,
+  success: GitStagingStatusResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsGitListWorktreesRpc = Rpc.make(WS_METHODS.gitListWorktrees, {
+  payload: GitListWorktreesInput,
+  success: GitListWorktreesResult,
+  error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsVcsCreateRefRpc = Rpc.make(WS_METHODS.vcsCreateRef, {
   payload: VcsCreateRefInput,
   success: VcsCreateRefResult,
@@ -3327,6 +3361,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsListRefsRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
+  WsGitGetStagingStatusRpc,
+  WsGitStageFilesRpc,
+  WsGitUnstageFilesRpc,
+  WsGitListWorktreesRpc,
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
   WsVcsInitRpc,

@@ -48,6 +48,7 @@ import { useSelectedThreadGitState } from "../../../state/use-selected-thread-gi
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { vcsEnvironment } from "../../../state/vcs";
 import { menuItemIconName, statusSummary } from "./gitSheetComponents";
+import { GitStagingAndWorktreesSection } from "./GitStagingAndWorktreesSection";
 import { ThreadRepositoryRows } from "./ThreadRepositoryRows";
 import {
   LinkedPullRequestRow,
@@ -391,9 +392,11 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
 
   // Background refreshes also report pending; using that query flag would stick the RefreshControl spinner.
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [stagingRefreshTick, setStagingRefreshTick] = useState(0);
   const handleRefresh = async () => {
     setIsRefreshing(true);
     await gitActions.refreshSelectedThreadGitStatus();
+    setStagingRefreshTick((tick) => tick + 1);
     setIsRefreshing(false);
   };
 
@@ -564,6 +567,23 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
         </ListSection>
       ) : null}
 
+      {isRepo && selectedThread !== null && selectedThreadCwd !== null ? (
+        <GitStagingAndWorktreesSection
+          key={`${selectedThread.environmentId}:${selectedThreadCwd}`}
+          environmentId={selectedThread.environmentId}
+          cwd={selectedThreadCwd}
+          canWrite={canWriteSourceControl}
+          busy={busy}
+          refreshToken={gitStatus.data}
+          refreshTick={stagingRefreshTick}
+          onCommitStaged={async () => {
+            await gitActions.onRunSelectedThreadGitAction({ action: "commit", stagedOnly: true });
+          }}
+          onRefreshStatus={() => {
+            void gitActions.refreshSelectedThreadGitStatus();
+          }}
+        />
+      ) : null}
       {currentWorktreePath ? (
         <ListSection title={gt`Worktree`}>
           <Text selectable textRole="footnote" className="p-4 text-foreground-muted">

@@ -5944,6 +5944,44 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const prepareCommitContext: GitVcsDriver.GitVcsDriver["Service"]["prepareCommitContext"] =
     Effect.fn("prepareCommitContext")(function* (cwd, filePaths, options) {
+      if (options?.stagedOnly === true) {
+        const stagedSummary = yield* runGitStdoutWithOptions(
+          "GitVcsDriver.prepareCommitContext.stagedSummary",
+          cwd,
+          [...diffCached, "--name-status"],
+          { maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES },
+        ).pipe(Effect.map((stdout) => stdout.trim()));
+        if (stagedSummary.length === 0) {
+          const mergeHeadPath = yield* runGitStdout(
+            "GitVcsDriver.prepareCommitContext.mergeHead",
+            cwd,
+            ["rev-parse", "--git-path", "MERGE_HEAD"],
+          );
+          const physicalCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
+          const merging = yield* fileSystem
+            .exists(path.resolve(physicalCwd, mergeHeadPath.trim()))
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!merging) {
+            return null;
+          }
+        }
+        if (options?.includePatch === false) {
+          return { stagedSummary, stagedPatch: "" };
+        }
+        const stagedPatch = yield* runGitStdoutWithOptions(
+          "GitVcsDriver.prepareCommitContext.stagedPatch",
+          cwd,
+          [...diffCached, "--no-color", "--patch", "--minimal"],
+          {
+            maxOutputBytes: PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES,
+            appendTruncationMarker: true,
+          },
+        ).pipe(Effect.map(collapseBinaryFormatPatches));
+        return {
+          stagedSummary,
+          stagedPatch,
+        };
+      }
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const readGitPaths = (names: ReadonlyArray<string>) =>
