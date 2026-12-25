@@ -114,8 +114,11 @@ export function makeArtifactSearchPage(
         WHERE version IS NOT NULL AND row_id<=${state.plans}
         ${indexed ? sql`AND index_status='indexing'` : sql``}
         ORDER BY row_id DESC LIMIT ${maxCandidates}`;
-      const commands = sql`SELECT row_id AS rid,0 AS body FROM artifact_commands
-        WHERE row_id<=${state.commands} ${indexed ? sql`AND indexed=0` : sql``}
+      const waitingForIndex = sql`(sanitizer_version=${sanitizerVersion} AND indexed=0)`;
+      const browsing = input.query === undefined;
+      const commands = sql`SELECT row_id AS rid,0 AS body${browsing ? sql`, updated_at, id` : sql``}
+        FROM artifact_commands
+        WHERE row_id<=${state.commands} ${indexed ? sql`AND ${waitingForIndex}` : sql``}
         ORDER BY row_id DESC LIMIT ${maxCandidates}`;
       const planIds = !indexed
         ? plans
@@ -151,13 +154,22 @@ export function makeArtifactSearchPage(
             ${input.projectId === undefined ? sql`` : sql`AND projects.project_id=${input.projectId}`}
           ORDER BY v.version DESC LIMIT 1
         ) ${planSource}`;
+      // Imports can arrive out of order. Sort the bounded IDs by time before
+      // opening source rows so browsing can stop after a page of visible results.
+      const commandCandidates = browsing
+        ? sql`SELECT * FROM (${commandIds}) ORDER BY updated_at DESC,id DESC LIMIT ${maxCandidates}`
+        : commandIds;
       const commandRows = sql`
-        WITH candidates AS MATERIALIZED (${commandIds})
+        WITH candidates AS NOT MATERIALIZED (${commandCandidates})
         SELECT ${search.commandFields},NULL AS hits,1 AS latest,${match(sql`v.command_words`)} AS direct,v.updated_at AS matched
         FROM candidates c CROSS JOIN artifact_commands v ON v.row_id=c.rid ${commandSource}
         WHERE v.sanitizer_version=${sanitizerVersion} AND ${visible} ${scope}
           AND (c.body=1 OR (${match(sql`(v.command_words || ' ' || v.request_words)`)}))
-        ORDER BY c.rid DESC LIMIT ${maxResults}`;
+        ${
+          browsing
+            ? sql`ORDER BY c.updated_at DESC,c.id DESC LIMIT ${Math.min(offset + limit + 1, maxResults)}`
+            : sql`ORDER BY c.rid DESC LIMIT ${maxResults}`
+        }`;
       const combined =
         input.kind === "command"
           ? commandRows
@@ -173,13 +185,19 @@ export function makeArtifactSearchPage(
       )
         return yield* expired;
       const page = offset ? rows.slice(1) : rows;
+      // Start from the two work queues. Otherwise SQLite walks every tool call in
+      // the project to discover that no commands need processing.
       const [pendingCommands] =
         input.kind === "artifact"
           ? []
           : yield* sql<{ pending: number; indexing: number }>`
+        WITH waiting AS MATERIALIZED (
+          SELECT row_id FROM artifact_commands
+          WHERE ${search.pending} ${fullText ? sql`OR ${waitingForIndex}` : sql``}
+        )
         SELECT count(*) FILTER (WHERE v.sanitizer_version<>${sanitizerVersion}) AS pending,count(*) AS indexing
-        FROM artifact_commands v ${commandSource}
-        WHERE (${search.pending} ${fullText ? sql`OR v.indexed=0` : sql``}) AND ${visible} ${scope}`;
+        FROM waiting w CROSS JOIN artifact_commands v ON v.row_id=w.row_id ${commandSource}
+        WHERE ${visible} ${scope}`;
       const [counts] =
         input.kind === "command"
           ? []
