@@ -2935,12 +2935,18 @@ export const make = Effect.gen(function* () {
       commitMessage?: string;
       includeBranch?: boolean;
       filePaths?: readonly string[];
+      stagedOnly?: boolean;
       settings: SourceControlTextGenerationSettings;
     }) {
       const customCommit = parseCustomCommitMessage(input.commitMessage ?? "");
-      const context = yield* gitCore.prepareCommitContext(input.cwd, input.filePaths, {
-        includePatch: customCommit === null,
-      });
+      const context = yield* gitCore.prepareCommitContext(
+        input.cwd,
+        input.stagedOnly ? undefined : input.filePaths,
+        {
+          includePatch: customCommit === null,
+          ...(input.stagedOnly ? { stagedOnly: true } : {}),
+        },
+      );
       if (!context) {
         return null;
       }
@@ -2995,6 +3001,7 @@ export const make = Effect.gen(function* () {
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
     expectedBranch?: string,
+    stagedOnly?: boolean,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -3027,6 +3034,7 @@ export const make = Effect.gen(function* () {
         branch,
         ...(commitMessage ? { commitMessage } : {}),
         ...(filePaths ? { filePaths } : {}),
+        ...(stagedOnly ? { stagedOnly: true } : {}),
         settings,
       });
     }
@@ -3089,10 +3097,14 @@ export const make = Effect.gen(function* () {
       .commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
         ...(expectedBranch !== undefined ? { expectedBranch } : {}),
-        stage: {
-          ...(filePaths ? { filePaths } : {}),
-          ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
-        },
+        ...(stagedOnly
+          ? {}
+          : {
+              stage: {
+                ...(filePaths ? { filePaths } : {}),
+                ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
+              },
+            }),
         ...(commitProgress ? { progress: commitProgress } : {}),
       })
       .pipe(Effect.catchTags({ GitNothingToCommitError: () => Effect.succeed(null) }));
@@ -4877,6 +4889,7 @@ export const make = Effect.gen(function* () {
     beforeCheckout: Effect.Effect<void, GitManagerServiceError>,
     commitMessage?: string,
     filePaths?: readonly string[],
+    stagedOnly?: boolean,
   ) {
     // A detached checkout is identified by its commit; an unborn one has neither.
     const readStartPoint = Effect.fn("GitManager.readStartPoint")(function* (
@@ -4895,6 +4908,7 @@ export const make = Effect.gen(function* () {
       branch,
       ...(commitMessage ? { commitMessage } : {}),
       ...(filePaths ? { filePaths } : {}),
+      ...(stagedOnly ? { stagedOnly: true } : {}),
       includeBranch: true,
       settings,
     });
@@ -5058,6 +5072,13 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+        if (input.stagedOnly && input.filePaths && input.filePaths.length > 0) {
+          return yield* new GitManagerError({
+            operation: "runStackedAction",
+            cwd: input.cwd,
+            detail: "Cannot combine stagedOnly with filePaths.",
+          });
+        }
         if (input.featureBranch) {
           yield* Ref.set(currentPhase, Option.some("branch"));
           yield* progress.emit({
@@ -5073,6 +5094,7 @@ export const make = Effect.gen(function* () {
             options?.beforeCheckout ?? Effect.void,
             input.commitMessage,
             input.filePaths,
+            input.stagedOnly,
           );
           branchStep = result.branchStep;
           commitMessageForStep = result.resolvedCommitMessage;
@@ -5108,10 +5130,19 @@ export const make = Effect.gen(function* () {
                   options?.progressReporter,
                   progress.actionId,
                   stepBranch,
+                  input.stagedOnly,
                 ),
               ),
             )
           : { status: "skipped_not_requested" as const };
+        if (input.stagedOnly && commitStep.status === "skipped_no_changes") {
+          return yield* new GitCommandError({
+            operation: "git.runStackedAction",
+            command: "git commit",
+            cwd: input.cwd,
+            detail: "No staged changes to commit.",
+          });
+        }
         return {
           branchStep,
           commitStep,

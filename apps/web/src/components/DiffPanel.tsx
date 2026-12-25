@@ -22,6 +22,7 @@ import {
   Columns2Icon,
   FlaskConicalOffIcon,
   FolderTreeIcon,
+  FolderGit2Icon,
   PilcrowIcon,
   Rows3Icon,
   TextWrapIcon,
@@ -32,6 +33,7 @@ import {
 import * as Schema from "effect/Schema";
 import { memo, type MouseEvent, useContext, useEffect, useRef, useState } from "react";
 import { useCodeViewFileReveal } from "./diffs/useCodeViewFileReveal";
+import { GitControlPanel } from "./GitControlPanel";
 import { useCodeViewScrollRestore } from "./diffs/useCodeViewScrollRestore";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { useOpenInPreferredEditor } from "../editorPreferences";
@@ -311,6 +313,7 @@ export default function DiffPanel({
     false,
     Schema.Boolean,
   );
+  const [gitControlOpen, setGitControlOpen] = useState(false);
   const [hideTestFiles, setHideTestFiles] = useHideTestFiles();
   const [baseRefQuery, setBaseRefQuery] = useState("");
   const [baseRefPickerOpen, setBaseRefPickerOpen] = useState(false);
@@ -359,6 +362,7 @@ export default function DiffPanel({
     availableEditors ?? [],
   );
   const getDiffFileContents = useAtomCommand(reviewEnvironment.diffFileContents);
+  const refreshGitStatus = useAtomCommand(vcsEnvironment.refreshStatus, { reportFailure: false });
   const atomRegistry = useContext(RegistryContext);
   const gitStatusScopeKey =
     activeThread !== null && activeThread !== undefined && activeCwd != null
@@ -1945,6 +1949,24 @@ export default function DiffPanel({
             <FolderTreeIcon className="size-3.5" />
           </SharedTooltipTrigger>
         )}
+        {isGitRepo && activeThread && gitCwd ? (
+          <SharedTooltipTrigger
+            render={
+              <Toggle
+                aria-label={
+                  gitControlOpen ? gt`Hide staging & worktrees` : gt`Show staging & worktrees`
+                }
+                variant="ghost"
+                size="sm"
+                pressed={gitControlOpen}
+                onPressedChange={(pressed) => setGitControlOpen(Boolean(pressed))}
+              />
+            }
+            label={gitControlOpen ? gt`Hide staging & worktrees` : gt`Show staging & worktrees`}
+          >
+            <FolderGit2Icon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
       </div>
     </>
   );
@@ -1974,6 +1996,24 @@ export default function DiffPanel({
       ) : (
         <>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            {gitControlOpen && isGitRepo && activeThread && gitCwd ? (
+              <GitControlPanel
+                key={`${activeThread.environmentId}:${gitCwd}`}
+                environmentId={activeThread.environmentId}
+                cwd={gitCwd}
+                threadId={activeThreadId ?? undefined}
+                projectId={activeProject?.id}
+                statusRevision={statusRevision}
+                onRefreshDiff={() => {
+                  if (activeThread && gitCwd) {
+                    void refreshGitStatus({
+                      environmentId: activeThread.environmentId,
+                      input: { cwd: gitCwd, omitResult: true },
+                    });
+                  }
+                }}
+              />
+            ) : null}
             {preview?.incomplete && (selectedPatchError || !isLoadingSelectedPatch) && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
                 {selectedPatchError

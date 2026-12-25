@@ -195,6 +195,7 @@ interface PendingDefaultBranchAction {
   commitMessage?: string;
   onConfirmed?: () => void;
   filePaths?: string[];
+  stagedOnly?: boolean;
 }
 
 interface RunGitActionWithToastInput {
@@ -206,6 +207,7 @@ interface RunGitActionWithToastInput {
   statusOverride?: VcsStatusResult | null;
   featureBranch?: boolean;
   filePaths?: string[];
+  stagedOnly?: boolean;
 }
 
 interface InlineGitActionSuccess {
@@ -1256,6 +1258,7 @@ function CheckoutGitActionsControl({
     statusOverride,
     featureBranch = false,
     filePaths,
+    stagedOnly,
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
@@ -1291,6 +1294,7 @@ function CheckoutGitActionsControl({
         ...(commitMessage ? { commitMessage } : {}),
         ...(onConfirmed ? { onConfirmed } : {}),
         ...(filePaths ? { filePaths } : {}),
+        ...(stagedOnly ? { stagedOnly: true } : {}),
       });
       return false;
     }
@@ -1311,6 +1315,7 @@ function CheckoutGitActionsControl({
       ...(featureBranch ? { featureBranch } : {}),
       ...(expectedBranch !== undefined ? { expectedBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
+      ...(stagedOnly ? { stagedOnly: true } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
       onProgress: (event) => {
@@ -1390,7 +1395,7 @@ function CheckoutGitActionsControl({
     if (!pendingDefaultBranchAction || !canWriteSourceControl) return;
     if (featureBranch && (!canCreateFeatureBranch || featureBranchUnavailableReason !== null))
       return;
-    const { action, branchName, commitMessage, onConfirmed, filePaths } =
+    const { action, branchName, commitMessage, onConfirmed, filePaths, stagedOnly } =
       pendingDefaultBranchAction;
     setPendingDefaultBranchAction(null);
     void runGitActionWithToast({
@@ -1398,6 +1403,7 @@ function CheckoutGitActionsControl({
       ...(commitMessage ? { commitMessage } : {}),
       ...(onConfirmed ? { onConfirmed } : {}),
       ...(filePaths ? { filePaths } : {}),
+      ...(stagedOnly ? { stagedOnly: true } : {}),
       featureBranch,
       skipDefaultBranchPrompt: true,
       expectedBranch: branchName,

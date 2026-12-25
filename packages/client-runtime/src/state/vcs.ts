@@ -492,6 +492,26 @@ export function createVcsEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: invalidateRefs,
     }),
+    getStagingStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:get-staging-status",
+      tag: WS_METHODS.gitGetStagingStatus,
+    }),
+    stageFiles: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:stage-files",
+      tag: WS_METHODS.gitStageFiles,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+    }),
+    unstageFiles: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:unstage-files",
+      tag: WS_METHODS.gitUnstageFiles,
+      scheduler: vcsCommandScheduler,
+      concurrency: vcsCommandConcurrency,
+    }),
+    listWorktrees: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vcs:list-worktrees",
+      tag: WS_METHODS.gitListWorktrees,
+    }),
   };
 }
 

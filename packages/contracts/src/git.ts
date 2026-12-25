@@ -143,6 +143,7 @@ export const GitRunStackedActionInput = Schema.Struct({
   /** The branch the user confirmed; the action fails if the checkout has moved off it. */
   expectedBranch: Schema.optional(GitRefName),
   filePaths: Schema.optional(Schema.Array(GitFilePath).check(Schema.isMinLength(1))),
+  stagedOnly: Schema.optional(Schema.Boolean),
   threadId: Schema.optional(ThreadId),
   projectId: Schema.optional(ProjectId),
 });
@@ -552,3 +553,65 @@ export const GitActionProgressEvent = Schema.Union([
   GitActionFailedEvent,
 ]);
 export type GitActionProgressEvent = typeof GitActionProgressEvent.Type;
+
+export const GitStagingFileState = Schema.Literals(["staged", "unstaged", "partial", "untracked"]);
+export type GitStagingFileState = typeof GitStagingFileState.Type;
+
+export const GitStagingFile = Schema.Struct({
+  path: GitFilePath,
+  previousPath: Schema.optional(GitFilePath),
+  state: GitStagingFileState,
+  indexStatus: Schema.String,
+  workTreeStatus: Schema.String,
+});
+export type GitStagingFile = typeof GitStagingFile.Type;
+
+export const GitStagingStatusInput = Schema.Struct({
+  cwd: NonBlankString,
+});
+export type GitStagingStatusInput = typeof GitStagingStatusInput.Type;
+
+export const GitStagingStatusResult = Schema.Struct({
+  isRepo: Schema.Boolean,
+  rootPath: Schema.NullOr(GitFilePath),
+  files: Schema.Array(GitStagingFile),
+  stagedCount: NonNegativeInt,
+  unstagedCount: NonNegativeInt,
+});
+export type GitStagingStatusResult = typeof GitStagingStatusResult.Type;
+
+export const GitStageFilesInput = Schema.Struct({
+  cwd: NonBlankString,
+  paths: Schema.Array(GitFilePath).check(Schema.isMinLength(1)),
+});
+export type GitStageFilesInput = typeof GitStageFilesInput.Type;
+
+export const GitUnstageFilesInput = Schema.Struct({
+  cwd: NonBlankString,
+  paths: Schema.Array(GitFilePath).check(Schema.isMinLength(1)),
+});
+export type GitUnstageFilesInput = typeof GitUnstageFilesInput.Type;
+
+export const GitWorktreeInfo = Schema.Struct({
+  path: NonBlankString,
+  headSha: Schema.NullOr(TrimmedNonEmptyStringSchema),
+  branch: Schema.NullOr(GitRefName),
+  isMain: Schema.Boolean,
+  isCurrent: Schema.Boolean,
+  isDetached: Schema.Boolean,
+  isLocked: Schema.Boolean,
+  isPrunable: Schema.Boolean,
+  isDirty: Schema.Boolean,
+});
+export type GitWorktreeInfo = typeof GitWorktreeInfo.Type;
+
+export const GitListWorktreesInput = Schema.Struct({
+  cwd: NonBlankString,
+});
+export type GitListWorktreesInput = typeof GitListWorktreesInput.Type;
+
+export const GitListWorktreesResult = Schema.Struct({
+  isRepo: Schema.Boolean,
+  worktrees: Schema.Array(GitWorktreeInfo),
+});
+export type GitListWorktreesResult = typeof GitListWorktreesResult.Type;

@@ -27,6 +27,7 @@ import {
   useThreadGit,
 } from "./threadGit.ts";
 import { statusSummary } from "./useThreadGitMenu.ts";
+import { GitStagingAndWorktreesSection } from "./GitStagingAndWorktreesSection.tsx";
 
 const ITEM_ICONS: Record<GitActionMenuItem["icon"], string> = {
   commit: "checkmark.circle",
@@ -64,6 +65,7 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
   const busy = git.operationLabel !== null;
   const isRepo = status?.isRepo ?? true;
   const [refreshing, setRefreshing] = useState(false);
+  const [stagingRefreshTick, setStagingRefreshTick] = useState(0);
 
   const items = (
     isRepo ? buildMenuItems(status, busy, status?.hasPrimaryRemote ?? false, m) : []
@@ -129,6 +131,7 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
     if (target === null || refreshing) return;
     setRefreshing(true);
     await refreshThreadGitStatus(target);
+    setStagingRefreshTick((tick) => tick + 1);
     setRefreshing(false);
   };
 
@@ -227,6 +230,30 @@ export function GitOverviewScreen(props?: { readonly inspector?: GitOverviewInsp
             onPress={() => openFromInspector(() => navigation.push("GitBranches", threadRef))}
           />
         </GroupedSection>
+        {isRepo && target !== null ? (
+          <GitStagingAndWorktreesSection
+            key={`${target.environmentId}:${target.cwd}`}
+            environmentId={target.environmentId}
+            cwd={target.cwd}
+            canWrite={git.canWrite}
+            busy={busy}
+            refreshToken={status}
+            refreshTick={stagingRefreshTick}
+            onCommitStaged={async () => {
+              await runThreadGitActionWithPrompt(
+                navigation,
+                { ...git, target },
+                {
+                  action: "commit",
+                  stagedOnly: true,
+                },
+              );
+            }}
+            onRefreshStatus={() => {
+              void refreshThreadGitStatus(target);
+            }}
+          />
+        ) : null}
         {worktreePath === null ? null : (
           <GroupedSection key="worktree" title={m(msg("Worktree"))}>
             <View layout={{ paddingLeft: 18, paddingRight: 18, paddingTop: 14, paddingBottom: 14 }}>

@@ -93,6 +93,10 @@ export class GitWorkflowService extends Context.Service<
       input: GitRunStackedActionInput,
       options?: GitManager.GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    readonly withActionLease: <A, E>(
+      cwd: string,
+      effect: Effect.Effect<A, E>,
+    ) => Effect.Effect<A, E | GitCommandError>;
     readonly resolvePullRequest: (
       input: GitPullRequestRefInput,
     ) => Effect.Effect<GitResolvePullRequestResult, GitManagerServiceError>;
@@ -510,6 +514,25 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
           ),
         ),
       );
+    }),
+    withActionLease: Effect.fn("GitWorkflowService.withActionLease")(function* <A, E>(
+      cwd: string,
+      effect: Effect.Effect<A, E>,
+    ) {
+      const handle = yield* ensureGit("GitWorkflowService.withActionLease", cwd).pipe(
+        Effect.mapError(
+          (error) =>
+            new GitCommandError({
+              operation: "GitWorkflowService.withActionLease",
+              command: "git",
+              cwd,
+              detail: error.message,
+              cause: error,
+            }),
+        ),
+      );
+      const root = yield* checkoutRoot(handle.repository.rootPath);
+      return yield* withGitActionLease(root, () => effect);
     }),
     resolvePullRequest: routeGitManager(
       "GitWorkflowService.resolvePullRequest",
