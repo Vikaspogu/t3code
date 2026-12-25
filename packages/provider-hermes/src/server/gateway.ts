@@ -608,23 +608,89 @@ export class HermesSessionStore {
         PRIMARY KEY (input_id, prompt_id)
       );
       CREATE TABLE IF NOT EXISTS hermes_pending_images (
-        input_id TEXT PRIMARY KEY REFERENCES hermes_text_turns(input_id),
+        input_id TEXT NOT NULL REFERENCES hermes_text_turns(input_id),
+        ordinal INTEGER NOT NULL DEFAULT 0,
         session_id TEXT NOT NULL,
-        attachment_id TEXT NOT NULL UNIQUE,
+        attachment_id TEXT NOT NULL,
         filename TEXT NOT NULL,
         content_base64 TEXT NOT NULL,
         mime TEXT NOT NULL,
         upload_claimed INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (input_id, attachment_id),
+        UNIQUE (input_id, ordinal)
       );
       CREATE TABLE IF NOT EXISTS hermes_attached_images (
-        input_id TEXT PRIMARY KEY REFERENCES hermes_text_turns(input_id),
-        attachment_id TEXT NOT NULL UNIQUE,
+        input_id TEXT NOT NULL REFERENCES hermes_text_turns(input_id),
+        ordinal INTEGER NOT NULL DEFAULT 0,
+        attachment_id TEXT NOT NULL,
         path TEXT NOT NULL,
         mime TEXT NOT NULL,
-        bytes INTEGER NOT NULL
+        bytes INTEGER NOT NULL,
+        PRIMARY KEY (input_id, attachment_id),
+        UNIQUE (input_id, ordinal)
       );
     `);
+    this.migrateImageTables();
+  }
+
+  private tableHasColumn(
+    table: "hermes_pending_images" | "hermes_attached_images",
+    column: string,
+  ): boolean {
+    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>;
+    return rows.some((row) => row.name === column);
+  }
+
+  private migrateImageTables(): void {
+    this.transaction(() => {
+      const pendingHasOrdinal = this.tableHasColumn("hermes_pending_images", "ordinal");
+      const attachedHasOrdinal = this.tableHasColumn("hermes_attached_images", "ordinal");
+      if (pendingHasOrdinal && attachedHasOrdinal) return;
+      if (!pendingHasOrdinal) {
+        this.db.exec(`
+          CREATE TABLE hermes_pending_images_v2 (
+            input_id TEXT NOT NULL REFERENCES hermes_text_turns(input_id),
+            ordinal INTEGER NOT NULL DEFAULT 0,
+            session_id TEXT NOT NULL,
+            attachment_id TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            content_base64 TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            upload_claimed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (input_id, attachment_id),
+            UNIQUE (input_id, ordinal)
+          );
+          INSERT INTO hermes_pending_images_v2
+            (input_id, ordinal, session_id, attachment_id, filename, content_base64, mime, upload_claimed, created_at)
+          SELECT input_id, 0, session_id, attachment_id, filename, content_base64, mime, upload_claimed, created_at
+          FROM hermes_pending_images;
+          DROP TABLE hermes_pending_images;
+          ALTER TABLE hermes_pending_images_v2 RENAME TO hermes_pending_images;
+        `);
+      }
+      if (!attachedHasOrdinal) {
+        this.db.exec(`
+          CREATE TABLE hermes_attached_images_v2 (
+            input_id TEXT NOT NULL REFERENCES hermes_text_turns(input_id),
+            ordinal INTEGER NOT NULL DEFAULT 0,
+            attachment_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            PRIMARY KEY (input_id, attachment_id),
+            UNIQUE (input_id, ordinal)
+          );
+          INSERT INTO hermes_attached_images_v2
+            (input_id, ordinal, attachment_id, path, mime, bytes)
+          SELECT input_id, 0, attachment_id, path, mime, bytes
+          FROM hermes_attached_images;
+          DROP TABLE hermes_attached_images;
+          ALTER TABLE hermes_attached_images_v2 RENAME TO hermes_attached_images;
+        `);
+      }
+    });
   }
 
   reserve(input: Omit<HermesThreadRecord, "requestId" | "sessionId">): HermesThreadRecord {
@@ -883,6 +949,9 @@ export class HermesSessionStore {
       readonly attemptId: string;
       readonly text: string;
       readonly image?: Omit<HermesPendingImage, "inputId" | "sessionId" | "uploadClaimed">;
+      readonly images?: ReadonlyArray<
+        Omit<HermesPendingImage, "inputId" | "sessionId" | "uploadClaimed">
+      >;
     },
   ): {
     readonly session_id: string;
@@ -900,23 +969,27 @@ export class HermesSessionStore {
       authorityEpoch,
       text,
       image,
+      images,
     } = input;
+    const turnImages = images ?? (image ? [image] : []);
 
-    // Keep the legacy string encoding for text-only turns. Retain the image digest after staging bytes are gone.
+    // Keep the legacy string encoding for text-only turns. Retain image digests after staging bytes are gone.
     const textJson = JSON.stringify(
-      image
+      turnImages.length > 0
         ? [
             text,
-            NodeCrypto.createHash("sha256")
-              .update(
-                JSON.stringify([
-                  image.attachmentId,
-                  image.filename,
-                  image.mime,
-                  image.contentBase64,
-                ]),
-              )
-              .digest("hex"),
+            ...turnImages.map((turnImage) =>
+              NodeCrypto.createHash("sha256")
+                .update(
+                  JSON.stringify([
+                    turnImage.attachmentId,
+                    turnImage.filename,
+                    turnImage.mime,
+                    turnImage.contentBase64,
+                  ]),
+                )
+                .digest("hex"),
+            ),
           ]
         : text,
     );
@@ -1015,12 +1088,17 @@ export class HermesSessionStore {
           "Hermes turn has a different input or identity, or an earlier turn is unresolved",
         );
       }
-      if (image && inserted.changes === 1) {
-        this.reservePendingImage({
-          inputId: row.input_id,
-          sessionId,
-          ...image,
-        });
+      if (turnImages.length > 0 && inserted.changes === 1) {
+        for (const [ordinal, turnImage] of turnImages.entries()) {
+          this.reservePendingImage(
+            {
+              inputId: row.input_id,
+              sessionId,
+              ...turnImage,
+            },
+            ordinal,
+          );
+        }
       }
       return { session_id: sessionId, input_id: row.input_id, text };
     });
@@ -1055,20 +1133,26 @@ export class HermesSessionStore {
     if (!row || typeof row.input_id !== "string") return null;
     const stored: unknown = JSON.parse(row.text_json);
     const text: unknown = Array.isArray(stored) ? stored[0] : stored;
-    if (
-      Array.isArray(stored) &&
-      !this.getAttachedImage(row.input_id) &&
-      !this.getPendingImage(row.input_id)
-    ) {
-      throw new Error("Hermes turn is missing its durable image record");
+    if (Array.isArray(stored)) {
+      const expectedImageCount = stored.length - 1;
+      const attached = this.getAttachedImages(row.input_id);
+      const pending = this.getPendingImages(row.input_id);
+      if (expectedImageCount < 1 || attached.length + pending.length !== expectedImageCount) {
+        throw new Error("Hermes turn is missing its durable image record");
+      }
     }
     return typeof text === "string"
       ? { session_id: row.session_id, input_id: row.input_id, text }
       : null;
   }
 
-  reservePendingImage(input: Omit<HermesPendingImage, "uploadClaimed">): HermesPendingImage {
-    const existing = this.getPendingImage(input.inputId);
+  reservePendingImage(
+    input: Omit<HermesPendingImage, "uploadClaimed">,
+    ordinal = 0,
+  ): HermesPendingImage {
+    const existing = this.getPendingImages(input.inputId).find(
+      (image) => image.attachmentId === input.attachmentId,
+    );
     if (existing) {
       if (
         existing.sessionId !== input.sessionId ||
@@ -1084,12 +1168,13 @@ export class HermesSessionStore {
     this.db
       .prepare(
         `INSERT INTO hermes_pending_images
-         (input_id, session_id, attachment_id, filename, content_base64, mime)
-         SELECT ?, ?, ?, ?, ?, ? FROM hermes_text_turns
+         (input_id, ordinal, session_id, attachment_id, filename, content_base64, mime)
+         SELECT ?, ?, ?, ?, ?, ?, ? FROM hermes_text_turns
          WHERE input_id = ? AND session_id = ?`,
       )
       .run(
         input.inputId,
+        ordinal,
         input.sessionId,
         input.attachmentId,
         input.filename,
@@ -1098,57 +1183,80 @@ export class HermesSessionStore {
         input.inputId,
         input.sessionId,
       );
-    const stored = this.getPendingImage(input.inputId);
+    const stored = this.getPendingImages(input.inputId).find(
+      (image) => image.attachmentId === input.attachmentId,
+    );
     if (!stored) throw new Error("Hermes image does not match the durable session");
     return stored;
   }
 
-  claimPendingImage(inputId: string): void {
-    const result = this.db
-      .prepare(
-        `UPDATE hermes_pending_images
-         SET upload_claimed = 1, content_base64 = ''
-         WHERE input_id = ? AND upload_claimed = 0 AND content_base64 <> ''`,
-      )
-      .run(inputId);
+  claimPendingImage(inputId: string, attachmentId?: string): void {
+    const result =
+      attachmentId === undefined
+        ? this.db
+            .prepare(
+              `UPDATE hermes_pending_images
+               SET upload_claimed = 1, content_base64 = ''
+               WHERE input_id = ? AND upload_claimed = 0 AND content_base64 <> ''`,
+            )
+            .run(inputId)
+        : this.db
+            .prepare(
+              `UPDATE hermes_pending_images
+               SET upload_claimed = 1, content_base64 = ''
+               WHERE input_id = ? AND attachment_id = ? AND upload_claimed = 0 AND content_base64 <> ''`,
+            )
+            .run(inputId, attachmentId);
     if (result.changes !== 1) {
       throw new Error("Hermes image upload was already claimed or has no durable bytes");
     }
   }
 
-  getPendingImage(inputId: string): HermesPendingImage | null {
-    const row = this.db
+  getPendingImages(inputId: string): ReadonlyArray<HermesPendingImage> {
+    const rows = this.db
       .prepare(
         `SELECT input_id, session_id, attachment_id, filename, content_base64, mime, upload_claimed
-         FROM hermes_pending_images WHERE input_id = ?`,
+         FROM hermes_pending_images WHERE input_id = ? ORDER BY ordinal ASC`,
       )
-      .get(inputId) as Record<string, unknown> | undefined;
-    return row
-      ? {
-          inputId: String(row.input_id),
-          sessionId: String(row.session_id),
-          attachmentId: String(row.attachment_id),
-          filename: String(row.filename),
-          contentBase64: String(row.content_base64),
-          mime: String(row.mime) as HermesPendingImage["mime"],
-          uploadClaimed: Number(row.upload_claimed) === 1,
-        }
-      : null;
+      .all(inputId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      inputId: String(row.input_id),
+      sessionId: String(row.session_id),
+      attachmentId: String(row.attachment_id),
+      filename: String(row.filename),
+      contentBase64: String(row.content_base64),
+      mime: String(row.mime) as HermesPendingImage["mime"],
+      uploadClaimed: Number(row.upload_claimed) === 1,
+    }));
+  }
+
+  getPendingImage(inputId: string): HermesPendingImage | null {
+    return this.getPendingImages(inputId)[0] ?? null;
   }
 
   recordAttachedImage(input: HermesAttachedImage): HermesAttachedImage {
-    const pending = this.getPendingImage(input.inputId);
-    if (!pending || pending.attachmentId !== input.attachmentId) {
+    const pendingRow = this.db
+      .prepare(
+        `SELECT ordinal, attachment_id FROM hermes_pending_images
+         WHERE input_id = ? AND attachment_id = ?`,
+      )
+      .get(input.inputId, input.attachmentId) as
+      | { ordinal?: unknown; attachment_id?: unknown }
+      | undefined;
+    if (!pendingRow || pendingRow.attachment_id !== input.attachmentId) {
       throw new Error("Hermes attached image has no matching durable payload");
     }
+    const ordinal = Number(pendingRow.ordinal ?? 0);
     return this.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO hermes_attached_images (input_id, attachment_id, path, mime, bytes)
-           VALUES (?, ?, ?, ?, ?) ON CONFLICT (input_id) DO NOTHING`,
+          `INSERT INTO hermes_attached_images (input_id, ordinal, attachment_id, path, mime, bytes)
+           VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (input_id, attachment_id) DO NOTHING`,
         )
-        .run(input.inputId, input.attachmentId, input.path, input.mime, input.bytes);
-      const stored = this.getAttachedImage(input.inputId);
+        .run(input.inputId, ordinal, input.attachmentId, input.path, input.mime, input.bytes);
+      const stored = this.getAttachedImages(input.inputId).find(
+        (image) => image.attachmentId === input.attachmentId,
+      );
       if (
         !stored ||
         stored.attachmentId !== input.attachmentId ||
@@ -1158,27 +1266,34 @@ export class HermesSessionStore {
       ) {
         throw new Error("Hermes attached image identity is ambiguous");
       }
-      this.db.prepare("DELETE FROM hermes_pending_images WHERE input_id = ?").run(input.inputId);
+      this.db
+        .prepare("DELETE FROM hermes_pending_images WHERE input_id = ? AND attachment_id = ?")
+        .run(input.inputId, input.attachmentId);
       return stored;
     });
   }
 
-  getAttachedImage(inputId: string): HermesAttachedImage | null {
-    const row = this.db
+  getAttachedImages(inputId: string): ReadonlyArray<HermesAttachedImage> {
+    const orderClause = this.tableHasColumn("hermes_attached_images", "ordinal")
+      ? " ORDER BY ordinal ASC"
+      : "";
+    const rows = this.db
       .prepare(
         `SELECT input_id, attachment_id, path, mime, bytes
-         FROM hermes_attached_images WHERE input_id = ?`,
+         FROM hermes_attached_images WHERE input_id = ?${orderClause}`,
       )
-      .get(inputId) as Record<string, unknown> | undefined;
-    return row
-      ? {
-          inputId: String(row.input_id),
-          attachmentId: String(row.attachment_id),
-          path: String(row.path),
-          mime: String(row.mime) as HermesAttachedImage["mime"],
-          bytes: Number(row.bytes),
-        }
-      : null;
+      .all(inputId) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      inputId: String(row.input_id),
+      attachmentId: String(row.attachment_id),
+      path: String(row.path),
+      mime: String(row.mime) as HermesAttachedImage["mime"],
+      bytes: Number(row.bytes),
+    }));
+  }
+
+  getAttachedImage(inputId: string): HermesAttachedImage | null {
+    return this.getAttachedImages(inputId)[0] ?? null;
   }
 
   clearPendingImage(inputId: string): void {

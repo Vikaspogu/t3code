@@ -12,6 +12,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
+  type ChatAttachment,
   type CheckpointId,
   type MessageId,
   type OrchestrationV2DomainEvent,
@@ -107,6 +108,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
+  ATTACHMENT_REJECTION_FAILURE_CODES,
   ContextHandoffBackgroundWorkError,
   knownProviderFailureMessage,
   makeProviderFailure,
@@ -321,9 +323,66 @@ const PROMPT_REFUSAL_TAGS = [
   "ClaudeMcpRegistrationTimeoutError",
 ] as const;
 
+const isProviderAdapterAttachmentRejection = (error: unknown): boolean =>
+  isProviderAdapterProtocolError(error) &&
+  error.reason !== undefined &&
+  ATTACHMENT_REJECTION_FAILURE_CODES.has(error.reason);
+
+const collectAttachmentRejectedRunIds = (input: {
+  readonly history: ReadonlyArray<
+    | OrchestrationV2TurnItem
+    | {
+        readonly unread: true;
+      }
+  >;
+  readonly runsById: ReadonlyMap<OrchestrationV2Run["id"], OrchestrationV2Run>;
+  readonly providerDriverByThreadId: ReadonlyMap<
+    OrchestrationV2ProviderThread["id"],
+    OrchestrationV2ProviderThread["driver"]
+  >;
+  readonly targetDriver: OrchestrationV2ProviderThread["driver"];
+  readonly candidateRunIds: ReadonlySet<OrchestrationV2Run["id"]>;
+}): ReadonlySet<OrchestrationV2Run["id"]> => {
+  const rejected = new Set<OrchestrationV2Run["id"]>();
+  for (const item of input.history) {
+    if (
+      !("type" in item) ||
+      item.type !== "error" ||
+      item.runId === null ||
+      item.failure.code == null ||
+      !ATTACHMENT_REJECTION_FAILURE_CODES.has(item.failure.code)
+    ) {
+      continue;
+    }
+    const code = item.failure.code;
+    const appliesToTarget =
+      code === "attachment_unreadable" ||
+      (() => {
+        const sourceThreadId =
+          item.providerThreadId ?? input.runsById.get(item.runId)?.providerThreadId ?? null;
+        const sourceDriver =
+          sourceThreadId === null ? undefined : input.providerDriverByThreadId.get(sourceThreadId);
+        return sourceDriver === undefined || sourceDriver === input.targetDriver;
+      })();
+    if (!appliesToTarget) continue;
+    rejected.add(item.runId);
+    const errorOrdinal = input.runsById.get(item.runId)?.ordinal;
+    if (errorOrdinal !== undefined) {
+      for (const candidateRunId of input.candidateRunIds) {
+        const candidateOrdinal = input.runsById.get(candidateRunId)?.ordinal;
+        if (candidateOrdinal !== undefined && candidateOrdinal < errorOrdinal) {
+          rejected.add(candidateRunId);
+        }
+      }
+    }
+  }
+  return rejected;
+};
+
 const refusedBeforePrompt = (error: unknown): boolean =>
   PROMPT_REFUSAL_TAGS.some((tag) => Predicate.isTagged(error, tag)) ||
   (isProviderAdapterTurnStartError(error) && error.refusedBeforePrompt === true) ||
+  isProviderAdapterAttachmentRejection(error) ||
   (isProviderAdapterProtocolError(error) &&
     error.driver === CLAUDE_PROVIDER &&
     error.detail === CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL) ||
@@ -2290,10 +2349,26 @@ export const layer: Layer.Layer<
             if (message !== undefined && isSlashCommandMessage(message)) continue;
             lastPromptOrdinal = Math.max(lastPromptOrdinal, source.ordinal);
           }
+          const providerDriverByThreadId = new Map(
+            projection.providerThreads.map((candidate) => [candidate.id, candidate.driver]),
+          );
+          const candidateRunIds = new Set(
+            missedRuns
+              .filter((source) => source.ordinal > lastPromptOrdinal)
+              .map((source) => source.id),
+          );
+          const attachmentRejectedRunIds = collectAttachmentRejectedRunIds({
+            history: missedHistory,
+            runsById,
+            providerDriverByThreadId,
+            targetDriver: providerThread.driver,
+            candidateRunIds,
+          });
           const attachments = missedHistory.flatMap((item) =>
             "type" in item &&
             item.type === "user_message" &&
             item.runId !== null &&
+            !attachmentRejectedRunIds.has(item.runId) &&
             (runsById.get(item.runId)?.ordinal ?? 0) > lastPromptOrdinal
               ? item.attachments
               : [],
@@ -3057,22 +3132,42 @@ export const layer: Layer.Layer<
             .map((source) => source.id);
         }),
       );
-      const handedOffAttachments =
+      const unansweredHistory =
         unansweredRunIds.size === 0
           ? []
-          : (yield* projectionStore.getTurnStartHistory(input.threadId, [...unansweredRunIds]))
-              .filter(
-                (item) =>
-                  item.type === "user_message" &&
-                  item.runId !== null &&
-                  unansweredRunIds.has(item.runId),
-              )
-              .flatMap((item) => (item.type === "user_message" ? item.attachments : []));
-      const pendingAttachments = (retry: typeof retryHandoff) =>
-        [...retry.attachments, ...handedOffAttachments].filter(
+          : yield* projectionStore.getTurnStartHistory(input.threadId, [...unansweredRunIds]);
+      const providerDriverByThreadId = new Map(
+        projection.providerThreads.map((candidate) => [candidate.id, candidate.driver]),
+      );
+      const deliveryRunsById = new Map(deliveryRuns.map((source) => [source.id, source]));
+      const attachmentRejectedUnansweredRunIds = collectAttachmentRejectedRunIds({
+        history: unansweredHistory,
+        runsById: deliveryRunsById,
+        providerDriverByThreadId,
+        targetDriver: session.driver,
+        candidateRunIds: unansweredRunIds,
+      });
+      const handedOffAttachments = unansweredHistory
+        .filter(
+          (item) =>
+            item.type === "user_message" &&
+            item.runId !== null &&
+            unansweredRunIds.has(item.runId) &&
+            !attachmentRejectedUnansweredRunIds.has(item.runId),
+        )
+        .flatMap((item) => (item.type === "user_message" ? item.attachments : []));
+      const pendingAttachments = (
+        retry: typeof retryHandoff,
+        currentAttachments: ReadonlyArray<ChatAttachment>,
+      ) => {
+        const deduped = [...retry.attachments, ...handedOffAttachments].filter(
           (attachment, index, all) =>
-            all.findIndex((other) => other.id === attachment.id) === index,
+            all.findIndex((other) => other.id === attachment.id) === index &&
+            !currentAttachments.some((current) => current.id === attachment.id),
         );
+        if (deduped.length === 0) return [];
+        return session.filterCarriedAttachments?.(deduped) ?? deduped;
+      };
       const sideChatHandoffForThread = (targetThread: OrchestrationV2ProviderThread) => {
         if (run.freshContext === true) return undefined;
         if (sideChatHandoff !== undefined) return sideChatHandoff;
@@ -3093,7 +3188,7 @@ export const layer: Layer.Layer<
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
-        pendingAttachments(retryHandoff).length > 0 ||
+        pendingAttachments(retryHandoff, promptAttachments).length > 0 ||
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
         noteContinuation;
@@ -3412,10 +3507,7 @@ export const layer: Layer.Layer<
           const missedAttachments =
             compact || slashCommand
               ? []
-              : pendingAttachments(retryHandoff).filter(
-                  (missed) =>
-                    !turnInput.message.attachments.some((current) => current.id === missed.id),
-                );
+              : pendingAttachments(retryHandoff, turnInput.message.attachments);
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.

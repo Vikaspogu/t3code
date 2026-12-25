@@ -19,8 +19,12 @@ import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 
 import * as IdAllocator from "./IdAllocator.ts";
-import type { ProviderAdapterFailureReason } from "./ProviderAdapter.ts";
+import {
+  ProviderAdapterProtocolError,
+  type ProviderAdapterFailureReason,
+} from "./ProviderAdapter.ts";
 import * as Schema from "effect/Schema";
+const isProviderAdapterProtocolError = Schema.is(ProviderAdapterProtocolError);
 
 export class ContextHandoffBudgetError extends Schema.TaggedError<ContextHandoffBudgetError>()(
   "ContextHandoffBudgetError",
@@ -104,7 +108,45 @@ const CODEX_PERMISSION_PROFILE_REJECTION =
 const PROVIDER_FAILURE_REASONS: Record<ProviderAdapterFailureReason, string> = {
   previous_turn_active: "the previous turn is still running",
   attachment_unreadable: "an attachment could not be read",
+  unsupported_attachment: "one or more attachments are not supported by this provider",
+  too_many_attachments: "this message has more attachments than the provider allows per turn",
+  attachment_too_large: "an attachment exceeds the provider's size limit",
 };
+
+/**
+ * Structured failure codes indicating a turn was rejected because its attachments are invalid or
+ * unsupported by the provider, so replaying them on subsequent turns will fail again.
+ */
+export const ATTACHMENT_REJECTION_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "unsupported_attachment",
+  "too_many_attachments",
+  "attachment_too_large",
+  "attachment_unreadable",
+]);
+
+function attachmentRejectionMessage(
+  reason:
+    | "unsupported_attachment"
+    | "too_many_attachments"
+    | "attachment_too_large"
+    | "attachment_unreadable",
+  driver: unknown,
+): string {
+  switch (reason) {
+    case "unsupported_attachment":
+      return driver === "hermes"
+        ? "Hermes only supports PNG, JPEG, GIF, and WebP image attachments. Remove the unsupported attachment or switch providers, then send your message again."
+        : "This provider does not support one or more of the attached files. Remove the unsupported attachment or switch providers, then send your message again.";
+    case "too_many_attachments":
+      return driver === "hermes"
+        ? "Hermes accepts up to 10 image attachments per turn. Send fewer images at once."
+        : "This message has more attachments than the provider allows per turn. Send fewer attachments at once.";
+    case "attachment_too_large":
+      return "An attached file exceeds the provider's size limit. Use a smaller file and try again.";
+    case "attachment_unreadable":
+      return "An attached file could not be read. Re-attach the file and send your message again.";
+  }
+}
 
 /**
  * Failure codes of a provider process that ended by itself. The Claude SDK names the first two;
@@ -124,6 +166,9 @@ export const PROVIDER_PROCESS_EXIT_CODES: ReadonlySet<string> = new Set([
 function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
+  readonly code?: string;
+  readonly failureClass?: OrchestrationV2ProviderFailureClass;
+  readonly retryable?: boolean;
   readonly processExited?: true;
 } {
   const seen = new Set<unknown>();
@@ -243,6 +288,21 @@ function curatedCauseMessages(cause: unknown): {
         case "ProviderAdapterProtocolError": {
           const typedReason = (cause as Record<string, unknown>).reason;
           if (
+            isProviderAdapterProtocolError(cause) &&
+            (typedReason === "unsupported_attachment" ||
+              typedReason === "too_many_attachments" ||
+              typedReason === "attachment_too_large" ||
+              typedReason === "attachment_unreadable")
+          ) {
+            return {
+              known: attachmentRejectionMessage(typedReason, cause.driver),
+              category: categoryMessage(),
+              code: typedReason,
+              failureClass: "validation_error",
+              retryable: false,
+            };
+          }
+          if (
             category !== undefined &&
             typeof typedReason === "string" &&
             Object.hasOwn(PROVIDER_FAILURE_REASONS, typedReason)
@@ -261,7 +321,10 @@ function curatedCauseMessages(cause: unknown): {
       break;
     }
   }
-  return { known: undefined, category: categoryMessage() };
+  return {
+    known: undefined,
+    category: categoryMessage(),
+  };
 }
 
 // Only the structured status; stderr and the spawner cause can carry provider output.
@@ -364,19 +427,34 @@ export function makeProviderFailure(input: {
     ? REQUEST_TOO_LARGE_MESSAGE
     : (input.message ?? curated.known ?? curated.category ?? DEFAULT_PROVIDER_FAILURE_MESSAGE);
   const message = boundedText(rawMessage, MAX_PROVIDER_FAILURE_MESSAGE_LENGTH);
+  const rawCauseCode = stringField(input.cause, "code");
+  const normalizedCauseCode =
+    rawCauseCode === undefined
+      ? undefined
+      : boundedText(rawCauseCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || undefined;
+  const trustedCauseCode =
+    normalizedCauseCode !== undefined && ATTACHMENT_REJECTION_FAILURE_CODES.has(normalizedCauseCode)
+      ? undefined
+      : normalizedCauseCode;
   const rawCode =
+    curated.code ??
     input.code ??
-    stringField(input.cause, "code") ??
+    trustedCauseCode ??
     (curated.processExited ? "process_exited" : null);
   const code =
     rawCode === null ? null : boundedText(rawCode, MAX_PROVIDER_FAILURE_CODE_LENGTH) || null;
   const verificationUrl = Option.getOrUndefined(decodeVerificationUrl(input.verificationUrl));
+  const failureClass =
+    curated.failureClass !== undefined &&
+    (input.class === undefined || input.class === "unknown" || input.class === "provider_error")
+      ? curated.failureClass
+      : (input.class ?? "unknown");
 
   return {
-    class: input.class ?? "unknown",
+    class: failureClass,
     message: message || DEFAULT_PROVIDER_FAILURE_MESSAGE,
     code,
-    retryable: requestTooLarge ? false : (input.retryable ?? null),
+    retryable: requestTooLarge || curated.retryable === false ? false : (input.retryable ?? null),
     ...(input.class === "usage_limit" &&
     input.resetAt != null &&
     Number.isFinite(Date.parse(input.resetAt))
