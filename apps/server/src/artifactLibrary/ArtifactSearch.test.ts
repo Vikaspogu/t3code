@@ -1,18 +1,20 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { MinimumFreeBytes } from "./ArtifactFiles.ts";
 import { rebuildArtifactSearch } from "./ArtifactIndexSchema.ts";
 import * as ArtifactLibrary from "./ArtifactLibrary.ts";
+import { sanitizerVersion } from "./CommandSanitizer.ts";
 
 const base = Layer.mergeAll(
   makePersistenceLayers().layerDatabase,
@@ -39,6 +41,60 @@ const save = (operationId: string, text: string) =>
       source: { kind: "content", name: operationId + ".md", text },
     }),
   );
+
+it.effect("checks indexing progress without walking the project's tool history", () =>
+  Effect.gen(function* () {
+    const sql = yield* setup;
+    const library = yield* ArtifactLibrary.ArtifactLibrary;
+    yield* library.drain;
+    const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    yield* library.list({ projectId: ProjectId.make("p") }).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        statements.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const progress = statements.find(
+      ([query]) => query.includes("AS pending") && query.includes("artifact_commands"),
+    );
+    assert.ok(progress);
+    const [query, params] = progress;
+    const plan = (yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params))
+      .map((row) => row.detail)
+      .join("\n");
+    assert.include(plan, "artifact_waiting_command");
+    assert.include(plan, "artifact_command_policy");
+    assert.notInclude(plan, "orchestration_v2_projection_turn_items_thread_type_idx");
+  }).pipe(Effect.provide(ArtifactLibrary.layer.pipe(Layer.provideMerge(base)))),
+);
+
+it.effect("pages eligible commands by execution time when history was imported out of order", () =>
+  Effect.gen(function* () {
+    const sql = yield* setup;
+    const library = yield* ArtifactLibrary.ArtifactLibrary;
+    yield* library.drain;
+    yield* sql`
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<2002)
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id,thread_id,ordinal,type,status,updated_at,payload_json)
+      SELECT 'item-'||n,'source',n,'command_execution','completed',
+        CASE WHEN n<=2 THEN '2026-02-01' ELSE '2026-01-01' END,'{}' FROM ids`;
+    yield* sql`INSERT INTO artifact_commands
+        (id,item_id,thread_id,updated_at,command,sanitizer_version,indexed)
+      SELECT 'cmd:'||ordinal,turn_item_id,thread_id,updated_at,'pwd',${sanitizerVersion},1
+      FROM orchestration_v2_projection_turn_items ORDER BY ordinal`;
+    yield* sql`INSERT INTO artifact_commands
+        (item_id,thread_id,updated_at,command,sanitizer_version,indexed)
+      VALUES('missing','source','2026-03-01','hidden',${sanitizerVersion},1)`;
+    const input = { projectId: ProjectId.make("p"), limit: 1 };
+    const first = yield* library.list(input);
+    assert.equal(first.items[0]?.id, "cmd:2");
+    assert.isString(first.nextCursor);
+    const second = yield* library.list({ ...input, cursor: first.nextCursor! });
+    assert.equal(second.items[0]?.id, "cmd:1");
+    assert.isString(second.nextCursor);
+  }).pipe(Effect.provide(ArtifactLibrary.layer.pipe(Layer.provideMerge(base)))),
+);
 
 it.effect(
   "withdraws body and command terms on removal without reusing keys or exposing sensitive lines",
