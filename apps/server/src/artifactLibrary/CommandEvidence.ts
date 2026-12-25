@@ -11,6 +11,7 @@ import {
   reportedCommandExitCode,
   reportedMonitorCommand,
 } from "../orchestration-v2/Adapters/commandExecution.ts";
+import { infrastructureCommand } from "./CommandSanitizer.ts";
 
 export function commandEvidence(item: OrchestrationV2TurnItem): {
   readonly command: string;
@@ -33,7 +34,7 @@ export function commandEvidence(item: OrchestrationV2TurnItem): {
   const exitCode = item.type === "command_execution" ? reportedCommandExitCode(item) : undefined;
   if (evidence === undefined && exitCode === undefined) return null;
   const command = item.type === "command_execution" ? item.input : reportedMonitorCommand(item);
-  if (typeof command !== "string" || command.trim().length === 0) return null;
+  if (typeof command !== "string" || !infrastructureCommand(command)) return null;
   const outcome =
     item.status === "failed" || evidence === "failed" || (exitCode !== undefined && exitCode !== 0)
       ? "failed"

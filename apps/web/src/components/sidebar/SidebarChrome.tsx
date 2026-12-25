@@ -343,15 +343,17 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleIssuesClick}
             />
           ) : null}
-          {conversationOrganizationEnabled ? (
+          {conversationOrganizationEnabled && !hiddenEntries.includes("scheduledTasks") ? (
             <SidebarUtilityItem
               icon={<CalendarClockIcon />}
               label={gt`Scheduled tasks`}
               onClick={handleScheduledTasksClick}
             />
           ) : null}
-          <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
-          {libraryTarget ? (
+          {!hiddenEntries.includes("openItems") ? (
+            <OpenItemsBoardButton onNavigate={closeMobileSidebar} />
+          ) : null}
+          {libraryTarget && !hiddenEntries.includes("library") ? (
             <SidebarUtilityItem
               icon={<LibraryIcon />}
               label={gt`Library`}

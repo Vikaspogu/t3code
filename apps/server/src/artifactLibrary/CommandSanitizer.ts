@@ -1,6 +1,6 @@
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
 
-export const sanitizerVersion = 1;
+export const sanitizerVersion = 2;
 const mask = "[redacted]";
 const hidden = { command: null, request: null, redacted: true };
 const sensitive =
@@ -41,37 +41,85 @@ export function safeRequest(prompt: string | null) {
   return redact(prose, 8192) || null;
 }
 
-// Accept ordinary shell words and complete quoted arguments. We never try to
-// evaluate a script, interpolation, redirection, or an interpreter's payload.
+// Accept ordinary shell words and complete quoted arguments. Never evaluate shell input.
 const singleCommand =
   /^(?:[^\s"'\\\x60$;&|<>(){}\p{C}]+|"[^"\\\x60$\p{C}]*"|'[^'\p{C}]*')(?:[ \t]+(?:[^\s"'\\\x60$;&|<>(){}\p{C}]+|"[^"\\\x60$\p{C}]*"|'[^'\p{C}]*'))*$/u;
 const interpreter =
   /(?:^|[\s/])(?:eval|source|(?:ba|da|z|k|fi)?sh|cmd(?:\.exe)?|powershell|pwsh|python[\d.]*|ruby|node|php|perl|exec|printenv|xargs)(?:$|\s)/iu;
 
+const infrastructureTools = new Set([
+  "ansible",
+  "ansible-playbook",
+  "argocd",
+  "aws",
+  "az",
+  "azd",
+  "bq",
+  "docker",
+  "docker-compose",
+  "doctl",
+  "eksctl",
+  "flux",
+  "gcloud",
+  "gsutil",
+  "helm",
+  "kind",
+  "kubectl",
+  "kubectx",
+  "kubens",
+  "kustomize",
+  "minikube",
+  "oc",
+  "oci",
+  "packer",
+  "podman",
+  "pulumi",
+  "talosctl",
+  "terraform",
+  "terragrunt",
+  "tofu",
+  "virtctl",
+]);
+
+// Match the executable after simple wrappers, never a tool mentioned in an argument.
+const invocation = /^(?:(?:sudo|env|command|rtk(?:[ \t]+proxy)?)[ \t]+)*(\S+)[ \t]+/u;
+const outputFilter = /^(?:awk|column|cut|grep|head|jq|rg|sed|sort|tail|tr|uniq|wc|yq)(?:\s|$)/u;
+
+export function infrastructureCommand(input: string) {
+  if (input.length > 65536 || /[\r\n]/u.test(input)) return null;
+  const original = input.normalize("NFKC").trim();
+  const shell = /^\/(?:usr\/)?bin\/(?:bash|zsh|sh) -lc (?:'([^']+)'|"([^"\\\x60$]+)")$/u.exec(
+    original,
+  );
+  const line = shell?.[1] ?? shell?.[2] ?? original;
+  const executable = invocation.exec(line)?.[1];
+  if (!executable) return null;
+  const tool = executable.replace(/^\/(?:usr\/(?:local\/)?)?bin\//u, "");
+  return infrastructureTools.has(tool) ? line.replace(executable, tool) : null;
+}
+
 export function sanitizeExecution(input: string, prompt: string | null) {
   try {
-    if (input.length > 65536 || /[\r\n]/u.test(input)) return hidden;
-    const original = input.normalize("NFKC").trim();
-    const shell = /^\/(?:usr\/)?bin\/(?:bash|zsh|sh) -lc (?:'([^']+)'|"([^"\\\x60$]+)")$/u.exec(
-      original,
-    );
-    const line = shell?.[1] ?? shell?.[2] ?? original;
-    if (
-      !singleCommand.test(line) ||
-      interpreter.test(line) ||
-      /["']/u.test(line.split(/\s/u, 1)[0] ?? "")
-    )
+    const line = infrastructureCommand(input);
+    if (!line) return hidden;
+    // Agents often redirect stderr or filter CLI output. Keep only the first
+    // invocation and literal stderr redirects. Filter arguments may contain secrets.
+    const [first, ...filters] = line.split(" | ");
+    if (!first || filters.some((part) => !outputFilter.test(part) || !singleCommand.test(part)))
       return hidden;
-    const command = redact(line, 65536);
+    const action = first.replace(/ 2>(?:&1|\/dev\/null)$/u, "");
+    if (!singleCommand.test(action) || interpreter.test(action)) return hidden;
+    const visible = redact(action, 65536);
+    const prefix = invocation.exec(visible);
+    if (!prefix || !/[\p{L}\p{N}]/u.test(visible.slice(prefix[0].length).replaceAll(mask, "")))
+      return hidden;
+    const command = visible + first.slice(action.length) + (filters.length ? " | " + mask : "");
     const request = safeRequest(prompt);
     return {
-      command: command || null,
-      request: request || null,
+      command,
+      request,
       redacted:
-        !command ||
-        command.includes(mask) ||
-        Boolean(prompt && !request) ||
-        Boolean(request?.includes(mask)),
+        command.includes(mask) || Boolean(prompt && !request) || Boolean(request?.includes(mask)),
     };
   } catch {
     return hidden;

@@ -4,6 +4,7 @@ import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/uti
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { NAVIGATION_ENTRY_LABELS } from "@t3tools/client-runtime/navigation-entries";
 import {
   sourceControlClients,
   type SourceControlDefinition,
@@ -528,7 +529,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "navigation-entries",
     title: msg("Navigation entries"),
     to: "/settings/general",
-    searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
+    searchTerms: [msg("hide show sidebar tabs menu"), ...Object.values(NAVIGATION_ENTRY_LABELS)],
   },
   {
     id: "project-order",

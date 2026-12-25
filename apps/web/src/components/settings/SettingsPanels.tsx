@@ -973,7 +973,7 @@ function OpenItemsSettings() {
         serverScoped
         settingKeys={["openItemsEnabled"]}
         {...setting("open-items")}
-        description={gt`Show Open items in the sidebar to track what needs you and what you are waiting on.`}
+        description={gt`Track what needs your attention and what you’re waiting for in this environment.`}
         status={
           showHostPicker ? (
             <div className="space-y-1">
