@@ -1,4 +1,3 @@
-/// <reference lib="dom" />
 import { expect } from "e2e";
 
 import { makeState, runPromise, test, WEB } from "./t3.ts";
@@ -32,17 +31,7 @@ test(
     await screen.getByRole("link", /^notes\.txt/).tap();
 
     try {
-      await expect
-        .poll(() =>
-          browser.evaluate(() => {
-            for (const host of document.querySelectorAll("*")) {
-              const content = host.shadowRoot?.querySelector("[data-content]");
-              if (content) return content.textContent ?? "";
-            }
-            return null;
-          }),
-        )
-        .toContain(BODY);
+      await expect(browser.locator(".monaco-editor .view-lines")).toContainText(BODY);
     } finally {
       await app.screenshot("open-original-theme-notes");
     }

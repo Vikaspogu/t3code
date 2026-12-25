@@ -40,19 +40,7 @@ test(
     await browser.keyboard.press("Control+p");
     await screen.getByPlaceholder("Search files…").fill("notes.txt");
     await screen.getByRole("option", "notes.txt", { exact: false }).tap();
-    await browser.locator("diffs-container").waitFor({ state: "attached" });
-    await expect
-      .poll(() =>
-        browser.evaluate(() => {
-          const content = document
-            .querySelector("diffs-container")
-            ?.shadowRoot?.querySelector<HTMLElement>('[data-content][contenteditable="true"]');
-          if (!content) return false;
-          content.focus();
-          return true;
-        }),
-      )
-      .toBe(true);
+    await browser.locator(".monaco-editor .view-line").first().tap();
 
     // Keep host access in the app, but take away the OS write bit for this file.
     await chmod(0o444);
