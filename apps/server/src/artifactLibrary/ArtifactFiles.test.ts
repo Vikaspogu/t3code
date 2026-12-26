@@ -5,6 +5,7 @@ import {
   ChatAttachmentId,
   type ArtifactLibraryManageInput,
   type ArtifactLibraryItem,
+  type ChatAttachment,
   MessageId,
   EventId,
   ProjectId,
@@ -40,6 +41,7 @@ import * as PreviewBrowser from "../preview/PreviewBrowser.ts";
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import removeAutoIndexedUploads from "../persistence/Migrations/204_RemoveAutoIndexedUploads.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeArtifactFiles, MinimumFreeBytes } from "./ArtifactFiles.ts";
 import * as ArtifactLibrary from "./ArtifactLibrary.ts";
@@ -389,7 +391,7 @@ it.effect(
 );
 
 it.effect(
-  "indexes committed attachments on import and live updates, deduplicates echoes and retains an independent copy",
+  "indexes only assistant attachments on import and live updates, deduplicates echoes and retains an independent copy",
   () =>
     Effect.gen(function* () {
       const { settings, library, fs, path, sink, sql } = yield* prepare;
@@ -403,15 +405,41 @@ it.effect(
         mimeType: "text/html",
         sizeBytes: bytes.length,
       };
-      const message = (key: string, file: typeof attachment) =>
+      const message = (
+        key: string,
+        file: ChatAttachment,
+        role: "assistant" | "user" = "assistant",
+      ) =>
         messageUpdatedEvent(
           key,
-          makeMessage(threadId, MessageId.make(key), now, { attachments: [file], runId: run.id }),
+          makeMessage(threadId, MessageId.make(key), now, {
+            role,
+            attachments: [file],
+            runId: run.id,
+          }),
         );
+      const screenshot = ChatAttachmentId.make(createAttachmentId(threadId, "png")!);
+      const upload = ChatAttachmentId.make(createAttachmentId(threadId, "html")!);
       yield* fs.writeFileString(path.join(attachmentsDir, `${id}.html`), bytes);
-      yield* sink.write({ events: [message("archived-message", attachment)] });
+      yield* sink.write({
+        events: [
+          message("archived-message", attachment),
+          message(
+            "screenshot",
+            {
+              type: "image",
+              id: screenshot,
+              name: "input.png",
+              mimeType: "image/png",
+              sizeBytes: 42,
+            },
+            "user",
+          ),
+        ],
+      });
       yield* settings.updateSettings({ enableArtifactLibrary: true });
       yield* library.drain;
+      assert.isEmpty(yield* library.protectedAttachments([screenshot]));
       const [saved] = (yield* library.list({})).items;
       assert.equal(saved?.messageId, "archived-message");
       yield* library.publishHtml({
@@ -428,8 +456,14 @@ it.effect(
         attachmentId: second,
         sizeBytes: bytes.length,
       });
-      yield* sink.write({ events: [message("live-message", { ...attachment, id: second })] });
+      yield* sink.write({
+        events: [
+          message("upload", { ...attachment, id: upload }, "user"),
+          message("live-message", { ...attachment, id: second }),
+        ],
+      });
       yield* library.drain;
+      assert.isEmpty(yield* library.protectedAttachments([upload]));
       const all = (yield* library.list({})).items;
       assert.lengthOf(all, 2);
       assert.equal(all.find((item) => item.id !== saved!.id)?.messageId, "live-message");
@@ -634,6 +668,51 @@ it.effect(
       assert.equal((yield* library.list({})).usage?.bytes, 0);
     }).pipe(Effect.provide(layerTest)),
 );
+it.effect("removes previously indexed uploads without deleting chat files or kept copies", () =>
+  Effect.gen(function* () {
+    const { settings, library, sink, fs, path, sql } = yield* prepare;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+    const uploads = ["reference.txt", "kept.txt"].map((name) => ({
+      type: "file" as const,
+      id: ChatAttachmentId.make(createAttachmentId(threadId, "txt")!),
+      name,
+      mimeType: "text/plain",
+      sizeBytes: 6,
+    }));
+    const messageId = MessageId.make("uploads");
+    yield* sink.write({
+      events: [
+        messageUpdatedEvent(
+          "uploads",
+          makeMessage(threadId, messageId, now, { role: "user", attachments: uploads }),
+        ),
+      ],
+    });
+    for (const { id, name } of uploads) {
+      yield* fs.writeFileString(path.join(attachmentsDir, `${id}.txt`), "report");
+      yield* sql`INSERT INTO artifact_plan_versions(
+        thread_id,item_id,source_sequence,updated_at,size_bytes,artifact_id,version,title,
+        kind,file_name,mime_type,attachment_id,message_id,search_text)
+        VALUES (${threadId},'attachment:'||${id},0,${DateTime.formatIso(now)},6,lower(hex(randomblob(16))),1,
+          ${name},'file',${name},'text/plain',${id},${messageId},replace(${name},'.',' '))`;
+    }
+    yield* settings.updateSettings({ enableArtifactLibrary: true });
+    yield* library.drain;
+    const [uploaded] = (yield* library.list({ query: "reference" })).items;
+    const [kept] = (yield* library.list({ query: "kept" })).items;
+    assert.isDefined(uploaded);
+    assert.isDefined(kept);
+    yield* library.manage(action(kept!, "keep"));
+    yield* removeAutoIndexedUploads;
+    yield* library.drain;
+    assert.equal((yield* Effect.flip(library.read(uploaded!))).code, "not_found");
+    assert.isEmpty((yield* library.list({ query: "reference" })).items);
+    assert.isTrue((yield* library.read(kept!)).item.kept);
+    for (const { id } of uploads)
+      assert.equal(yield* fs.readFileString(path.join(attachmentsDir, `${id}.txt`)), "report");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("does not reimport dismissed attachments or remove the original chat copy", () =>
   Effect.gen(function* () {
     const { settings, library, sink, fs, path } = yield* prepare;

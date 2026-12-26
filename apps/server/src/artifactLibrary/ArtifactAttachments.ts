@@ -1,6 +1,7 @@
 import {
   ChatAttachment,
   artifactContentType,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -43,6 +44,9 @@ export const publishedHtml = (item: OrchestrationV2TurnItem) =>
   item.toolNonExecutionKind === undefined
     ? htmlRenderFromToolItem(item)
     : undefined;
+
+export const hasAssistantAttachments = (message: OrchestrationV2ConversationMessage) =>
+  message.role === "assistant" && !message.streaming && message.attachments.length > 0;
 
 export function makeAttachmentRecords(sql: SqlClient.SqlClient, files: Files) {
   const changed = sql`UPDATE artifact_library_state SET generation=generation+1`;
@@ -134,7 +138,7 @@ export function makeAttachmentRecords(sql: SqlClient.SqlClient, files: Files) {
     events: readonly OrchestrationV2StoredEvent[],
   ) {
     for (const { event } of events) {
-      if (event.type === "message.updated" && !event.payload.streaming) {
+      if (event.type === "message.updated" && hasAssistantAttachments(event.payload)) {
         const payload = event.payload;
         for (const file of payload.attachments)
           yield* message(
@@ -204,7 +208,7 @@ export function makeAttachmentRecords(sql: SqlClient.SqlClient, files: Files) {
         WHERE ${sql.in(
           "m.message_id",
           keys.map((key) => key.id),
-        )} AND m.streaming=0 AND a.type='object'`;
+        )} AND m.role='assistant' AND m.streaming=0 AND a.type='object'`;
       for (const row of rows) {
         const file = decodeAttachment(row.json);
         if (file._tag === "Some") yield* message(row, file.value);
