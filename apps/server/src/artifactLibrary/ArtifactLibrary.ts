@@ -27,7 +27,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { makeAttachmentRecords, publishedHtml, type Publication } from "./ArtifactAttachments.ts";
+import {
+  hasAssistantAttachments,
+  makeAttachmentRecords,
+  publishedHtml,
+  type Publication,
+} from "./ArtifactAttachments.ts";
 import {
   makeArtifactStorage,
   nextArtifactVersion,
@@ -290,9 +295,7 @@ const make = Effect.gen(function* () {
 
   const capturesFile = (event: OrchestrationV2DomainEvent) =>
     Boolean(settings.artifactLibraryEnabled ?? enabled) &&
-    ((event.type === "message.updated" &&
-      !event.payload.streaming &&
-      event.payload.attachments.length > 0) ||
+    ((event.type === "message.updated" && hasAssistantAttachments(event.payload)) ||
       (event.type === "turn-item.updated" && !!publishedHtml(event.payload)));
   const captureFiles = (events: readonly OrchestrationV2StoredEvent[]) =>
     attachments.capture(events).pipe(Effect.catch(recoverFailure));
