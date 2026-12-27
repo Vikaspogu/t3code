@@ -470,7 +470,11 @@ jobs:
           fi
           printf '%s' "$CSC_LINK" | base64 -d > /tmp/t3-orbit.p12
           openssl pkcs12 -in /tmp/t3-orbit.p12 -nokeys -passin env:CSC_KEY_PASSWORD -out /tmp/t3-orbit-cert.pem
-          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/t3-orbit-cert.pem
+          # Headless LaunchDaemon runners cannot show the GUI trust prompt; skip
+          # add-trusted-cert when the golden image already trusts this cert.
+          if ! security verify-cert -c /tmp/t3-orbit-cert.pem -p codeSign >/dev/null 2>&1; then
+            sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/t3-orbit-cert.pem
+          fi
       - name: Build desktop DMG
         env:
           T3_ORBIT_SELF_SIGNED: "true"
