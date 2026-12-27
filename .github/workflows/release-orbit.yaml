@@ -402,13 +402,12 @@ jobs:
     if: github.server_url == 'https://github.com' && needs.release.outputs.android_only != 'true'
     needs:
       - release
-    runs-on: macos-15
+    runs-on: kubevirt-macos
     timeout-minutes: 90
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.release.outputs.version }}
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       # Manual checkout: see the cli job for why actions/checkout cannot be used.
       - name: Checkout
@@ -440,6 +439,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: "1.95.0"
+          targets: aarch64-apple-darwin
 
       - name: Install dependencies
         run: vp install --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
