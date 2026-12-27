@@ -1,5 +1,6 @@
 import * as NodeModule from "node:module";
 import { it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { afterEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteOpenTargets from "./RemoteOpenTargets.ts";
 
 afterEach(() => {
@@ -103,6 +106,8 @@ const resolveTargets = (input: {
   readonly tunnelAddresses?: ReadonlyArray<string>;
   readonly extraAddresses?: ReadonlyArray<string>;
   readonly platform?: NodeJS.Platform;
+  readonly envRemoteSshHost?: string;
+  readonly settingsRemoteSshHost?: string;
 }) => {
   const resolve = Effect.flatMap(RemoteOpenTargets.RemoteOpenTargets, (service) =>
     service.resolveTargets(),
@@ -128,7 +133,29 @@ const resolveTargets = (input: {
     ),
     Effect.provide(
       RemoteOpenTargets.layer.pipe(
-        Layer.provide(Layer.mergeAll(layerNet(input.sshd), ProcessRunner.layer)),
+        Layer.provide(
+          Layer.mergeAll(
+            layerNet(input.sshd),
+            ProcessRunner.layer,
+            ServerSettings.layerTest(
+              input.settingsRemoteSshHost === undefined
+                ? {}
+                : { remoteSshHost: input.settingsRemoteSshHost },
+            ),
+            Layer.effect(
+              ServerConfig.ServerConfig,
+              Effect.map(ServerConfig.ServerConfig, (config) => ({
+                ...config,
+                ...(input.envRemoteSshHost === undefined
+                  ? {}
+                  : { remoteSshHost: input.envRemoteSshHost }),
+              })),
+            ).pipe(
+              Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-open-" })),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        ),
         Layer.provide(layerSpawner(input.tailscale)),
       ),
     ),
@@ -272,6 +299,105 @@ describe("RemoteOpenTargets", () => {
         expect(targets).toEqual([{ kind: "mdns", host: "bb-1.local", username: "t3-user" }]);
         expect(peakInFlight).toBeLessThanOrEqual(4);
         expect(dials).toBeLessThanOrEqual(4);
+      }),
+  );
+
+  it.effect(
+    "prefers Settings remoteSshHost over env var, falls back to HostProcess.Username, and skips probing",
+    () =>
+      Effect.gen(function* () {
+        const failIfCalled = {
+          ipv4: true,
+          ipv6: true,
+          dial: () =>
+            Effect.die(new Error("Should not probe sshd when remoteSshHost is configured")),
+        };
+        const noTailscale = { exitCode: 1, stdout: "" };
+
+        const fromSettings = yield* resolveTargets({
+          sshd: failIfCalled,
+          tailscale: { status: noTailscale, prefs: noTailscale },
+          hostname: "acac5578e380aa52",
+          username: "agent",
+          envRemoteSshHost: "env@env.example.com",
+          settingsRemoteSshHost: "deploy@ssh-acac5578e380aa52.a113.casa",
+        });
+        expect(fromSettings).toEqual([
+          {
+            kind: "configured",
+            host: "ssh-acac5578e380aa52.a113.casa",
+            username: "deploy",
+          },
+        ]);
+
+        const fromEnvHostOnly = yield* resolveTargets({
+          sshd: failIfCalled,
+          tailscale: { status: noTailscale, prefs: noTailscale },
+          hostname: "acac5578e380aa52",
+          username: "agent",
+          envRemoteSshHost: "ssh-acac5578e380aa52.a113.casa",
+        });
+        expect(fromEnvHostOnly).toEqual([
+          {
+            kind: "configured",
+            host: "ssh-acac5578e380aa52.a113.casa",
+            username: "agent",
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "applies live remoteSshHost settings changes immediately without waiting for cache TTL",
+    () =>
+      Effect.gen(function* () {
+        const noTailscale = { exitCode: 1, stdout: "" };
+        const settingsLayer = ServerSettings.layerTest({});
+        const combined = Layer.mergeAll(
+          settingsLayer,
+          RemoteOpenTargets.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                settingsLayer,
+                layerNet({ ipv4: false, ipv6: false, lan: true }),
+                ProcessRunner.layer,
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-open-" }).pipe(
+                  Layer.provide(NodeServices.layer),
+                ),
+              ),
+            ),
+            Layer.provide(layerSpawner({ status: noTailscale, prefs: noTailscale })),
+          ),
+        );
+
+        const [before, after] = yield* Effect.gen(function* () {
+          const targets = yield* RemoteOpenTargets.RemoteOpenTargets;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const initial = yield* targets.resolveTargets();
+          yield* settings.updateSettings({
+            remoteSshHost: "agent@ssh-acac5578e380aa52.a113.casa",
+          });
+          const updated = yield* targets.resolveTargets();
+          return [initial, updated] as const;
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "linux"),
+          Effect.provideService(HostProcess.Hostname, "acac5578e380aa52"),
+          Effect.provideService(HostProcess.Username, "agent"),
+          Effect.provideService(HostProcess.Addresses, Effect.succeed(new Set([LAN_ADDRESS]))),
+          Effect.provideService(HostProcess.TunnelAddresses, Effect.succeed(new Set())),
+          Effect.provide(combined),
+        );
+
+        expect(before).toEqual([
+          { kind: "mdns", host: "acac5578e380aa52.local", username: "agent" },
+        ]);
+        expect(after).toEqual([
+          {
+            kind: "configured",
+            host: "ssh-acac5578e380aa52.a113.casa",
+            username: "agent",
+          },
+        ]);
       }),
   );
 });

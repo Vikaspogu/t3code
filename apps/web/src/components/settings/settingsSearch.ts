@@ -1746,6 +1746,15 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "remote-ssh-host",
+    title: msg("Remote SSH host"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [
+      msg("ssh vscode cursor zed remote open hostname fqdn override tailscale mdns local"),
+    ],
+  },
+  {
     id: "connections-environment",
     title: msg("This machine"),
     to: "/settings/access",

@@ -60,6 +60,7 @@
     "./link-batch": "./src/linkBatch.ts",
     "./link-request": "./src/linkRequest.ts",
     "./scheduled-task-destination": "./src/scheduledTaskDestination.ts",
+    "./remote-ssh-host": "./src/remoteSshHost.ts",
     "./linked-thread": "./src/linkedThread.ts",
     "./side-thread": "./src/sideThread.ts",
     "./thread-origin": "./src/threadOrigin.ts",

@@ -7,7 +7,7 @@ import {
 } from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
-import { DesktopBackendBootstrap } from "@t3tools/contracts";
+import { DesktopBackendBootstrap, RemoteSshHost } from "@t3tools/contracts";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -161,6 +161,12 @@ const DevAuthTokenConfig = Config.Redacted("T3CODE_DEV_AUTH_TOKEN").pipe(
   Config.map(Option.getOrUndefined),
 );
 
+const RemoteSshHostEnvConfig = Config.schema(RemoteSshHost, "T3CODE_REMOTE_SSH_HOST").pipe(
+  Config.option,
+  Config.map(Option.filter((value) => value.length > 0)),
+  Config.map(Option.getOrUndefined),
+);
+const decodeRemoteSshHost = Schema.decodeEffect(RemoteSshHost);
 export interface CliServerFlags {
   readonly mode: Option.Option<ServerConfig.RuntimeMode>;
   readonly port: Option.Option<number>;
@@ -175,6 +181,7 @@ export interface CliServerFlags {
   readonly tailscaleServeEnabled: Option.Option<boolean>;
   readonly tailscaleServePort: Option.Option<number>;
   readonly lan: Option.Option<boolean>;
+  readonly remoteSshHost?: Option.Option<string>;
 }
 
 export interface CliAuthLocationFlags {
@@ -249,7 +256,20 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     tailscaleServeEnabled: flags.tailscaleServeEnabled ?? Option.none(),
     tailscaleServePort: flags.tailscaleServePort ?? Option.none(),
     lan: flags.lan ?? Option.none(),
+    remoteSshHost: flags.remoteSshHost ?? Option.none(),
   } satisfies CliServerFlags;
+  const remoteSshHost = Option.isSome(normalizedFlags.remoteSshHost)
+    ? yield* decodeRemoteSshHost(normalizedFlags.remoteSshHost.value).pipe(
+        Effect.map((value) => (value.length > 0 ? value : undefined)),
+        Effect.mapError(
+          () =>
+            new CliError.UserError({
+              cause:
+                "Invalid --remote-ssh-host value. Expected [user@]host (for example agent@ssh.example.com).",
+            }),
+        ),
+      )
+    : yield* RemoteSshHostEnvConfig;
   const bootstrapFd = Option.getOrUndefined(normalizedFlags.bootstrapFd) ?? env.bootstrapFd;
   const bootstrapEnvelope =
     bootstrapFd !== undefined
@@ -486,6 +506,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ...derivedPaths,
     serverTracePath,
     host,
+    ...(remoteSshHost === undefined ? {} : { remoteSshHost }),
     ...(privateNetworkOnly ? { privateNetworkOnly } : {}),
     ...(loopbackByDefault ? { loopbackByDefault } : {}),
     staticDir,

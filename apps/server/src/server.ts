@@ -1035,7 +1035,12 @@ const layerRuntimeDependencies = layerPromptLibrary.pipe(
     ),
   ),
   Layer.provideMerge(layerExternalLauncher),
-  Layer.provideMerge(RemoteOpenTargets.layer.pipe(Layer.provide(ProcessRunner.layer))),
+  Layer.provideMerge(
+    RemoteOpenTargets.layer.pipe(
+      Layer.provide(ProcessRunner.layer),
+      Layer.provide(layerServerSettings),
+    ),
+  ),
   Layer.provideMerge(
     DirectEndpoints.layer.pipe(
       Layer.provide(layerServerEnvironment),

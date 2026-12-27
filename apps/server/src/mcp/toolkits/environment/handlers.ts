@@ -31,6 +31,7 @@ function cutInstructions(text: string, limit: number) {
 export function preferences(settings: ServerSettings) {
   const {
     environmentName,
+    remoteSshHost,
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
@@ -40,6 +41,7 @@ export function preferences(settings: ServerSettings) {
   const instructions = cutInstructions(sourceControlWritingStyle.customInstructions, 4000);
   return {
     environmentName,
+    remoteSshHost,
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,

@@ -1,4 +1,4 @@
-import { type RemoteOpenTarget } from "@t3tools/contracts";
+import { parseRemoteSshHost, type RemoteOpenTarget } from "@t3tools/contracts";
 import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
@@ -11,6 +11,8 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
+import * as ServerConfig from "../config.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import { makeStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
@@ -30,11 +32,31 @@ export class RemoteOpenTargets extends Context.Service<
   }
 >()("t3/environment/RemoteOpenTargets") {}
 
+const resolveConfiguredRemoteOpenTarget = (input: {
+  readonly settingsRemoteSshHost: string;
+  readonly envRemoteSshHost: string | undefined;
+  readonly fallbackUsername: string | null;
+}): RemoteOpenTarget | undefined => {
+  const settingsValue = input.settingsRemoteSshHost.trim();
+  const raw = settingsValue.length > 0 ? settingsValue : (input.envRemoteSshHost ?? "");
+  const parsed = parseRemoteSshHost(raw);
+  if (parsed === undefined) {
+    return undefined;
+  }
+  const username = parsed.username ?? input.fallbackUsername ?? undefined;
+  return {
+    kind: "configured",
+    host: parsed.host,
+    ...(username === undefined ? {} : { username }),
+  };
+};
 /** @public */
 export const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const net = yield* NetService.NetService;
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const serverSettings = yield* ServerSettingsService;
 
   // macOS publishes its Bonjour name (System Settings → Local Hostname), which can
   // differ from the Unix hostname; elsewhere mDNS uses the hostname's first label.
@@ -127,12 +149,32 @@ export const make = Effect.gen(function* () {
   // on a loaded host, so serve the last result while it refreshes.
   const cachedTargets = yield* makeStaleWhileRevalidate(discoverTargets, TARGETS_CACHE_TTL);
 
+  const resolveConfigured = Effect.gen(function* () {
+    const settingsRemoteSshHost = yield* serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.remoteSshHost),
+      Effect.orElseSucceed(() => ""),
+    );
+    const fallbackUsername = yield* HostProcess.Username;
+    return resolveConfiguredRemoteOpenTarget({
+      settingsRemoteSshHost,
+      envRemoteSshHost: serverConfig.remoteSshHost,
+      fallbackUsername,
+    });
+  });
+
+  const resolveWithOverride = (
+    discover: Effect.Effect<ReadonlyArray<RemoteOpenTarget>>,
+  ): Effect.Effect<ReadonlyArray<RemoteOpenTarget>> =>
+    Effect.flatMap(resolveConfigured, (configured) =>
+      configured === undefined ? discover : Effect.succeed([configured]),
+    );
+
   return RemoteOpenTargets.of({
     resolveTargets: Effect.fn("RemoteOpenTargets.resolveTargets")(function () {
-      return cachedTargets.read;
+      return resolveWithOverride(cachedTargets.read);
     }),
     resolveSettledTargets: Effect.fn("RemoteOpenTargets.resolveSettledTargets")(function () {
-      return cachedTargets.settled;
+      return resolveWithOverride(cachedTargets.settled);
     }),
   });
 });

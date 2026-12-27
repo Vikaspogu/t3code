@@ -13,6 +13,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
+  AuthSettingsWriteScope,
   allowsPreviewTunnel,
   isManagedSettingPath,
   type AuthClientSession,
@@ -49,6 +50,7 @@ import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
+import { RemoteSshHostSettingRow } from "./RemoteSshHostSettingRow";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
@@ -448,6 +450,7 @@ function ConnectionsSettingsContent({
   );
   const canReadAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessReadScope);
   const canWriteAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessWriteScope);
+  const canWriteSettings = useEnvironmentScope(accessEnvironmentId, AuthSettingsWriteScope);
   const canReadRelay = useEnvironmentScope(accessEnvironmentId, AuthRelayReadScope);
   const canMaintain = useEnvironmentScope(accessEnvironmentId, AuthEnvironmentMaintainScope);
   const canManageRelay = useEnvironmentScope(accessEnvironmentId, AuthRelayWriteScope);
@@ -1312,6 +1315,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     (accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "enablePreviewTunnel")
       ? gt`Managed by ${{ organization: accessPolicy.organization }}.`
       : undefined);
+  const remoteSshHostDenial =
+    accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "remoteSshHost")
+      ? gt`Managed by ${{ organization: accessPolicy.organization }}.`
+      : undefined;
   const primarySettings = (
     <>
       {accessEnvironmentPicker}
@@ -1470,6 +1477,15 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                     }
                   />
                 }
+              />
+            ) : null}
+            {accessServerConfig ? (
+              <RemoteSshHostSettingRow
+                environmentKey={accessEnvironmentId}
+                value={accessServerConfig.settings.remoteSshHost}
+                disabled={!canWriteSettings || remoteSshHostDenial !== undefined}
+                managed={remoteSshHostDenial}
+                onSave={(remoteSshHost) => updateAccessSettings({ remoteSshHost })}
               />
             ) : null}
             {accessEnvironment ? (

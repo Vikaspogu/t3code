@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PositiveInt, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 
 export const EditorLaunchStyle = Schema.Literals(["direct-path", "goto", "line-column"]);
 export type EditorLaunchStyle = typeof EditorLaunchStyle.Type;
@@ -253,7 +253,7 @@ export const buildRemoteOpenUrl = (input: {
   return `${scheme}://vscode-remote/ssh-remote+${encodeURIComponent(destination)}${encodedPath}${input.isFile ? ":1:1" : "?windowId=_blank"}`;
 };
 
-export const RemoteOpenTargetKind = Schema.Literals(["tailscale", "mdns"]);
+export const RemoteOpenTargetKind = Schema.Literals(["configured", "tailscale", "mdns"]);
 export type RemoteOpenTargetKind = typeof RemoteOpenTargetKind.Type;
 
 export const RemoteOpenTarget = Schema.Struct({
@@ -262,6 +262,65 @@ export const RemoteOpenTarget = Schema.Struct({
   username: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type RemoteOpenTarget = typeof RemoteOpenTarget.Type;
+
+export interface ParsedRemoteSshHost {
+  readonly host: string;
+  readonly username?: string;
+}
+
+const REMOTE_SSH_IDENTIFIER_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+const BRACKETED_IPV6_SHAPE_PATTERN = /^\[[0-9A-Fa-f:.]+\]$/;
+
+const isValidRemoteSshHost = (host: string): boolean => {
+  if (host.startsWith("[") || host.endsWith("]")) {
+    if (!BRACKETED_IPV6_SHAPE_PATTERN.test(host)) {
+      return false;
+    }
+    try {
+      const parsed = new URL(`http://${host}`);
+      return parsed.hostname.startsWith("[") && parsed.port === "";
+    } catch {
+      return false;
+    }
+  }
+  return REMOTE_SSH_IDENTIFIER_PATTERN.test(host) && !host.includes("..");
+};
+
+export const parseRemoteSshHost = (raw: string): ParsedRemoteSshHost | undefined => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+
+  const parts = trimmed.split("@");
+  if (parts.length > 2) {
+    return undefined;
+  }
+
+  const username = parts.length === 2 ? parts[0] : undefined;
+  const host = parts.length === 2 ? parts[1] : parts[0];
+  if (host === undefined || !isValidRemoteSshHost(host)) {
+    return undefined;
+  }
+
+  if (username !== undefined && !REMOTE_SSH_IDENTIFIER_PATTERN.test(username)) {
+    return undefined;
+  }
+
+  return username === undefined ? { host } : { host, username };
+};
+
+export const RemoteSshHost = TrimmedString.check(
+  Schema.makeFilter(
+    (value: string) => value.length === 0 || parseRemoteSshHost(value) !== undefined,
+    {
+      identifier: "RemoteSshHost",
+      title: "Remote SSH host",
+      description: "An empty string or a valid [user@]host SSH target.",
+    },
+  ),
+);
+export type RemoteSshHost = typeof RemoteSshHost.Type;
 
 export class ExternalLauncherUnknownEditorError extends Schema.TaggedError<ExternalLauncherUnknownEditorError>()(
   "ExternalLauncherUnknownEditorError",
