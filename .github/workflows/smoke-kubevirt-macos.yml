@@ -1,0 +1,112 @@
+name: smoke-kubevirt-macos
+
+on:
+  push:
+    branches:
+      - smoke/kubevirt-macos-test
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke test kubevirt-macos runner
+    if: github.server_url == 'https://github.com' && github.repository == 'Vikaspogu/t3code' && github.ref == 'refs/heads/smoke/kubevirt-macos-test'
+    runs-on: kubevirt-macos
+    timeout-minutes: 20
+    steps:
+      - name: Host and toolchain inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          whoami
+          id
+          df -h /
+          echo "PATH=$PATH"
+          sudo -n true && echo "passwordless sudo: ok"
+          xcode-select -p
+          for tool in swiftc lipo iconutil codesign hdiutil sips; do
+            printf '%s -> %s\n' "$tool" "$(xcrun --find "$tool")"
+          done
+          git --version
+          node -v
+          jq --version
+          gh --version
+          openssl version
+          rustc --version
+          rustup target list --installed
+
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_REF: ${{ github.sha }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git checkout --detach FETCH_HEAD
+
+      - name: Setup Node
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6
+        with:
+          node-version-file: package.json
+
+      - name: Setup Vite+ toolchain
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install: "false"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: "1.95.0"
+          targets: aarch64-apple-darwin
+
+      - name: Verify Vite+, Apple Speech arm64 cross-compile, codesign, and hdiutil
+        shell: bash
+        run: |
+          set -euo pipefail
+          vp --version
+          node apps/desktop/scripts/build-apple-speech.mjs --arch arm64 --output /tmp/t3-apple-speech
+          file /tmp/t3-apple-speech
+          lipo -info /tmp/t3-apple-speech
+
+          # Verify headless keychain + self-signed trust + codesign + DMG mount/unmount
+          TMP_WORK="$(mktemp -d /tmp/smoke-sign.XXXXXX)"
+          trap 'hdiutil detach "$TMP_WORK/mnt" -quiet 2>/dev/null || true; security delete-keychain "$TMP_WORK/smoke.keychain-db" 2>/dev/null || true; rm -rf "$TMP_WORK"' EXIT
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$TMP_WORK/key.pem" -out "$TMP_WORK/cert.pem" -days 1 \
+            -subj "/CN=T3 Smoke Test Signing" \
+            -addext "extendedKeyUsage=codeSigning"
+          openssl pkcs12 -export -out "$TMP_WORK/id.p12" \
+            -inkey "$TMP_WORK/key.pem" -in "$TMP_WORK/cert.pem" \
+            -passout pass:smokepass
+
+          security create-keychain -p smokepass "$TMP_WORK/smoke.keychain-db"
+          security unlock-keychain -p smokepass "$TMP_WORK/smoke.keychain-db"
+          security set-keychain-settings -t 3600 -u "$TMP_WORK/smoke.keychain-db"
+          security import "$TMP_WORK/id.p12" -k "$TMP_WORK/smoke.keychain-db" -P smokepass -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k smokepass "$TMP_WORK/smoke.keychain-db"
+          security list-keychains -d user -s "$TMP_WORK/smoke.keychain-db" login.keychain-db 2>/dev/null || \
+            security list-keychains -d user -s "$TMP_WORK/smoke.keychain-db"
+
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$TMP_WORK/cert.pem"
+
+          cp /tmp/t3-apple-speech "$TMP_WORK/t3-apple-speech"
+          codesign --force --sign "T3 Smoke Test Signing" --keychain "$TMP_WORK/smoke.keychain-db" "$TMP_WORK/t3-apple-speech"
+          codesign --verify --strict --verbose=2 "$TMP_WORK/t3-apple-speech"
+          codesign -dv --verbose=2 "$TMP_WORK/t3-apple-speech" 2>&1 | grep -E "Authority=|Identifier="
+
+          mkdir -p "$TMP_WORK/src" "$TMP_WORK/mnt"
+          cp "$TMP_WORK/t3-apple-speech" "$TMP_WORK/src/"
+          hdiutil create -volname "T3Smoke" -srcfolder "$TMP_WORK/src" -ov -format UDZO "$TMP_WORK/smoke.dmg"
+          hdiutil attach "$TMP_WORK/smoke.dmg" -mountpoint "$TMP_WORK/mnt" -nobrowse -readonly
+          ls -la "$TMP_WORK/mnt"
+          hdiutil detach "$TMP_WORK/mnt" -quiet
+          echo "SMOKE TEST PASSED"
