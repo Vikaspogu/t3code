@@ -84,9 +84,15 @@ jobs:
           grep -q "Developer ID Application: T3 Orbit (Self-Signed)" "$TMP_WORK/identities.txt"
           grep -q "1 valid identities found" "$TMP_WORK/identities.txt"
 
-          codesign --force --sign "Developer ID Application: T3 Orbit (Self-Signed)" --keychain "$TMP_WORK/smoke.keychain-db" "$TMP_WORK/hello-arm64"
+          REAL_KC="$(cd "$TMP_WORK" && pwd -P)/smoke.keychain-db"
+          IDENTITY_HASH="$(awk '/1\) /{print $2; exit}' "$TMP_WORK/identities.txt")"
+          echo "Testing codesign with hash=$IDENTITY_HASH keychain=$REAL_KC"
+          codesign --force --sign "$IDENTITY_HASH" --keychain "$REAL_KC" "$TMP_WORK/hello-arm64"
           codesign --verify --strict --verbose=2 "$TMP_WORK/hello-arm64"
           codesign -dv --verbose=4 "$TMP_WORK/hello-arm64" 2>&1 | grep -q "Authority=Developer ID Application: T3 Orbit (Self-Signed)"
+          # Also test signing by CN with canonical keychain path
+          codesign --force --sign "Developer ID Application: T3 Orbit (Self-Signed)" --keychain "$REAL_KC" "$TMP_WORK/hello-arm64"
+          codesign --verify --strict --verbose=2 "$TMP_WORK/hello-arm64"
 
           # 4. Verify DMG create + attach + detach
           mkdir -p "$TMP_WORK/src" "$TMP_WORK/mnt"
