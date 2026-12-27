@@ -2072,6 +2072,156 @@ it.effect(
     }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
 );
 
+it.effect(
+  "subscribeServerConfig refreshes remoteOpenTargets on remoteSshHost changes without stale probe overwrites",
+  () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const initialProbeStarted = yield* Deferred.make<void>();
+      const finishInitialProbe = yield* Deferred.make<void>();
+      const mdnsTargets = [{ kind: "mdns" as const, host: "test.local" }];
+      const configuredTargets = [
+        { kind: "configured" as const, host: "ssh.example.com", username: "agent" },
+      ];
+      let initialProbeBlocked = false;
+
+      const makeRemoteTargetsLayer = () =>
+        Layer.succeed(
+          RemoteOpenTargets.RemoteOpenTargets,
+          RemoteOpenTargets.RemoteOpenTargets.of({
+            resolveTargets: () =>
+              settings.getSettings.pipe(
+                Effect.orDie,
+                Effect.map((current) =>
+                  current.remoteSshHost.trim().length > 0 ? configuredTargets : [],
+                ),
+              ),
+            resolveSettledTargets: () =>
+              Effect.gen(function* () {
+                const current = yield* Effect.orDie(settings.getSettings);
+                if (current.remoteSshHost.trim().length > 0) {
+                  return configuredTargets;
+                }
+                if (!initialProbeBlocked) {
+                  initialProbeBlocked = true;
+                  yield* Deferred.succeed(initialProbeStarted, undefined);
+                  yield* Deferred.await(finishInitialProbe);
+                }
+                return mdnsTargets;
+              }),
+          }),
+        );
+
+      const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const configRpcServices = Layer.mergeAll(
+        layerServerConfigRpcServices("remote-ssh-delta-test"),
+        makeRemoteTargetsLayer(),
+      );
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+                  discard: true,
+                })
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          makeServerConfigRpcLayer("remote-ssh-delta-test").pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+
+      const requestId = RpcMessage.RequestId("remote-ssh-delta");
+      const acknowledge = server.write(0, { _tag: "Ack", requestId });
+      yield* server.write(0, {
+        _tag: "Request",
+        id: requestId,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: { discoveryDeltas: true },
+        headers: Headers.empty,
+      });
+
+      const snapshot = yield* Queue.take(responses);
+      assert.equal(snapshot.type, "snapshot");
+      yield* acknowledge;
+
+      // Ensure the initial slow discovery probe is already in flight before settings change.
+      yield* Deferred.await(initialProbeStarted);
+
+      yield* settings.updateSettings({ remoteSshHost: "agent@ssh.example.com" });
+      const settingsEvent = yield* Queue.take(responses);
+      assert.equal(settingsEvent.type, "settingsUpdated");
+      yield* acknowledge;
+
+      const deltaEvent = yield* Queue.take(responses);
+      assert.deepEqual(deltaEvent, {
+        version: 1,
+        type: "discoveryUpdated",
+        payload: { remoteOpenTargets: configuredTargets },
+      });
+      yield* acknowledge;
+
+      // Now let the stale initial mDNS probe resolve; it must not overwrite the configured target.
+      yield* Deferred.succeed(finishInitialProbe, undefined);
+
+      // Follow with an unrelated settings update so any stale probe event would arrive before it.
+      yield* settings.updateSettings({ defaultAutoPull: false });
+      const nextEvent = yield* Queue.take(responses);
+      assert.equal(nextEvent.type, "settingsUpdated");
+      yield* acknowledge;
+
+      yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+
+      // Legacy clients (discoveryDeltas: false) receive a snapshot with the refreshed targets.
+      const legacyResponses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+      const legacyServer = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (event) => Queue.offer(legacyResponses, event), {
+                  discard: true,
+                })
+              : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          makeServerConfigRpcLayer("remote-ssh-legacy-test").pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+      const legacyRequestId = RpcMessage.RequestId("remote-ssh-legacy");
+      const legacyAck = legacyServer.write(0, { _tag: "Ack", requestId: legacyRequestId });
+      yield* legacyServer.write(0, {
+        _tag: "Request",
+        id: legacyRequestId,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: {},
+        headers: Headers.empty,
+      });
+
+      const legacySnapshot = yield* Queue.take(legacyResponses);
+      assert.equal(legacySnapshot.type, "snapshot");
+      yield* legacyAck;
+
+      yield* settings.updateSettings({ remoteSshHost: "" });
+      const clearedSnapshot = yield* Queue.take(legacyResponses);
+      assert.equal(clearedSnapshot.type, "snapshot");
+      if (clearedSnapshot.type !== "snapshot") return yield* Effect.die("Expected snapshot");
+      assert.deepEqual(clearedSnapshot.config.remoteOpenTargets, mdnsTargets);
+      yield* legacyAck;
+
+      yield* legacyServer.write(0, {
+        _tag: "Interrupt",
+        requestId: legacyRequestId,
+        interruptors: [],
+      });
+    }).pipe(Effect.provide(Layer.fresh(layerConfigSources))),
+);
+
 it.effect("access changes made while the snapshot loads reach the client after it", () =>
   Effect.gen(function* () {
     const pairingChanges = yield* PubSub.unbounded<PairingGrantStore.BootstrapCredentialChange>();

@@ -742,4 +742,56 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       });
     }),
   );
+
+  it.effect("resolves --remote-ssh-host and T3CODE_REMOTE_SSH_HOST with validation", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-remote-ssh-" });
+      const resolve = (input: { readonly flag?: string; readonly env?: Record<string, string> }) =>
+        resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            ...(input.flag === undefined ? {} : { remoteSshHost: Option.some(input.flag) }),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env ?? {} })),
+            ),
+          ),
+        );
+
+      expect(
+        (yield* resolve({ env: { T3CODE_REMOTE_SSH_HOST: "agent@env.example.com" } }))
+          .remoteSshHost,
+      ).toBe("agent@env.example.com");
+      expect(
+        (yield* resolve({
+          flag: "  agent@flag.example.com  ",
+          env: { T3CODE_REMOTE_SSH_HOST: "agent@env.example.com" },
+        })).remoteSshHost,
+      ).toBe("agent@flag.example.com");
+      expect(
+        (yield* resolve({
+          flag: "   ",
+          env: { T3CODE_REMOTE_SSH_HOST: "agent@env.example.com" },
+        })).remoteSshHost,
+      ).toBeUndefined();
+
+      const invalidFlagError = yield* Effect.flip(resolve({ flag: "bad host" }));
+      expect(invalidFlagError._tag).toBe("UserError");
+      expect(
+        (yield* resolve({
+          flag: "agent@flag.example.com",
+          env: { T3CODE_REMOTE_SSH_HOST: "bad host" },
+        })).remoteSshHost,
+      ).toBe("agent@flag.example.com");
+      const invalidEnvError = yield* Effect.flip(
+        resolve({ env: { T3CODE_REMOTE_SSH_HOST: "bad host" } }),
+      );
+      expect(invalidEnvError._tag).toBe("ConfigError");
+    }),
+  );
 });

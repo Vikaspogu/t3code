@@ -13,6 +13,7 @@ import {
   signsInThroughConnect,
 } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { validateRemoteSshHostDraft } from "@t3tools/client-runtime/remote-ssh-host";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
@@ -24,6 +25,8 @@ import {
   AuthEnvironmentMaintainScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  isManagedSettingPath,
   type EnvironmentId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -51,7 +54,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { ActionRow, ConfirmRow, Note, TextBlock } from "./controls.tsx";
+import { ActionRow, ConfirmRow, FieldRow, Note, TextBlock } from "./controls.tsx";
 import { checkEnvironmentUpdate } from "./environmentUpdate.ts";
 
 function failureText(
@@ -489,6 +492,98 @@ export function ProvidersSection(props: { readonly environmentId: EnvironmentId 
           );
         })}
       {error === null ? null : <Note tone="danger">{error}</Note>}
+    </GroupedSection>
+  );
+}
+
+export function RemoteSshHostSection(props: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const presentation = useAtomValue(environmentPresentations.presentationAtom(props.environmentId));
+  const canWriteSettings = useEnvironmentScope(props.environmentId, AuthSettingsWriteScope);
+  const config = presentation?.serverConfig ?? null;
+  const savedValue = config?.settings.remoteSshHost ?? "";
+  const policy = config?.managedPolicy;
+  const managedNotice =
+    policy !== undefined && isManagedSettingPath(policy, "remoteSshHost")
+      ? m(msg`Managed by ${{ organization: policy.organization }}.`)
+      : null;
+  const disabled = !canWriteSettings || managedNotice !== null;
+
+  const [draft, setDraft] = useState<{ readonly over: string; readonly text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  if (config === null) return null;
+
+  const activeDraft = draft !== null && draft.over === savedValue ? draft.text : null;
+  const displayValue = activeDraft ?? savedValue;
+  const validation = validateRemoteSshHostDraft(displayValue);
+  const validationError = activeDraft !== null && !validation.valid ? m(validation.message) : null;
+  const isDirty = activeDraft !== null && validation.valid && validation.normalized !== savedValue;
+
+  const saveValue = (nextValue: string) => {
+    if (disabled || saving || nextValue === savedValue) return;
+    setSaving(true);
+    setSaveError(null);
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId: props.environmentId, input: { patch: { remoteSshHost: nextValue } } },
+      { reportFailure: false },
+    ).then((result) => {
+      setSaving(false);
+      const failure = failureText(result, mNow);
+      if (failure !== null) {
+        setSaveError(failure);
+        return;
+      }
+      setDraft(null);
+    });
+  };
+
+  const errorMessage = validationError ?? saveError;
+
+  return (
+    <GroupedSection title={m(msg("Remote SSH host"))}>
+      <TextBlock
+        lines={[
+          m(
+            msg(
+              "SSH destination used by Remote-SSH editors when opening projects on this machine. Leave empty for automatic discovery.",
+            ),
+          ),
+        ]}
+      />
+      <FieldRow
+        key={savedValue}
+        defaultValue={savedValue}
+        placeholder="agent@ssh.example.com"
+        verbatim
+        disabled={disabled || saving}
+        onChange={(text) => {
+          setSaveError(null);
+          setDraft({ over: savedValue, text });
+        }}
+      />
+      {managedNotice === null ? null : <Note>{managedNotice}</Note>}
+      {errorMessage === null ? null : <Note tone="danger">{errorMessage}</Note>}
+      {!disabled && isDirty && validation.valid ? (
+        <ActionRow
+          icon="checkmark.circle"
+          title={m(msg("Save remote SSH host"))}
+          busy={saving}
+          disabled={saving}
+          onPress={() => saveValue(validation.normalized)}
+        />
+      ) : null}
+      {!disabled && savedValue.length > 0 ? (
+        <ActionRow
+          icon="xmark.circle"
+          title={m(msg("Clear remote SSH host"))}
+          disabled={saving}
+          onPress={() => saveValue("")}
+        />
+      ) : null}
     </GroupedSection>
   );
 }

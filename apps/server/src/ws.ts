@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  type RemoteOpenTarget,
 } from "@t3tools/contracts";
 import * as OrbitVoiceCalls from "./orbit-voice/VoiceCalls.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
@@ -438,7 +439,8 @@ const withLateConfigDiscovery = <E, R>(
   options?: { readonly discoveryDeltas?: boolean },
 ) => {
   const discoveryDeltas = options?.discoveryDeltas === true;
-  // A settings change can rename the environment; its label rides along to the accumulator.
+  // A settings change can rename the environment or change remoteSshHost; resolve both here.
+  let lastRemoteSshHost = config.settings.remoteSshHost;
   const labelledUpdates = liveUpdates.pipe(
     Stream.mapEffect(
       (
@@ -449,15 +451,28 @@ const withLateConfigDiscovery = <E, R>(
             readonly type: "settingsUpdatedWithLabel";
             readonly event: Extract<ServerConfigStreamEvent, { type: "settingsUpdated" }>;
             readonly label: string;
+            readonly remoteOpenTargets: ReadonlyArray<RemoteOpenTarget> | undefined;
           }
-      > =>
-        event.type === "settingsUpdated"
-          ? Effect.map(environmentLabel, (label) => ({
-              type: "settingsUpdatedWithLabel" as const,
-              event,
-              label,
-            }))
-          : Effect.succeed(event),
+      > => {
+        if (event.type !== "settingsUpdated") {
+          return Effect.succeed(event);
+        }
+        const remoteSshHostChanged = event.payload.settings.remoteSshHost !== lastRemoteSshHost;
+        lastRemoteSshHost = event.payload.settings.remoteSshHost;
+        return Effect.all({
+          label: environmentLabel,
+          remoteOpenTargets: remoteSshHostChanged
+            ? remoteOpenTargets.resolveTargets()
+            : Effect.undefined,
+        }).pipe(
+          Effect.map(({ label, remoteOpenTargets: nextTargets }) => ({
+            type: "settingsUpdatedWithLabel" as const,
+            event,
+            label,
+            remoteOpenTargets: nextTargets,
+          })),
+        );
+      },
     ),
   );
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
@@ -509,8 +524,25 @@ const withLateConfigDiscovery = <E, R>(
     ),
   ).pipe(
     Stream.mapAccum(
-      (): ClientServerConfig => config,
-      (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
+      (): {
+        readonly config: ClientServerConfig;
+        readonly remoteOpenTargetsRefreshedBySettings: boolean;
+      } => ({ config, remoteOpenTargetsRefreshedBySettings: false }),
+      (
+        state,
+        event,
+      ): readonly [
+        {
+          readonly config: ClientServerConfig;
+          readonly remoteOpenTargetsRefreshedBySettings: boolean;
+        },
+        ReadonlyArray<ServerConfigStreamEvent>,
+      ] => {
+        const current = state.config;
+        const withConfig = (
+          next: ClientServerConfig,
+          remoteOpenTargetsRefreshedBySettings = state.remoteOpenTargetsRefreshedBySettings,
+        ) => ({ config: next, remoteOpenTargetsRefreshedBySettings });
         switch (event.type) {
           case "editorsResolved": {
             const {
@@ -521,7 +553,7 @@ const withLateConfigDiscovery = <E, R>(
             } = current;
             const next = { ...rest, ...event.editorConfig };
             return [
-              next,
+              withConfig(next),
               [
                 discoveryDeltas
                   ? { version: 1, type: "discoveryUpdated", payload: event.editorConfig }
@@ -530,9 +562,15 @@ const withLateConfigDiscovery = <E, R>(
             ];
           }
           case "remoteOpenTargetsResolved": {
+            if (
+              state.remoteOpenTargetsRefreshedBySettings ||
+              JSON.stringify(current.remoteOpenTargets ?? []) === JSON.stringify(event.targets)
+            ) {
+              return [state, []];
+            }
             const next = { ...current, remoteOpenTargets: event.targets };
             return [
-              next,
+              withConfig(next),
               [
                 discoveryDeltas
                   ? {
@@ -546,11 +584,11 @@ const withLateConfigDiscovery = <E, R>(
           }
           case "directEndpointsResolved": {
             if (JSON.stringify(current.directEndpoints ?? []) === JSON.stringify(event.endpoints)) {
-              return [current, []];
+              return [state, []];
             }
             const next = { ...current, directEndpoints: event.endpoints };
             return [
-              next,
+              withConfig(next),
               [
                 discoveryDeltas
                   ? {
@@ -564,30 +602,59 @@ const withLateConfigDiscovery = <E, R>(
           }
           case "scratchRootResolved": {
             const next = { ...current, scratchWorkspaceRoot: event.root };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            return [withConfig(next), [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
-            return [{ ...current, ...event.payload }, [event]];
+            return [withConfig({ ...current, ...event.payload }), [event]];
           case "providerStatuses":
-            return [{ ...current, providers: event.payload.providers }, [event]];
+            return [withConfig({ ...current, providers: event.payload.providers }), [event]];
           case "settingsUpdatedWithLabel": {
             const { settings, ...telemetryStatus } = event.event.payload;
-            const updated = {
+            const refreshedBySettings =
+              state.remoteOpenTargetsRefreshedBySettings || event.remoteOpenTargets !== undefined;
+            const nextTargets =
+              event.remoteOpenTargets !== undefined &&
+              JSON.stringify(event.remoteOpenTargets) !==
+                JSON.stringify(current.remoteOpenTargets ?? [])
+                ? event.remoteOpenTargets
+                : undefined;
+            const updated: ClientServerConfig = {
               ...current,
               settings,
               observability: { ...current.observability, ...telemetryStatus },
+              ...(nextTargets !== undefined ? { remoteOpenTargets: nextTargets } : {}),
             };
-            if (event.label === current.environment.label) return [updated, [event.event]];
-            // Clients read the environment's label from snapshots, so a rename resends one.
-            const next = {
-              ...updated,
-              environment: { ...current.environment, label: event.label },
-            };
-            return [next, [{ version: 1, type: "snapshot", config: next }]];
+            const labelChanged = event.label !== current.environment.label;
+            if (!labelChanged && nextTargets === undefined) {
+              return [withConfig(updated, refreshedBySettings), [event.event]];
+            }
+            const next = labelChanged
+              ? {
+                  ...updated,
+                  environment: { ...current.environment, label: event.label },
+                }
+              : updated;
+            if (labelChanged || !discoveryDeltas || nextTargets === undefined) {
+              return [
+                withConfig(next, refreshedBySettings),
+                [{ version: 1, type: "snapshot", config: next }],
+              ];
+            }
+            return [
+              withConfig(next, refreshedBySettings),
+              [
+                event.event,
+                {
+                  version: 1,
+                  type: "discoveryUpdated",
+                  payload: { remoteOpenTargets: nextTargets },
+                },
+              ],
+            ];
           }
           // Themes and usage-limit sources survive snapshots because snapshots never include them.
           default:
-            return [current, [event]];
+            return [state, [event]];
         }
       },
     ),

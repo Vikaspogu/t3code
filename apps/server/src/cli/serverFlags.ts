@@ -72,6 +72,12 @@ const lanFlag = Flag.Boolean("lan").pipe(
   ),
   Flag.optional,
 );
+const remoteSshHostFlag = Flag.String("remote-ssh-host").pipe(
+  Flag.withDescription(
+    "Explicit [user@]host destination for Remote-SSH editors (equivalent to T3CODE_REMOTE_SSH_HOST).",
+  ),
+  Flag.optional,
+);
 
 export const sharedServerCommandFlags = {
   mode: modeFlag,
@@ -92,4 +98,5 @@ export const sharedServerCommandFlags = {
   tailscaleServeEnabled: tailscaleServeFlag,
   tailscaleServePort: tailscaleServePortFlag,
   lan: lanFlag,
+  remoteSshHost: remoteSshHostFlag,
 } as const;
