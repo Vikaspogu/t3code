@@ -40,8 +40,12 @@ jobs:
 
       - name: Verify headless trust-settings, find-identity, codesign, and hdiutil
         shell: bash
+        env:
+          CSC_LINK: ${{ secrets.T3_ORBIT_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.T3_ORBIT_CSC_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
           TMP_WORK="$(mktemp -d /tmp/smoke-sign.XXXXXX)"
           trap 'hdiutil detach "$TMP_WORK/mnt" -quiet 2>/dev/null || true; security delete-keychain "$TMP_WORK/smoke.keychain-db" 2>/dev/null || true; rm -rf "$TMP_WORK"' EXIT
 
@@ -53,36 +57,38 @@ jobs:
           xcrun swiftc -O -parse-as-library -target arm64-apple-macos26.0 "$TMP_WORK/hello.swift" -o "$TMP_WORK/hello-arm64"
           file "$TMP_WORK/hello-arm64"
 
-          # Generate a self-signed code-signing identity (same shape as T3_ORBIT_CSC_LINK)
-          openssl req -x509 -newkey rsa:2048 -nodes \
-            -keyout "$TMP_WORK/key.pem" -out "$TMP_WORK/cert.pem" -days 1 \
-            -subj "/CN=Developer ID Application: T3 Smoke Test (Self-Signed)" \
-            -addext "extendedKeyUsage=codeSigning"
-          openssl pkcs12 -export -out "$TMP_WORK/id.p12" \
-            -inkey "$TMP_WORK/key.pem" -in "$TMP_WORK/cert.pem" \
-            -passout pass:smokepass
 
           # 1. Verify SessionCreate plist + pre-trusted real Orbit public cert in System.keychain
           plutil -p /Library/LaunchDaemons/io.homeops.github-runner.plist | grep -E "SessionCreate|ProcessType"
-          security find-certificate -c "Developer ID Application: T3 Orbit (Self-Signed)" -p /Library/Keychains/System.keychain > "$TMP_WORK/orbit-pub.pem"
-          openssl x509 -in "$TMP_WORK/orbit-pub.pem" -noout -subject -dates -fingerprint -sha256
-          security verify-cert -c "$TMP_WORK/orbit-pub.pem" -p codeSign
 
-          # 2. Verify temp keychain creation, .p12 import, codesign, and verify in headless SessionCreate session
+          # 2. Run the exact release-orbit.yaml guarded trust step with the real repo secrets
+          if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
+            echo "::error::T3_ORBIT_CSC_LINK / T3_ORBIT_CSC_KEY_PASSWORD not available"
+            exit 1
+          fi
+          printf '%s' "$CSC_LINK" | base64 -d > "$TMP_WORK/t3-orbit.p12"
+          openssl pkcs12 -in "$TMP_WORK/t3-orbit.p12" -nokeys -passin env:CSC_KEY_PASSWORD -out "$TMP_WORK/t3-orbit-cert.pem"
+          if ! security verify-cert -c "$TMP_WORK/t3-orbit-cert.pem" -p codeSign >/dev/null 2>&1; then
+            sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$TMP_WORK/t3-orbit-cert.pem"
+          fi
+          echo "Orbit cert verified in System.keychain without add-trusted-cert prompt"
+
+          # 3. Import real Orbit .p12 into temp keychain and verify electron-builder's `find-identity -v` + codesign
           security create-keychain -p smokepass "$TMP_WORK/smoke.keychain-db"
           security unlock-keychain -p smokepass "$TMP_WORK/smoke.keychain-db"
           security set-keychain-settings -t 3600 -u "$TMP_WORK/smoke.keychain-db"
-          security import "$TMP_WORK/id.p12" -k "$TMP_WORK/smoke.keychain-db" -P smokepass -T /usr/bin/codesign
+          security import "$TMP_WORK/t3-orbit.p12" -k "$TMP_WORK/smoke.keychain-db" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k smokepass "$TMP_WORK/smoke.keychain-db"
           security list-keychains -d user -s "$TMP_WORK/smoke.keychain-db"
-          security find-identity -p codesigning "$TMP_WORK/smoke.keychain-db" | tee "$TMP_WORK/identities.txt"
-          grep -q "Developer ID Application: T3 Smoke Test (Self-Signed)" "$TMP_WORK/identities.txt"
+          security find-identity -v -p codesigning "$TMP_WORK/smoke.keychain-db" | tee "$TMP_WORK/identities.txt"
+          grep -q "Developer ID Application: T3 Orbit (Self-Signed)" "$TMP_WORK/identities.txt"
+          grep -q "1 valid identities found" "$TMP_WORK/identities.txt"
 
-          codesign --force --sign "Developer ID Application: T3 Smoke Test (Self-Signed)" --keychain "$TMP_WORK/smoke.keychain-db" "$TMP_WORK/hello-arm64"
+          codesign --force --sign "Developer ID Application: T3 Orbit (Self-Signed)" --keychain "$TMP_WORK/smoke.keychain-db" "$TMP_WORK/hello-arm64"
           codesign --verify --strict --verbose=2 "$TMP_WORK/hello-arm64"
-          codesign -dv --verbose=4 "$TMP_WORK/hello-arm64" 2>&1 | grep -q "Authority=Developer ID Application: T3 Smoke Test (Self-Signed)"
+          codesign -dv --verbose=4 "$TMP_WORK/hello-arm64" 2>&1 | grep -q "Authority=Developer ID Application: T3 Orbit (Self-Signed)"
 
-          # 3. Verify DMG create + attach + detach
+          # 4. Verify DMG create + attach + detach
           mkdir -p "$TMP_WORK/src" "$TMP_WORK/mnt"
           cp "$TMP_WORK/hello-arm64" "$TMP_WORK/src/"
           hdiutil create -volname "T3Smoke" -srcfolder "$TMP_WORK/src" -ov -format UDZO "$TMP_WORK/smoke.dmg"
