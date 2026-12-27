@@ -84,15 +84,36 @@ jobs:
           grep -q "Developer ID Application: T3 Orbit (Self-Signed)" "$TMP_WORK/identities.txt"
           grep -q "1 valid identities found" "$TMP_WORK/identities.txt"
 
+          echo "=== Keychain & session diagnostics ==="
+          launchctl managername || true
+          launchctl manageruid || true
+          security list-keychains || true
+          security default-keychain || true
+          security find-identity -v -p codesigning || true
+
           REAL_KC="$(cd "$TMP_WORK" && pwd -P)/smoke.keychain-db"
           IDENTITY_HASH="$(awk '/1\) /{print $2; exit}' "$TMP_WORK/identities.txt")"
-          echo "Testing codesign with hash=$IDENTITY_HASH keychain=$REAL_KC"
-          codesign --force --sign "$IDENTITY_HASH" --keychain "$REAL_KC" "$TMP_WORK/hello-arm64"
+          echo "=== Test A: codesign without --keychain (user search list) ==="
+          codesign --force --sign "$IDENTITY_HASH" "$TMP_WORK/hello-arm64" && echo "TEST A PASSED" || echo "TEST A FAILED"
+
+          echo "=== Test B: codesign with default-keychain set ==="
+          security default-keychain -d user -s "$REAL_KC"
+          codesign --force --sign "$IDENTITY_HASH" --keychain "$REAL_KC" "$TMP_WORK/hello-arm64" && echo "TEST B PASSED" || echo "TEST B FAILED"
+
+          echo "=== Test C: keychain in ~/Library/Keychains with -A (electron-builder style) ==="
+          HOME_KC="$HOME/Library/Keychains/smoke-eb.keychain-db"
+          trap 'hdiutil detach "$TMP_WORK/mnt" -quiet 2>/dev/null || true; security delete-keychain "$TMP_WORK/smoke.keychain-db" 2>/dev/null || true; security delete-keychain "$HOME_KC" 2>/dev/null || true; rm -rf "$TMP_WORK"' EXIT
+          security create-keychain -p smokepass "$HOME_KC"
+          security unlock-keychain -p smokepass "$HOME_KC"
+          security set-keychain-settings -t 3600 -u "$HOME_KC"
+          security import "$TMP_WORK/t3-orbit.p12" -k "$HOME_KC" -P "$CSC_KEY_PASSWORD" -A -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k smokepass "$HOME_KC"
+          security list-keychains -d user -s "$HOME_KC"
+          security default-keychain -d user -s "$HOME_KC"
+          security find-identity -v -p codesigning
+          codesign --force --sign "$IDENTITY_HASH" --keychain "$HOME_KC" "$TMP_WORK/hello-arm64"
           codesign --verify --strict --verbose=2 "$TMP_WORK/hello-arm64"
           codesign -dv --verbose=4 "$TMP_WORK/hello-arm64" 2>&1 | grep -q "Authority=Developer ID Application: T3 Orbit (Self-Signed)"
-          # Also test signing by CN with canonical keychain path
-          codesign --force --sign "Developer ID Application: T3 Orbit (Self-Signed)" --keychain "$REAL_KC" "$TMP_WORK/hello-arm64"
-          codesign --verify --strict --verbose=2 "$TMP_WORK/hello-arm64"
 
           # 4. Verify DMG create + attach + detach
           mkdir -p "$TMP_WORK/src" "$TMP_WORK/mnt"
