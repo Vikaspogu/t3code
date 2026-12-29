@@ -5124,15 +5124,28 @@ export const layerWsRpc = (
                 input.resource._tag === "native-app-icon" ||
                 input.resource._tag === "environment-theme-background" ||
                 input.resource._tag === "tool-output-image" ||
-                input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
-                // A network path is served only from the thread's project, looked up below.
-                (input.resource._tag === "media-file" &&
-                  path.isAbsolute(input.resource.path) &&
-                  !isNetworkPath(input.resource.path))
+                input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET
               ) {
                 return yield* issueAssetUrl({
                   resource: input.resource,
                   sessionId: currentSessionId,
+                });
+              }
+              if (
+                input.resource._tag === "media-file" &&
+                path.isAbsolute(input.resource.path) &&
+                !isNetworkPath(input.resource.path)
+              ) {
+                // Local-host fallback requests may carry another environment's threadId; ignore misses.
+                const thread = yield* threadManagement
+                  .getThreadRecords(input.resource.threadId, [])
+                  .pipe(Effect.option);
+                return yield* issueAssetUrl({
+                  resource: input.resource,
+                  sessionId: currentSessionId,
+                  ...(Option.isSome(thread)
+                    ? { providerInstanceId: thread.value.thread.modelSelection.instanceId }
+                    : {}),
                 });
               }
               if (input.resource._tag === "draft-workspace-file") {
@@ -5198,6 +5211,7 @@ export const layerWsRpc = (
               return yield* issueAssetUrl({
                 resource: input.resource,
                 workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
+                providerInstanceId: thread.thread.modelSelection.instanceId,
               });
             }),
           [WS_METHODS.assetsPersistChatAttachments]: (input) =>

@@ -18,6 +18,10 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import type {
+  ProviderInstance,
+  ProviderRemoteMediaReader,
+} from "@t3tools/provider-core/server/driver";
 import { PROJECT_FAVICON_FALLBACK_MARKER } from "@t3tools/shared/projectFavicon";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import { describe, expect, it } from "@effect/vitest";
@@ -26,6 +30,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -43,6 +49,7 @@ import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAda
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
@@ -2199,5 +2206,313 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
           expect(yield* Effect.promise(() => updatedByMtime.text())).toBe("body{color:tan}");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("issues and streams provider-backed remote media assets", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const instanceId = ProviderInstanceId.make("hermes-remote-media");
+        // Minimal 16x12 PNG header + payload bytes.
+        const pngBytes = Uint8Array.from([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+          0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x0c, 0x08, 0x06, 0x00, 0x00, 0x00,
+        ]);
+        const statCalls: Array<string> = [];
+        const remoteFilePath = "/opt/data/bedroom-ideas/vanity.png";
+        let currentTargetKey = "https://hermes.test";
+        const openCalls: Array<{
+          readonly range?: string;
+          readonly ifRange?: string;
+          readonly ifNoneMatch?: string;
+          readonly ifModifiedSince?: string;
+          readonly method?: "GET" | "HEAD";
+        }> = [];
+        const remoteMedia: ProviderRemoteMediaReader = {
+          get targetKey() {
+            return currentTargetKey;
+          },
+          statMediaFile: (input) => {
+            statCalls.push(input.path);
+            if (input.path !== remoteFilePath) return Effect.succeed(null);
+            return Effect.succeed({
+              filePath: remoteFilePath,
+              headerBytes: pngBytes,
+              revision: '"remote-v1"',
+            });
+          },
+          openMediaFile: (input) => {
+            openCalls.push({
+              ...(input.range !== undefined ? { range: input.range } : {}),
+              ...(input.ifRange !== undefined ? { ifRange: input.ifRange } : {}),
+              ...(input.ifNoneMatch !== undefined ? { ifNoneMatch: input.ifNoneMatch } : {}),
+              ...(input.ifModifiedSince !== undefined
+                ? { ifModifiedSince: input.ifModifiedSince }
+                : {}),
+              ...(input.method !== undefined ? { method: input.method } : {}),
+            });
+            if (input.path !== remoteFilePath) return Effect.succeed(null);
+            if (input.ifNoneMatch === '"remote-v1"') {
+              return Effect.succeed({
+                status: 304,
+                body: Stream.empty,
+                etag: '"remote-v1"',
+              });
+            }
+            if (input.range === "bytes=0-7") {
+              return Effect.succeed({
+                status: 206,
+                body: Stream.make(pngBytes.subarray(0, 8)),
+                contentLength: 8,
+                contentRange: `bytes 0-7/${pngBytes.byteLength}`,
+                acceptRanges: "bytes",
+                etag: '"remote-v1"',
+              });
+            }
+            return Effect.succeed({
+              status: 200,
+              body: input.method === "HEAD" ? Stream.empty : Stream.make(pngBytes),
+              contentLength: pngBytes.byteLength,
+              acceptRanges: "bytes",
+              etag: '"remote-v1"',
+            });
+          },
+        };
+        const remoteRegistryLayer = Layer.effect(
+          ProviderInstanceRegistry.ProviderInstanceRegistry,
+          Effect.map(PubSub.unbounded<void>(), (changes) =>
+            ProviderInstanceRegistry.ProviderInstanceRegistry.of({
+              getInstance: Effect.fn("Test.getInstance")((id) =>
+                Effect.succeed(
+                  id === instanceId ? ({ remoteMedia } as unknown as ProviderInstance) : undefined,
+                ),
+              ),
+              listInstances: Effect.succeed([]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.fromPubSub(changes),
+              subscribeChanges: PubSub.subscribe(changes),
+            }),
+          ),
+        );
+
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const shared = yield* Layer.build(
+          Layer.mergeAll(
+            layerTest,
+            remoteRegistryLayer,
+            Layer.succeed(Orchestrator.OrchestratorV2, orchestrator),
+          ),
+        );
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: remoteFilePath,
+          },
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared));
+
+        expect(issued.imageDimensions).toEqual({ width: 16, height: 12 });
+        expect(issued.fileRevision).toBe('"remote-v1"');
+
+        const { handler, dispose } = HttpRouter.toWebHandler(
+          layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+          { disableLogger: true },
+        );
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+
+        const url = `http://localhost${issued.relativeUrl}`;
+        const getResponse = yield* Effect.promise(() => handler(new Request(url)));
+        expect(getResponse.status).toBe(200);
+        expect(getResponse.headers.get("content-type")).toBe("image/png");
+        expect(getResponse.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(getResponse.headers.get("etag")).toBe('"remote-v1"');
+        expect(new Uint8Array(yield* Effect.promise(() => getResponse.arrayBuffer()))).toEqual(
+          pngBytes,
+        );
+
+        const headResponse = yield* Effect.promise(() =>
+          handler(new Request(url, { method: "HEAD", headers: { range: "bytes=0-7" } })),
+        );
+        expect(headResponse.status).toBe(200);
+        expect(headResponse.headers.get("content-length")).toBe(String(pngBytes.byteLength));
+        expect(openCalls.at(-1)).toEqual({ method: "HEAD" });
+        expect(new Uint8Array(yield* Effect.promise(() => headResponse.arrayBuffer()))).toEqual(
+          new Uint8Array(0),
+        );
+
+        const rangeResponse = yield* Effect.promise(() =>
+          handler(
+            new Request(url, {
+              headers: {
+                range: "bytes=0-7",
+                "if-range": '"remote-v1"',
+                "if-modified-since": "Wed, 21 Oct 2015 07:28:00 GMT",
+              },
+            }),
+          ),
+        );
+        expect(rangeResponse.status).toBe(206);
+        expect(rangeResponse.headers.get("content-range")).toBe(`bytes 0-7/${pngBytes.byteLength}`);
+        expect(openCalls.at(-1)).toEqual({
+          method: "GET",
+          range: "bytes=0-7",
+          ifRange: '"remote-v1"',
+          ifModifiedSince: "Wed, 21 Oct 2015 07:28:00 GMT",
+        });
+        expect(new Uint8Array(yield* Effect.promise(() => rangeResponse.arrayBuffer()))).toEqual(
+          pngBytes.subarray(0, 8),
+        );
+
+        const notModified = yield* Effect.promise(() =>
+          handler(new Request(url, { headers: { "if-none-match": '"remote-v1"' } })),
+        );
+        expect(notModified.status).toBe(304);
+
+        const wrongNameUrl = url.replace(/vanity\.png$/, "other.png");
+        const wrongName = yield* Effect.promise(() => handler(new Request(wrongNameUrl)));
+        expect(wrongName.status).toBe(404);
+
+        const downloadIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: remoteFilePath,
+            disposition: "attachment",
+          },
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared));
+        const downloadResponse = yield* Effect.promise(() =>
+          handler(new Request(`http://localhost${downloadIssued.relativeUrl}`)),
+        );
+        expect(downloadResponse.status).toBe(200);
+        expect(downloadResponse.headers.get("content-type")).toBe("application/octet-stream");
+        expect(downloadResponse.headers.get("content-disposition")).toContain("attachment");
+
+        // Reconfiguring the instance to another target host invalidates previously signed URLs.
+        currentTargetKey = "https://other-hermes.test";
+        const afterReconfigure = yield* Effect.promise(() => handler(new Request(url)));
+        expect(afterReconfigure.status).toBe(404);
+        currentTargetKey = "https://hermes.test";
+
+        // Non-previewable inline extensions, network paths, and escaping relative paths skip remote probing.
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const localDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-local-fallback-",
+        });
+        const localPng = path.join(localDir, "local.png");
+        yield* fileSystem.writeFile(localPng, pngBytes);
+
+        const countBefore = statCalls.length;
+        const rejectedInline = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "/opt/data/bedroom-ideas/notes.md",
+          },
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        const rejectedNetwork = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "\\\\fileserver\\share\\vanity.png",
+          },
+          workspaceRoot: localDir,
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        const rejectedTraversal = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "../vanity.png",
+          },
+          workspaceRoot: localDir,
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        expect(statCalls).toHaveLength(countBefore);
+        expect(rejectedInline._tag).toBe("AssetWorkspaceAssetNotFoundError");
+        expect(rejectedNetwork._tag).toBe("AssetWorkspaceAssetNotFoundError");
+        expect(rejectedTraversal._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+        // Relative paths inside workspaceRoot resolve to absolute remote paths before probing.
+        const relativeIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "vanity.png",
+          },
+          workspaceRoot: "/opt/data/bedroom-ideas",
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared));
+        expect(relativeIssued.relativeUrl).toMatch(/\/vanity\.png$/);
+        expect(statCalls.at(-1)).toBe(remoteFilePath);
+
+        const nestedRelativeIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "sub/../vanity.png",
+          },
+          workspaceRoot: "/opt/data/bedroom-ideas",
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared));
+        expect(nestedRelativeIssued.relativeUrl).toMatch(/\/vanity\.png$/);
+        expect(statCalls.at(-1)).toBe(remoteFilePath);
+
+        const countBeforePosixRejections = statCalls.length;
+        const rejectedPosixTraversal = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "../vanity.png",
+          },
+          workspaceRoot: "/opt/data/bedroom-ideas",
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        const rejectedUncWorkspace = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "vanity.png",
+          },
+          workspaceRoot: "//fileserver/share",
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        expect(statCalls).toHaveLength(countBeforePosixRejections);
+        expect(rejectedPosixTraversal._tag).toBe("AssetWorkspaceRootNormalizationError");
+        expect(rejectedUncWorkspace._tag).toBe("AssetWorkspaceRootNormalizationError");
+
+        const backslashStat = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: "images\\cover.png",
+          },
+          workspaceRoot: "/opt/data/bedroom-ideas",
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared), Effect.flip);
+        expect(backslashStat._tag).toBe("AssetWorkspaceRootNormalizationError");
+        expect(statCalls.at(-1)).toBe("/opt/data/bedroom-ideas/images\\cover.png");
+
+        // Missing remote media falls back to local filesystem serving.
+        const localFallbackIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "media-file",
+            threadId: ThreadId.make("thread-hermes-media"),
+            path: localPng,
+          },
+          providerInstanceId: instanceId,
+        }).pipe(Effect.provide(shared));
+        const localFallbackResp = yield* Effect.promise(() =>
+          handler(new Request(`http://localhost${localFallbackIssued.relativeUrl}`)),
+        );
+        expect(localFallbackResp.status).toBe(200);
+        expect(
+          new Uint8Array(yield* Effect.promise(() => localFallbackResp.arrayBuffer())),
+        ).toEqual(pngBytes);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -20,6 +20,7 @@ import {
   NativeAppIconReference,
   TurnItemId,
   EnvironmentThemeId,
+  ProviderInstanceId,
 } from "@t3tools/contracts";
 import {
   hostPreviewMimeTypeFromExtension,
@@ -28,7 +29,11 @@ import {
   isWorkspaceVideoPreviewPath,
   WORKSPACE_BROWSER_PREVIEW_EXTENSIONS,
 } from "@t3tools/shared/filePreview";
-import { readImageDimensions, type ImageDimensions } from "@t3tools/shared/imageDimensions";
+import {
+  IMAGE_DIMENSIONS_HEADER_BYTES,
+  readImageDimensions,
+  type ImageDimensions,
+} from "@t3tools/shared/imageDimensions";
 import { MCP_APP_MAX_HTML_BYTES } from "@t3tools/shared/mcpApp";
 import {
   isProjectFaviconPath,
@@ -58,6 +63,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
@@ -222,6 +228,15 @@ const AssetClaimsSchema = Schema.Union([
     repository: Schema.optionalKey(Schema.String),
     expiresAt: Schema.Number,
   }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("provider-remote-media"),
+    instanceId: ProviderInstanceId,
+    targetKey: Schema.String,
+    filePath: Schema.String,
+    download: Schema.optionalKey(Schema.Boolean),
+    expiresAt: Schema.Number,
+  }),
 ]);
 type AssetClaims = typeof AssetClaimsSchema.Type;
 
@@ -258,6 +273,15 @@ export type ResolvedAsset =
       readonly cwd: string;
       readonly repository?: string;
       readonly expiresAt: number;
+    }
+  | {
+      readonly kind: "provider-remote-media";
+      readonly instanceId: ProviderInstanceId;
+      readonly targetKey: string;
+      readonly filePath: string;
+      readonly fileName: string;
+      readonly mimeType: string;
+      readonly download?: boolean;
     };
 
 function decodeClaims(encodedPayload: string): AssetClaims | null {
@@ -520,6 +544,101 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
   },
 );
 
+const resolvePosixWithinRoot = (root: string, candidate: string): string | null => {
+  const normalize = (value: string): ReadonlyArray<string> => {
+    const segments: Array<string> = [];
+    for (const part of value.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === "..") {
+        segments.pop();
+      } else {
+        segments.push(part);
+      }
+    }
+    return segments;
+  };
+  const rootSegments = normalize(root);
+  const resolvedSegments = normalize(`${root}/${candidate}`);
+  if (
+    resolvedSegments.length < rootSegments.length ||
+    rootSegments.some((segment, index) => resolvedSegments[index] !== segment)
+  ) {
+    return null;
+  }
+  return `/${resolvedSegments.join("/")}`;
+};
+
+const tryFinalizeRemoteMediaFileAsset = Effect.fn("AssetAccess.tryFinalizeRemoteMediaFileAsset")(
+  function* (input: {
+    readonly providerInstanceId: ProviderInstanceId | undefined;
+    readonly workspaceRoot: string | undefined;
+    readonly resource: Extract<AssetResource, { readonly _tag: "media-file" }>;
+    readonly expiresAt: number;
+  }) {
+    if (input.providerInstanceId === undefined) return null;
+    if (isNetworkPath(input.resource.path)) return null;
+    const registry = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
+    if (Option.isNone(registry)) return null;
+    const instance = yield* registry.value.getInstance(input.providerInstanceId);
+    if (!instance?.remoteMedia || !instance.remoteMedia.targetKey) return null;
+
+    const path = yield* Path.Path;
+    let remotePath = input.resource.path;
+    const isPosixAbsolute = remotePath.startsWith("/");
+    if (!isPosixAbsolute && !path.isAbsolute(remotePath)) {
+      if (!input.workspaceRoot || isNetworkPath(input.workspaceRoot)) return null;
+      if (input.workspaceRoot.startsWith("/")) {
+        const resolved = resolvePosixWithinRoot(input.workspaceRoot, remotePath);
+        if (!resolved || isNetworkPath(resolved)) return null;
+        remotePath = resolved;
+      } else {
+        const resolvedWorkspaceRoot = path.resolve(input.workspaceRoot);
+        const resolved = path.resolve(resolvedWorkspaceRoot, remotePath);
+        if (isNetworkPath(resolved) || !isWithinRoot(path, resolved, resolvedWorkspaceRoot)) {
+          return null;
+        }
+        remotePath = resolved;
+      }
+    }
+    const download = input.resource.disposition === "attachment";
+    const requestedExt = path.extname(remotePath);
+    if (!download && hostPreviewMimeTypeFromExtension(requestedExt) === null) {
+      return null;
+    }
+    const wantsDimensions = HEADER_IMAGE_EXTENSIONS.has(requestedExt.toLowerCase());
+    const stat = yield* instance.remoteMedia.statMediaFile({
+      path: remotePath,
+      maxHeaderBytes: wantsDimensions ? IMAGE_DIMENSIONS_HEADER_BYTES : 0,
+    });
+    if (!stat) return null;
+
+    const fileName = path.basename(stat.filePath);
+    if (!fileName || fileName === "." || fileName === "..") return null;
+    const resolvedExt = path.extname(stat.filePath);
+    if (!download && hostPreviewMimeTypeFromExtension(resolvedExt) === null) {
+      return null;
+    }
+    const imageDimensions =
+      HEADER_IMAGE_EXTENSIONS.has(resolvedExt.toLowerCase()) && stat.headerBytes !== undefined
+        ? readImageDimensions(stat.headerBytes)
+        : null;
+    return {
+      claims: {
+        version: 1 as const,
+        kind: "provider-remote-media" as const,
+        instanceId: input.providerInstanceId,
+        targetKey: instance.remoteMedia.targetKey,
+        filePath: stat.filePath,
+        ...(download ? { download: true } : {}),
+        expiresAt: input.expiresAt,
+      },
+      fileName,
+      imageDimensions,
+      fileRevision: stat.revision,
+    };
+  },
+);
+
 const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileAsset")(
   function* (input: {
     readonly workspaceRoot: string;
@@ -667,6 +786,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   readonly projectFaviconPath?: string;
   /** Where a cloned project's checkout stands, while the clone tracker still knows it. */
   readonly projectCheckout?: "pending" | "cloned";
+  readonly providerInstanceId?: ProviderInstanceId;
 }) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -706,6 +826,19 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       break;
     }
     case "media-file": {
+      const remoteFinalized = yield* tryFinalizeRemoteMediaFileAsset({
+        providerInstanceId: input.providerInstanceId,
+        workspaceRoot: input.workspaceRoot,
+        resource: input.resource,
+        expiresAt,
+      });
+      if (remoteFinalized !== null) {
+        claims = remoteFinalized.claims;
+        fileName = remoteFinalized.fileName;
+        imageDimensions = remoteFinalized.imageDimensions;
+        fileRevision = remoteFinalized.fileRevision;
+        break;
+      }
       let requestedPath = expandHomePath(
         yield* toHostDrivePath(input.resource.path),
         yield* HostProcess.HomeDirectory,
@@ -1243,6 +1376,26 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
           ...(claims.download ? { download: true, fileName: path.basename(canonicalFile) } : {}),
         } satisfies ResolvedAsset)
       : null;
+  }
+  if (claims.kind === "provider-remote-media") {
+    if (!claims.targetKey) return null;
+    const fileName = path.basename(claims.filePath);
+    if (!fileName || fileName === "." || fileName === ".." || decodedPath !== fileName) {
+      return null;
+    }
+    const mimeType = claims.download
+      ? "application/octet-stream"
+      : hostPreviewMimeTypeFromExtension(path.extname(claims.filePath));
+    if (!mimeType) return null;
+    return {
+      kind: "provider-remote-media",
+      instanceId: claims.instanceId,
+      targetKey: claims.targetKey,
+      filePath: claims.filePath,
+      fileName,
+      mimeType,
+      ...(claims.download ? { download: true } : {}),
+    } satisfies ResolvedAsset;
   }
   if (claims.kind === "workspace-file-exact") {
     if (decodedPath !== path.basename(claims.relativePath)) return null;

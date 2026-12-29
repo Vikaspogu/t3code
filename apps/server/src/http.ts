@@ -61,8 +61,14 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import * as ServerConfig from "./config.ts";
-import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
+import {
+  ASSET_ROUTE_PREFIX,
+  readMcpAppHtml,
+  resolveAsset,
+  type ResolvedAsset,
+} from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
+import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
@@ -839,6 +845,78 @@ export const withRootRequestSpans = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     ),
   );
 
+const providerRemoteMediaResponse = Effect.fn("Http.providerRemoteMediaResponse")(function* (
+  asset: Extract<ResolvedAsset, { readonly kind: "provider-remote-media" }>,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const registry = yield* Effect.serviceOption(ProviderInstanceRegistry.ProviderInstanceRegistry);
+  if (Option.isNone(registry)) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  const instance = yield* registry.value.getInstance(asset.instanceId);
+  if (!instance?.remoteMedia || instance.remoteMedia.targetKey !== asset.targetKey) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  const method = request.method === "HEAD" ? "HEAD" : "GET";
+  const range = method === "GET" ? request.headers.range : undefined;
+  const ifRange = method === "GET" && range !== undefined ? request.headers["if-range"] : undefined;
+  const remote = yield* instance.remoteMedia.openMediaFile({
+    path: asset.filePath,
+    ...(range !== undefined ? { range } : {}),
+    ...(ifRange !== undefined ? { ifRange } : {}),
+    ...(request.headers["if-none-match"] !== undefined
+      ? { ifNoneMatch: request.headers["if-none-match"] }
+      : {}),
+    ...(request.headers["if-modified-since"] !== undefined
+      ? { ifModifiedSince: request.headers["if-modified-since"] }
+      : {}),
+    method,
+  });
+  if (!remote) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  if (remote.status === 416) {
+    return HttpServerResponse.empty({
+      status: 416,
+      headers: {
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        ...(remote.contentRange !== undefined ? { "Content-Range": remote.contentRange } : {}),
+      },
+    });
+  }
+  const headers = assetResponseHeaders(asset.filePath, {
+    ...(asset.download ? { download: true } : {}),
+    fileName: asset.fileName,
+    mimeType: asset.mimeType,
+  });
+  if (remote.etag !== undefined) {
+    headers.ETag = remote.etag;
+  }
+  if (remote.lastModified !== undefined) {
+    headers["Last-Modified"] = remote.lastModified;
+  }
+  if (remote.acceptRanges !== undefined) {
+    headers["Accept-Ranges"] = remote.acceptRanges;
+  }
+  if (remote.contentRange !== undefined) {
+    headers["Content-Range"] = remote.contentRange;
+  }
+  if (remote.status === 304) {
+    return HttpServerResponse.empty({
+      status: 304,
+      headers: { ...headers, Vary: "Accept-Encoding" },
+    });
+  }
+  const body = method === "HEAD" ? Stream.empty : remote.body;
+  return HttpServerResponse.stream(body, {
+    status: remote.status,
+    headers,
+    ...(headers["Content-Type"] !== undefined ? { contentType: headers["Content-Type"] } : {}),
+    ...(remote.contentLength !== undefined ? { contentLength: remote.contentLength } : {}),
+  });
+});
+
 export const layerAssetRoute = HttpRouter.add(
   "GET",
   `${ASSET_ROUTE_PREFIX}/*`,
@@ -898,6 +976,9 @@ export const layerAssetRoute = HttpRouter.add(
         request.method === "HEAD" ? "HEAD" : "GET",
         asset.mimeType,
       );
+    }
+    if (asset.kind === "provider-remote-media") {
+      return yield* providerRemoteMediaResponse(asset, request);
     }
     if (asset.kind === "source-control-media") {
       return yield* sourceControlMediaResponse(asset, request.headers).pipe(
