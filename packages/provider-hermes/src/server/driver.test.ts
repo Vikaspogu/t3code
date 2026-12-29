@@ -5,6 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { HermesDriver } from "./driver.ts";
 import { makeHermesAdapterV2 } from "./adapter.ts";
 import { vi } from "vite-plus/test";
@@ -89,6 +90,170 @@ it.layer(layerTest)("HermesDriver", (it) => {
       } finally {
         vi.unstubAllEnvs();
       }
+    }),
+  );
+
+  it.effect("reads remote media files over the Hermes Gateway download endpoint", () =>
+    Effect.gen(function* () {
+      const payload = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+      const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> =
+        [];
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        requests.push({
+          url,
+          headers: Object.fromEntries(headers.entries()),
+        });
+        expect(init?.redirect).toBe("error");
+        expect(headers.get("x-hermes-session-token")).toBe("secret");
+        const requestedPath = new URL(url).searchParams.get("path");
+        if (requestedPath !== "/opt/data/bedroom-ideas/vanity.png") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (headers.get("if-none-match") === '"etag-1"') {
+          return new Response(null, { status: 304, headers: { etag: '"etag-1"' } });
+        }
+        const range = headers.get("range");
+        if (range === "bytes=0-0") {
+          return new Response(payload.subarray(0, 1), {
+            status: 206,
+            headers: {
+              "content-range": `bytes 0-0/${payload.byteLength}`,
+              "content-length": "1",
+              "accept-ranges": "bytes",
+              etag: '"etag-1"',
+            },
+          });
+        }
+        if (range === "bytes=0-3") {
+          return new Response(payload.subarray(0, 4), {
+            status: 206,
+            headers: {
+              "content-range": `bytes 0-3/${payload.byteLength}`,
+              "content-length": "4",
+              "accept-ranges": "bytes",
+              etag: '"etag-1"',
+            },
+          });
+        }
+        return new Response(payload, {
+          status: 200,
+          headers: {
+            "content-length": String(payload.byteLength),
+            "accept-ranges": "bytes",
+            etag: '"etag-1"',
+          },
+        });
+      };
+
+      const config = {
+        ...HermesDriver.defaultConfig(),
+        endpoint: "wss://hermes.test/api/ws",
+        profileId: "/profile",
+        principalId: "uid:1000",
+      };
+      const instance = yield* HermesDriver.create({
+        instanceId: ProviderInstanceId.make("hermes-media"),
+        displayName: "Hermes media",
+        enabled: true,
+        config,
+        environment: [
+          { name: "HERMES_SESSION_TOKEN", value: "secret", sensitive: true },
+          { name: "HERMES_GATEWAY_URL", value: config.endpoint, sensitive: true },
+          { name: "HERMES_STATE_DIR", value: "/external/hermes-media", sensitive: true },
+        ],
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, "/home/ada"));
+
+      expect(instance.remoteMedia).toBeDefined();
+      const remoteMedia = instance.remoteMedia!;
+      expect(remoteMedia.targetKey).toBe("https://hermes.test");
+      requests.length = 0;
+
+      const stat = yield* remoteMedia.statMediaFile({
+        path: "/opt/data/bedroom-ideas/vanity.png",
+        maxHeaderBytes: 4,
+      });
+      expect(stat).toEqual({
+        filePath: "/opt/data/bedroom-ideas/vanity.png",
+        sizeBytes: payload.byteLength,
+        headerBytes: payload.subarray(0, 4),
+        revision: '"etag-1"',
+      });
+      expect(requests[0]?.url).toBe(
+        "https://hermes.test/api/fs/download?path=%2Fopt%2Fdata%2Fbedroom-ideas%2Fvanity.png",
+      );
+
+      const head = yield* remoteMedia.openMediaFile({
+        path: "/opt/data/bedroom-ideas/vanity.png",
+        range: "bytes=0-3",
+        method: "HEAD",
+      });
+      expect(head).toMatchObject({
+        status: 200,
+        contentLength: payload.byteLength,
+        acceptRanges: "bytes",
+        etag: '"etag-1"',
+      });
+      expect(requests.at(-1)?.headers.range).toBe("bytes=0-0");
+
+      const partial = yield* remoteMedia.openMediaFile({
+        path: "/opt/data/bedroom-ideas/vanity.png",
+        range: "bytes=0-3",
+        ifRange: '"etag-1"',
+        ifModifiedSince: "Wed, 21 Oct 2015 07:28:00 GMT",
+      });
+      expect(partial?.status).toBe(206);
+      expect(partial?.contentRange).toBe(`bytes 0-3/${payload.byteLength}`);
+      expect(requests.at(-1)?.headers["if-range"]).toBe('"etag-1"');
+      expect(requests.at(-1)?.headers["if-modified-since"]).toBe("Wed, 21 Oct 2015 07:28:00 GMT");
+      const partialChunks = yield* Stream.runCollect(partial!.body);
+      expect(Buffer.concat(Array.from(partialChunks))).toEqual(Buffer.from(payload.subarray(0, 4)));
+
+      const notModified = yield* remoteMedia.openMediaFile({
+        path: "/opt/data/bedroom-ideas/vanity.png",
+        ifNoneMatch: '"etag-1"',
+      });
+      expect(notModified?.status).toBe(304);
+
+      const missing = yield* remoteMedia.statMediaFile({
+        path: "/opt/data/bedroom-ideas/missing.png",
+      });
+      expect(missing).toBeNull();
+    }),
+  );
+
+  it.effect("refuses remote media reads over cleartext non-loopback endpoints by default", () =>
+    Effect.gen(function* () {
+      let called = false;
+      globalThis.fetch = async () => {
+        called = true;
+        return new Response("ok", { status: 200 });
+      };
+      const config = {
+        ...HermesDriver.defaultConfig(),
+        endpoint: "ws://hermes.test/api/ws",
+        profileId: "/profile",
+        principalId: "uid:1000",
+      };
+      const instance = yield* HermesDriver.create({
+        instanceId: ProviderInstanceId.make("hermes-cleartext"),
+        displayName: "Hermes cleartext",
+        enabled: true,
+        config,
+        environment: [
+          { name: "HERMES_SESSION_TOKEN", value: "secret", sensitive: true },
+          { name: "HERMES_GATEWAY_URL", value: config.endpoint, sensitive: true },
+          { name: "HERMES_STATE_DIR", value: "/external/hermes-cleartext", sensitive: true },
+        ],
+      }).pipe(Effect.provideService(HostProcess.HomeDirectory, "/home/ada"));
+
+      called = false;
+      const stat = yield* instance.remoteMedia!.statMediaFile({
+        path: "/opt/data/bedroom-ideas/vanity.jpg",
+      });
+      expect(stat).toBeNull();
+      expect(called).toBe(false);
     }),
   );
 });

@@ -111,6 +111,42 @@ export interface ProviderInstance {
       readonly providerId: string;
     }) => Effect.Effect<void, AcpRegistryOperationError>;
   };
+  /** Reads media files that live on a remote provider host rather than the T3 server host. */
+  readonly remoteMedia?: ProviderRemoteMediaReader;
+}
+
+export interface ProviderRemoteMediaStat {
+  readonly filePath: string;
+  readonly sizeBytes?: number;
+  readonly revision?: string;
+  readonly headerBytes?: Uint8Array;
+}
+
+export interface ProviderRemoteMediaFile {
+  readonly status: 200 | 206 | 304 | 416;
+  readonly body: Stream.Stream<Uint8Array, Error>;
+  readonly contentLength?: number;
+  readonly contentRange?: string;
+  readonly acceptRanges?: string;
+  readonly etag?: string;
+  readonly lastModified?: string;
+}
+
+export interface ProviderRemoteMediaReader {
+  /** Stable identifier of the remote target (e.g. origin) bound into signed asset claims. */
+  readonly targetKey: string;
+  readonly statMediaFile: (input: {
+    readonly path: string;
+    readonly maxHeaderBytes?: number;
+  }) => Effect.Effect<ProviderRemoteMediaStat | null>;
+  readonly openMediaFile: (input: {
+    readonly path: string;
+    readonly range?: string;
+    readonly ifRange?: string;
+    readonly ifNoneMatch?: string;
+    readonly ifModifiedSince?: string;
+    readonly method?: "GET" | "HEAD";
+  }) => Effect.Effect<ProviderRemoteMediaFile | null>;
 }
 
 export interface ProviderContinuationIdentity {

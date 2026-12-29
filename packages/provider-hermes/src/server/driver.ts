@@ -2,6 +2,7 @@ import { TextGenerationError } from "@t3tools/contracts";
 import { HermesSettings, type HermesSettings as HermesSettingsValue } from "../settings.ts";
 import { makeHermesAdapterV2, HERMES_PROVIDER } from "./adapter.ts";
 import { makeHermesSnapshot } from "./status.ts";
+import { makeHermesRemoteMediaReader } from "./media.ts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -112,6 +113,7 @@ export const HermesDriver: ProviderDriver<HermesSettingsValue, ProviderHost.Prov
       snapshotForCwd: () => snapshot.getSnapshot,
       orchestrationAdapter,
       textGeneration,
+      remoteMedia: makeHermesRemoteMediaReader(config, environment),
     } satisfies ProviderInstance;
   }),
 };
