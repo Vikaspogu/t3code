@@ -184,23 +184,47 @@ const isHermesMethodNotFoundError = (error: ProviderAdapter.ProviderAdapterError
   return (
     isHermesGatewayError(gatewayError) &&
     gatewayError.operation === "rpc-response" &&
-    gatewayError.detail.includes("(code -32601)")
+    gatewayError.rpcCode === -32601
   );
 };
 const NON_DOMAIN_JSON_RPC_ERROR_CODES = new Set([-32700, -32600, -32601, -32602, -32603]);
 const isHermesSessionNotFoundError = (error: ProviderAdapter.ProviderAdapterError): boolean => {
   const gatewayError = error._tag === "ProviderAdapterProtocolError" ? error.cause : error;
-  if (!isHermesGatewayError(gatewayError) || gatewayError.operation !== "rpc-response") {
+  if (
+    !isHermesGatewayError(gatewayError) ||
+    gatewayError.operation !== "rpc-response" ||
+    gatewayError.rpcCode === undefined ||
+    NON_DOMAIN_JSON_RPC_ERROR_CODES.has(gatewayError.rpcCode) ||
+    gatewayError.rpcMessage === undefined
+  ) {
     return false;
   }
-  const match = /^(.*?)\s*\(code (-?\d+)\)$/.exec(gatewayError.detail);
-  if (!match) return false;
-  const message = match[1]?.trim() ?? "";
-  const code = Number(match[2]);
-  if (NON_DOMAIN_JSON_RPC_ERROR_CODES.has(code)) return false;
-  return /^(?:session[\s_-]*not[\s_-]*found|unknown[\s_-]*session|no[\s_-]*such[\s_-]*session)(?:$|\s*[:(])/i.test(
-    message,
+  const message = gatewayError.rpcMessage.trim();
+  return (
+    !/[\r\n]/.test(message) &&
+    /^(?:session[ \t_-]*not[ \t_-]*found|unknown[ \t_-]*session|no[ \t_-]*such[ \t_-]*session)(?:$|[ \t]*[:(])/i.test(
+      message,
+    )
   );
+};
+const decodeMatchingTextReceipt = (
+  original: HermesTextTurnReceipt,
+  raw: unknown,
+  wrongIdentityDetail = "Hermes receipt has the wrong wire identity",
+): HermesTextTurnReceipt => {
+  const receipt = decodeTextTurnReceipt(raw);
+  if (
+    receipt.ref.session_id !== original.ref.session_id ||
+    receipt.ref.profile_id !== original.ref.profile_id ||
+    receipt.authority_epoch !== original.authority_epoch ||
+    receipt.admission_id !== original.admission_id ||
+    receipt.sequence !== original.sequence ||
+    (original.execution_generation !== null &&
+      receipt.execution_generation !== original.execution_generation)
+  ) {
+    throw new Error(wrongIdentityDetail);
+  }
+  return receipt;
 };
 const protocolError = (
   detail: string,
@@ -1424,20 +1448,12 @@ export const makeHermesAdapterV2 = (input: {
         const resumedPrompts = recordField(resumed, "prompts");
         const readReceipt = (raw: unknown) =>
           Effect.try({
-            try: () => {
-              const receipt = decodeTextTurnReceipt(raw);
-              if (
-                receipt.ref.session_id !== original.ref.session_id ||
-                receipt.ref.profile_id !== original.ref.profile_id ||
-                receipt.authority_epoch !== original.authority_epoch ||
-                receipt.admission_id !== original.admission_id ||
-                receipt.execution_generation !== original.execution_generation ||
-                receipt.sequence !== original.sequence
-              ) {
-                throw new Error("Hermes restart receipt has the wrong wire identity");
-              }
-              return receipt;
-            },
+            try: () =>
+              decodeMatchingTextReceipt(
+                original,
+                raw,
+                "Hermes restart receipt has the wrong wire identity",
+              ),
             catch: (cause) => protocolError("Invalid Hermes restart receipt", cause),
           });
         let receipt = yield* readReceipt(
@@ -1637,18 +1653,13 @@ export const makeHermesAdapterV2 = (input: {
         }).pipe(Effect.mapError(failure));
         const receipt = yield* Effect.try({
           try: () => {
-            const decoded = decodeTextTurnReceipt(raw);
-            if (
-              decoded.status !== "terminal" ||
-              !decoded.outcome ||
-              decoded.ref.session_id !== original.ref.session_id ||
-              decoded.ref.profile_id !== original.ref.profile_id ||
-              decoded.authority_epoch !== original.authority_epoch ||
-              decoded.admission_id !== original.admission_id ||
-              decoded.execution_generation !== original.execution_generation ||
-              decoded.sequence !== original.sequence
-            ) {
-              throw new Error("Hermes discard receipt does not match the original admission");
+            const decoded = decodeMatchingTextReceipt(
+              original,
+              raw,
+              "Hermes discard receipt does not match the original admission",
+            );
+            if (decoded.status !== "terminal" || !decoded.outcome) {
+              throw new Error("Hermes discard receipt is not terminal");
             }
             return decoded;
           },
@@ -2306,122 +2317,48 @@ export const makeHermesAdapterV2 = (input: {
           return yield* protocolError("Hermes session.resume returned a different session");
         }
 
-        const pending = recordField(resumed, "pending");
-        const verifyMatchingReceipt = (original: HermesTextTurnReceipt, raw: unknown) =>
-          Effect.try({
-            try: () => {
-              const receipt = decodeTextTurnReceipt(raw);
-              if (
-                receipt.ref.session_id !== original.ref.session_id ||
-                receipt.ref.profile_id !== original.ref.profile_id ||
-                receipt.authority_epoch !== original.authority_epoch ||
-                receipt.admission_id !== original.admission_id ||
-                receipt.sequence !== original.sequence ||
-                (original.execution_generation !== null &&
-                  receipt.execution_generation !== original.execution_generation)
-              ) {
-                throw new Error("Hermes reconciliation receipt has the wrong wire identity");
-              }
-              return receipt;
-            },
-            catch: (cause) => protocolError("Invalid Hermes reconciliation receipt", cause),
-          });
-
-        const readVerifiedReceipt = Effect.fnUntraced(function* (original: HermesTextTurnReceipt) {
-          const raw = yield* request("prompt.receipt", {
-            session_id: sessionId,
-            admission_id: original.admission_id,
-            include_result: true,
-          });
-          return yield* verifyMatchingReceipt(original, raw);
-        });
-
-        const cleanupStaleReceipt = Effect.fnUntraced(function* (initial: HermesTextTurnReceipt) {
-          let current = initial;
-          for (let attempt = 0; attempt < 2 && current.status !== "terminal"; attempt += 1) {
-            if (hasActiveTurn()) return null;
-            if (
-              current.execution_generation === null ||
-              (current.status !== "unknown" &&
-                !(
-                  current.status === "started" &&
-                  isNewerAuthority &&
-                  runtime.authority_epoch > current.authority_epoch
-                ))
-            ) {
-              break;
-            }
-            const method =
-              current.status === "started" ? "session.interrupt" : "prompt.resolve_unknown";
-            const params =
-              current.status === "started"
-                ? {
-                    session_id: sessionId,
-                    execution_generation: current.execution_generation,
-                  }
-                : {
-                    session_id: sessionId,
-                    admission_id: current.admission_id,
-                    execution_generation: current.execution_generation,
-                  };
-            const cleaned = yield* Effect.result(request(method, params));
-            if (hasActiveTurn()) return null;
-            if (cleaned._tag === "Success") {
-              if (method === "prompt.resolve_unknown") {
-                yield* verifyMatchingReceipt(current, cleaned.success);
-              } else {
-                const handle = cleaned.success;
-                const ref = recordField(handle, "ref");
-                if (
-                  stringField(ref, "session_id") !== sessionId ||
-                  stringField(ref, "profile_id") !== current.ref.profile_id ||
-                  stringField(handle, "instance_id") !== runtime.instance_id ||
-                  integerField(handle, "authority_epoch") !== runtime.authority_epoch ||
-                  integerField(handle, "execution_generation") !== current.execution_generation
-                ) {
-                  return yield* protocolError(
-                    "Hermes replacement interrupted a different authority",
-                  );
-                }
-              }
-            }
-            current = yield* readVerifiedReceipt(current);
-            if (hasActiveTurn()) return null;
+        const decodePendingAdmissions = () => {
+          const pending = recordField(resumed, "pending");
+          if (!Array.isArray(pending)) {
+            return Effect.fail(
+              protocolError("Hermes resume has no canonical pending admission state"),
+            );
           }
-          return current;
-        });
+          return Effect.try({
+            try: () =>
+              pending.map((entry) => {
+                const inputId = stringField(entry, "input_id");
+                if (inputId === undefined || inputId.length === 0) {
+                  throw new Error("Hermes pending admission is missing input_id");
+                }
+                const receipt = decodeTextTurnReceipt(entry);
+                if (
+                  receipt.ref.session_id !== sessionId ||
+                  receipt.ref.profile_id !== existing.profileId
+                ) {
+                  throw new Error("Hermes pending admission does not match resumed session");
+                }
+                return { inputId, receipt };
+              }),
+            catch: (cause) =>
+              protocolError("Hermes resume has no canonical pending admission state", cause),
+          });
+        };
+        const decodedPending = unresolved.some((turn) => turn.receipt === null)
+          ? yield* decodePendingAdmissions()
+          : [];
 
+        // ponytail: read-only reconciliation here; non-terminal turns are refused by reserveFresh,
+        // and active interruption stays owned by recoverAfterRestart.
         for (const turn of unresolved) {
-          if (hasActiveTurn()) return;
           let candidateReceipt = turn.receipt;
           if (candidateReceipt === null) {
-            if (!Array.isArray(pending)) {
-              return yield* protocolError("Hermes resume has no canonical pending admission state");
-            }
-            const decodedPending = yield* Effect.try({
-              try: () =>
-                pending.map((entry) => {
-                  const inputId = stringField(entry, "input_id");
-                  if (inputId === undefined || inputId.length === 0) {
-                    throw new Error("Hermes pending admission is missing input_id");
-                  }
-                  const receipt = decodeTextTurnReceipt(entry);
-                  if (
-                    receipt.ref.session_id !== sessionId ||
-                    receipt.ref.profile_id !== existing.profileId
-                  ) {
-                    throw new Error("Hermes pending admission does not match resumed session");
-                  }
-                  return { inputId, receipt };
-                }),
-              catch: (cause) =>
-                protocolError("Hermes resume has no canonical pending admission state", cause),
-            });
             const matches = decodedPending.filter((entry) => entry.inputId === turn.inputId);
             if (matches.length > 1) {
               return yield* protocolError("Hermes resume admission is ambiguous");
             }
             if (matches.length === 0) {
+              if (hasActiveTurn()) return;
               yield* Effect.try({
                 try: () => {
                   store.discardUnsubmittedTextTurn(turn.inputId);
@@ -2433,8 +2370,6 @@ export const makeHermesAdapterV2 = (input: {
             }
             const recovered = matches[0]!.receipt;
             if (
-              recovered.ref.session_id !== sessionId ||
-              recovered.ref.profile_id !== existing.profileId ||
               recovered.authority_epoch !== turn.authorityEpoch ||
               recovered.sequence < 0 ||
               (recovered.execution_generation === null
@@ -2446,11 +2381,16 @@ export const makeHermesAdapterV2 = (input: {
             candidateReceipt = recovered;
           }
 
-          let current = yield* readVerifiedReceipt(candidateReceipt);
+          const raw = yield* request("prompt.receipt", {
+            session_id: sessionId,
+            admission_id: candidateReceipt.admission_id,
+            include_result: true,
+          });
+          const current = yield* Effect.try({
+            try: () => decodeMatchingTextReceipt(candidateReceipt, raw),
+            catch: (cause) => protocolError("Invalid Hermes reconciliation receipt", cause),
+          });
           if (hasActiveTurn()) return;
-          const cleaned = yield* cleanupStaleReceipt(current);
-          if (cleaned === null || hasActiveTurn()) return;
-          current = cleaned;
           if (current.status === "terminal" && current.outcome) {
             yield* Effect.try({
               try: () => {

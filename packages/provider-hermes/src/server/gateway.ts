@@ -16,6 +16,8 @@ export class HermesGatewayError extends Schema.TaggedError<HermesGatewayError>()
   {
     operation: Schema.String,
     detail: Schema.String,
+    rpcCode: Schema.optional(Schema.Int),
+    rpcMessage: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -394,10 +396,16 @@ export class HermesGateway {
       pending.resume(
         message.error
           ? Effect.fail(
-              failure(
-                "rpc-response",
-                `${message.error.message ?? "Hermes JSON-RPC error"} (code ${message.error.code ?? "unknown"})`,
-              ),
+              new HermesGatewayError({
+                operation: "rpc-response",
+                detail: `${message.error.message ?? "Hermes JSON-RPC error"} (code ${message.error.code ?? "unknown"})`,
+                ...(typeof message.error.code === "number" && Number.isInteger(message.error.code)
+                  ? { rpcCode: message.error.code }
+                  : {}),
+                ...(typeof message.error.message === "string"
+                  ? { rpcMessage: message.error.message }
+                  : {}),
+              }),
             )
           : Effect.succeed(message.result),
       );
