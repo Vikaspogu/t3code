@@ -206,4 +206,11 @@ describe("findEsmImportsOfExternalPackages", () => {
       "node-pty",
     ]);
   });
+
+  it("handles deeply nested binary expressions without overflowing the call stack", () => {
+    const deepChain = Array.from({ length: 10_000 }, (_, i) => String(i)).join(" + ");
+    const source = `const sum = ${deepChain};\nconst pty = () => import("node-pty");`;
+
+    assert.deepStrictEqual(findEsmImportsOfExternalPackages(source), ["node-pty"]);
+  });
 });
