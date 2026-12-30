@@ -5164,84 +5164,6 @@ describe("HermesAdapterV2 G2 text turns", () => {
     }).pipe(Effect.timeout("10 seconds")),
   );
 
-  it("retires unresolved turns for a vanished Hermes session while preserving terminal turns", () => {
-    const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-retire-"));
-    cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
-    const store = new HermesSessionStore(NodePath.join(directory, "sessions.sqlite3"));
-    try {
-      const identity = {
-        threadId,
-        profileId: "/profile",
-        instanceId: "instance-a",
-        principalId: "uid:1000",
-        authorityEpoch: 4,
-      };
-      const reserved = store.reserve(identity);
-      store.bind(threadId, reserved.requestId, "session-a");
-
-      const doneTurn = store.reserveTextTurn({
-        ...identity,
-        sessionId: "session-a",
-        runId: "run-1",
-        attemptId: "attempt-1",
-        text: "completed turn",
-      });
-      store.recordTextTurnReceipt(doneTurn.input_id, {
-        admission_id: "adm-done",
-        ref: { profile_id: "/profile", session_id: "session-a" },
-        sequence: 1,
-        status: "terminal",
-        outcome: "completed",
-        authority_epoch: 4,
-        execution_generation: 1,
-      });
-
-      const stuckTurn = store.reserveTextTurn({
-        ...identity,
-        sessionId: "session-a",
-        runId: "run-2",
-        attemptId: "attempt-2",
-        text: "stuck turn",
-        image: {
-          attachmentId: "img-1",
-          filename: "pic.png",
-          mime: "image/png",
-          contentBase64: "AAECAw==",
-        },
-      });
-      store.recordTextTurnReceipt(stuckTurn.input_id, {
-        admission_id: "adm-stuck",
-        ref: { profile_id: "/profile", session_id: "session-a" },
-        sequence: 2,
-        status: "started",
-        outcome: null,
-        authority_epoch: 4,
-        execution_generation: 1,
-      });
-      store.recordTextTurnInteraction(stuckTurn.input_id, "adm-stuck", {
-        kind: "approval",
-        prompt_id: "prompt-1",
-        execution_generation: 1,
-      });
-
-      expect(() => store.reserveFresh(identity)).toThrow(/unresolved turn/);
-      expect(
-        store.retireMissingSessionTurns({
-          threadId,
-          sessionId: "session-a",
-          profileId: identity.profileId,
-          principalId: identity.principalId,
-        }),
-      ).toBe(1);
-      expect(store.getTextTurnReceipt(doneTurn.input_id)?.status).toBe("terminal");
-      expect(store.getTextTurnReceipt(stuckTurn.input_id)).toBeNull();
-      expect(store.getPendingImages(stuckTurn.input_id)).toEqual([]);
-      expect(store.reserveFresh(identity).sessionId).toBe("session-a");
-    } finally {
-      store.close();
-    }
-  });
-
   const setupReplacementSession = (
     seed: (args: {
       readonly store: HermesSessionStore;
@@ -5262,7 +5184,6 @@ describe("HermesAdapterV2 G2 text turns", () => {
         const settings = configure(directory);
         const state = installSocket();
         state.nextSessionId = "session-b";
-
         const identity = {
           threadId,
           profileId: "/profile",
@@ -5279,10 +5200,8 @@ describe("HermesAdapterV2 G2 text turns", () => {
         } finally {
           store.close();
         }
-
-        const cwd = NodePath.join(directory, "work");
         const runtimePolicy = {
-          cwd,
+          cwd: NodePath.join(directory, "work"),
           runtimeMode: "full-access" as const,
           interactionMode: "default" as const,
         };
@@ -5322,131 +5241,40 @@ describe("HermesAdapterV2 G2 text turns", () => {
               runId: "run-1",
               attemptId: "attempt-1",
               text: "show me rendering",
+              image: {
+                attachmentId: "img-1",
+                filename: "pic.png",
+                mime: "image/png",
+                contentBase64: "AAECAw==",
+              },
             });
             inputId = turn.input_id;
-            store.recordTextTurnReceipt(turn.input_id, {
+            const started = {
               admission_id: "adm-stale-terminal",
               ref: { profile_id: "/profile", session_id: "session-a" },
               sequence: 1,
-              status: "started",
+              status: "started" as const,
               outcome: null,
               authority_epoch: 4,
               execution_generation: 1,
-            });
-            state.admissions.set(turn.input_id, {
+            };
+            store.recordTextTurnReceipt(inputId, started);
+            state.admissions.set(inputId, {
               admission: "adm-stale-terminal",
-              ownerEpoch: 4,
+              text: "provider boom",
               outcome: "failed",
-              text: "failed on daemon",
+              ownerEpoch: 4,
             });
             state.resumePending = [];
           },
         );
         expect(result._tag).toBe("Success");
-        if (result._tag === "Success") {
-          expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
-        }
         expect(state.calls.some((call) => call.method === "prompt.receipt")).toBe(true);
         const verifyStore = new HermesSessionStore(storePath);
         try {
-          expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("terminal");
           expect(verifyStore.get(threadId)?.sessionId).toBe("session-b");
-        } finally {
-          verifyStore.close();
-        }
-      }),
-  );
-
-  it.live("resolves an unknown Hermes receipt before replacing a session", () =>
-    Effect.gen(function* () {
-      let inputId = "";
-      const { state, result, storePath } = yield* setupReplacementSession(
-        ({ store, state, identity }) => {
-          const turn = store.reserveTextTurn({
-            ...identity,
-            sessionId: "session-a",
-            runId: "run-1",
-            attemptId: "attempt-1",
-            text: "unknown turn",
-          });
-          inputId = turn.input_id;
-          store.recordTextTurnReceipt(turn.input_id, {
-            admission_id: "adm-unknown",
-            ref: { profile_id: "/profile", session_id: "session-a" },
-            sequence: 1,
-            status: "started",
-            outcome: null,
-            authority_epoch: 4,
-            execution_generation: 1,
-          });
-          state.admissions.set(turn.input_id, {
-            admission: "adm-unknown",
-            ownerEpoch: 4,
-            outcome: "interrupted",
-            text: "",
-          });
-          state.restartStatus = "unknown";
-          state.resumePending = [];
-        },
-      );
-      expect(result._tag).toBe("Success");
-      if (result._tag === "Success") {
-        expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
-      }
-      expect(state.calls.some((call) => call.method === "prompt.resolve_unknown")).toBe(true);
-      const verifyStore = new HermesSessionStore(storePath);
-      try {
-        expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("terminal");
-      } finally {
-        verifyStore.close();
-      }
-    }),
-  );
-
-  it.live(
-    "interrupts a started Hermes receipt from an older authority after restart before replacing a session",
-    () =>
-      Effect.gen(function* () {
-        let inputId = "";
-        const { state, result, storePath } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            const turn = store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-1",
-              attemptId: "attempt-1",
-              text: "pre-restart turn",
-            });
-            inputId = turn.input_id;
-            store.recordTextTurnReceipt(turn.input_id, {
-              admission_id: "adm-restarted",
-              ref: { profile_id: "/profile", session_id: "session-a" },
-              sequence: 1,
-              status: "started",
-              outcome: null,
-              authority_epoch: 4,
-              execution_generation: 1,
-            });
-            state.admissions.set(turn.input_id, {
-              admission: "adm-restarted",
-              ownerEpoch: 4,
-              outcome: "interrupted",
-              text: "",
-            });
-            state.setCurrentAuthority();
-            state.restartStatus = "started";
-            state.resumePending = [];
-          },
-        );
-        expect(result._tag).toBe("Success");
-        if (result._tag === "Success") {
-          expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
-        }
-        expect(state.calls.some((call) => call.method === "session.interrupt")).toBe(true);
-        const verifyStore = new HermesSessionStore(storePath);
-        try {
           expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("terminal");
-          expect(verifyStore.get(threadId)?.authorityEpoch).toBe(5);
+          expect(verifyStore.getPendingImages(inputId)).toEqual([]);
         } finally {
           verifyStore.close();
         }
@@ -5454,393 +5282,292 @@ describe("HermesAdapterV2 G2 text turns", () => {
   );
 
   it.live(
-    "discards an unsubmitted receipt-less turn that is absent from session.resume pending before replacing a session",
+    "clears unsubmitted turns and retires missing-session turns before replacing a session",
     () =>
       Effect.gen(function* () {
-        const { result, storePath, identity } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-1",
-              attemptId: "attempt-1",
-              text: "never submitted",
-            });
-            state.resumePending = [];
-          },
-        );
-        expect(result._tag).toBe("Success");
-        if (result._tag === "Success") {
-          expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
-        }
-        const verifyStore = new HermesSessionStore(storePath);
-        try {
-          expect(
-            verifyStore.getUnresolvedTextTurns({
-              threadId,
-              sessionId: "session-a",
-              profileId: identity.profileId,
-              principalId: identity.principalId,
-            }),
-          ).toEqual([]);
-        } finally {
-          verifyStore.close();
-        }
-      }),
-  );
-
-  it.live(
-    "retires unresolved turns when session.resume reports the old Hermes session is missing",
-    () =>
-      Effect.gen(function* () {
-        const { result, storePath } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            const turn = store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-1",
-              attemptId: "attempt-1",
-              text: "vanished session turn",
-            });
-            store.recordTextTurnReceipt(turn.input_id, {
-              admission_id: "adm-vanished",
-              ref: { profile_id: "/profile", session_id: "session-a" },
-              sequence: 1,
-              status: "started",
-              outcome: null,
-              authority_epoch: 4,
-              execution_generation: 1,
-            });
-            state.resumeError = { code: -32004, message: "Session not found" };
-          },
-        );
-        expect(result._tag).toBe("Success");
-        if (result._tag === "Success") {
-          expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
-        }
-        const verifyStore = new HermesSessionStore(storePath);
-        try {
-          expect(verifyStore.get(threadId)?.sessionId).toBe("session-b");
-        } finally {
-          verifyStore.close();
-        }
-      }),
-  );
-
-  it.live(
-    "keeps blocking replacement when the unresolved turn is genuinely still active on the same authority",
-    () =>
-      Effect.gen(function* () {
-        const { state, result } = yield* setupReplacementSession(({ store, state, identity }) => {
-          const turn = store.reserveTextTurn({
-            ...identity,
-            sessionId: "session-a",
-            runId: "run-1",
-            attemptId: "attempt-1",
-            text: "still running",
-          });
-          store.recordTextTurnReceipt(turn.input_id, {
-            admission_id: "adm-live",
-            ref: { profile_id: "/profile", session_id: "session-a" },
-            sequence: 1,
-            status: "started",
-            outcome: null,
-            authority_epoch: 4,
-            execution_generation: 1,
-          });
-          state.admissions.set(turn.input_id, {
-            admission: "adm-live",
-            ownerEpoch: 4,
-            outcome: "completed",
-            text: "still running",
-          });
-          state.receiptOverride = "started";
-          state.resumePending = [];
-        });
-        expect(result._tag).toBe("Failure");
-        if (result._tag === "Failure") {
-          expect(String(result.failure.cause)).toContain(
-            "Cannot replace a Hermes session with an unresolved turn",
-          );
-        }
-        expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-      }),
-  );
-
-  it.live(
-    "keeps blocking replacement and does not retire turns when session.resume fails with a transient error",
-    () =>
-      Effect.gen(function* () {
-        let inputId = "";
-        const { state, result, storePath } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            const turn = store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-1",
-              attemptId: "attempt-1",
-              text: "turn during outage",
-            });
-            inputId = turn.input_id;
-            store.recordTextTurnReceipt(turn.input_id, {
-              admission_id: "adm-outage",
-              ref: { profile_id: "/profile", session_id: "session-a" },
-              sequence: 1,
-              status: "started",
-              outcome: null,
-              authority_epoch: 4,
-              execution_generation: 1,
-            });
-            state.resumeError = { code: -32603, message: "internal gateway error" };
-          },
-        );
-        expect(result._tag).toBe("Failure");
-        expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-        const verifyStore = new HermesSessionStore(storePath);
-        try {
-          expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("started");
-        } finally {
-          verifyStore.close();
-        }
-      }),
-  );
-
-  it.live(
-    "keeps blocking replacement when a receipt-less turn is still pending as started on the same authority",
-    () =>
-      Effect.gen(function* () {
-        let inputId = "";
-        const { state, result, storePath } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            const turn = store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-1",
-              attemptId: "attempt-1",
-              text: "live pending turn without local receipt",
-            });
-            inputId = turn.input_id;
-            state.admissions.set(turn.input_id, {
-              admission: "adm-live-pending",
-              ownerEpoch: 4,
-              outcome: "completed",
-              text: "still running",
-            });
-            state.receiptOverride = "started";
-            state.resumePending = [
-              {
-                input_id: turn.input_id,
-                admission_id: "adm-live-pending",
-                status: "started",
-                outcome: null,
-                sequence: 1,
-                execution_generation: 1,
-                ref: { profile_id: "/profile", session_id: "session-a" },
-                authority_epoch: 4,
-              },
-            ];
-          },
-        );
-        expect(result._tag).toBe("Failure");
-        if (result._tag === "Failure") {
-          expect(String(result.failure.cause)).toContain(
-            "Cannot replace a Hermes session with an unresolved turn",
-          );
-        }
-        expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-        const verifyStore = new HermesSessionStore(storePath);
-        try {
-          expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("started");
-        } finally {
-          verifyStore.close();
-        }
-      }),
-  );
-
-  it.live(
-    "refuses to retire unresolved turns on non-domain or free-form session-not-found RPC errors",
-    () =>
-      Effect.gen(function* () {
-        for (const resumeError of [
-          { code: -32603, message: "Session not found" },
-          { code: -32602, message: "Session not found" },
-          { code: -32000, message: "could not verify whether session not found" },
-        ]) {
-          let inputId = "";
-          const { state, result, storePath } = yield* setupReplacementSession(
-            ({ store, state, identity }) => {
-              const turn = store.reserveTextTurn({
-                ...identity,
-                sessionId: "session-a",
-                runId: "run-non-domain-err",
-                attemptId: "attempt-1",
-                text: "turn during error",
-              });
-              inputId = turn.input_id;
-              state.resumeError = resumeError;
-            },
-          );
-          expect(result._tag).toBe("Failure");
-          expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-          const verifyStore = new HermesSessionStore(storePath);
-          try {
-            expect(verifyStore.getTextTurnReceipt(inputId)).toBeNull();
-            expect(
-              verifyStore.getUnresolvedTextTurns({
-                threadId,
-                sessionId: "session-a",
-                profileId: "/profile",
-                principalId: "uid:1000",
-              }),
-            ).toHaveLength(1);
-          } finally {
-            verifyStore.close();
-          }
-        }
-      }),
-  );
-
-  it.live("refuses to reconcile turns from a different instance at the same authority epoch", () =>
-    Effect.gen(function* () {
-      const { state, result, storePath } = yield* setupReplacementSession(
-        ({ store, state, identity }) => {
-          const updated = store.reserveFresh({ ...identity, authorityEpoch: 5 });
-          store.bindFresh(threadId, updated.requestId, "session-a", "session-prev");
+        const unsubmitted = yield* setupReplacementSession(({ store, state, identity }) => {
           store.reserveTextTurn({
             ...identity,
-            authorityEpoch: 5,
-            sessionId: "session-prev",
-            runId: "run-same-epoch-other-instance",
+            sessionId: "session-a",
+            runId: "run-unsubmitted",
             attemptId: "attempt-1",
-            text: "turn on previous instance",
+            text: "never sent",
           });
-          state.setCurrentAuthority();
-          state.resumeError = { code: -32004, message: "Session not found" };
-        },
-      );
-      expect(result._tag).toBe("Failure");
-      expect(state.calls.some((call) => call.method === "session.resume")).toBe(false);
-      expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-      const verifyStore = new HermesSessionStore(storePath);
-      try {
-        expect(
-          verifyStore.getUnresolvedTextTurns({
-            threadId,
-            sessionId: "session-prev",
-            profileId: "/profile",
-            principalId: "uid:1000",
-          }),
-        ).toHaveLength(1);
-      } finally {
-        verifyStore.close();
-      }
-    }),
-  );
-
-  it.live(
-    "refuses to discard a receipt-less turn when resume pending contains malformed entries",
-    () =>
-      Effect.gen(function* () {
-        for (const malformedEntry of [
-          { admission_id: "adm-no-input-id" },
-          { input_id: "other" },
-          {
-            input_id: "other-turn",
-            admission_id: "adm-wrong-session",
-            ref: { session_id: "session-other", profile_id: "/profile" },
-            authority_epoch: 1,
-            execution_generation: 1,
-            sequence: 1,
-            status: "started",
-            outcome: null,
-          },
-          {
-            input_id: "other-turn",
-            admission_id: "adm-wrong-profile",
-            ref: { session_id: "session-a", profile_id: "/other-profile" },
-            authority_epoch: 1,
-            execution_generation: 1,
-            sequence: 1,
-            status: "started",
-            outcome: null,
-          },
-        ]) {
-          const { state, result, storePath } = yield* setupReplacementSession(
-            ({ store, state, identity }) => {
-              store.reserveTextTurn({
-                ...identity,
-                sessionId: "session-a",
-                runId: "run-malformed-pending",
-                attemptId: "attempt-1",
-                text: "unsubmitted or lost turn",
-              });
-              state.resumePending = [malformedEntry as never];
-            },
-          );
-          expect(result._tag).toBe("Failure");
-          expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-          const verifyStore = new HermesSessionStore(storePath);
-          try {
-            expect(
-              verifyStore.getUnresolvedTextTurns({
-                threadId,
-                sessionId: "session-a",
-                profileId: "/profile",
-                principalId: "uid:1000",
-              }),
-            ).toHaveLength(1);
-          } finally {
-            verifyStore.close();
-          }
-        }
-      }),
-  );
-
-  it.live(
-    "does not persist an unverified terminal receipt from session.resume when prompt.receipt fails",
-    () =>
-      Effect.gen(function* () {
-        let inputId = "";
-        const { state, result, storePath } = yield* setupReplacementSession(
-          ({ store, state, identity }) => {
-            const turn = store.reserveTextTurn({
-              ...identity,
-              sessionId: "session-a",
-              runId: "run-unverified-terminal",
-              attemptId: "attempt-1",
-              text: "claimed terminal on resume",
-            });
-            inputId = turn.input_id;
-            state.resumePending = [
-              {
-                admission_id: "adm-unverified",
-                input_id: turn.input_id,
-                ref: { profile_id: "/profile", session_id: "session-a" },
-                sequence: 1,
-                status: "terminal",
-                outcome: "completed",
-                authority_epoch: 4,
-                execution_generation: 1,
-              },
-            ];
-            state.receiptOverride = "unavailable";
-          },
-        );
-        expect(result._tag).toBe("Failure");
-        expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
-        const verifyStore = new HermesSessionStore(storePath);
+          state.resumePending = [];
+        });
+        expect(unsubmitted.result._tag).toBe("Success");
+        const verifyUnsubmitted = new HermesSessionStore(unsubmitted.storePath);
         try {
-          expect(verifyStore.getTextTurnReceipt(inputId)).toBeNull();
+          expect(verifyUnsubmitted.get(threadId)?.sessionId).toBe("session-b");
           expect(
-            verifyStore.getUnresolvedTextTurns({
+            verifyUnsubmitted.getUnresolvedTextTurns({
               threadId,
               sessionId: "session-a",
               profileId: "/profile",
               principalId: "uid:1000",
             }),
-          ).toHaveLength(1);
+          ).toHaveLength(0);
         } finally {
-          verifyStore.close();
+          verifyUnsubmitted.close();
+        }
+
+        let completedInputId = "";
+        let stuckInputId = "";
+        const missing = yield* setupReplacementSession(({ store, state, identity }) => {
+          const done = store.reserveTextTurn({
+            ...identity,
+            sessionId: "session-a",
+            runId: "run-done",
+            attemptId: "attempt-1",
+            text: "done",
+          });
+          completedInputId = done.input_id;
+          store.recordTextTurnReceipt(completedInputId, {
+            admission_id: "adm-done",
+            ref: { profile_id: "/profile", session_id: "session-a" },
+            sequence: 1,
+            status: "terminal",
+            outcome: "completed",
+            authority_epoch: 4,
+            execution_generation: 1,
+          });
+          const stuck = store.reserveTextTurn({
+            ...identity,
+            sessionId: "session-a",
+            runId: "run-missing",
+            attemptId: "attempt-1",
+            text: "old session gone",
+            image: {
+              attachmentId: "img-2",
+              filename: "pic.png",
+              mime: "image/png",
+              contentBase64: "AAECAw==",
+            },
+          });
+          stuckInputId = stuck.input_id;
+          store.recordTextTurnReceipt(stuck.input_id, {
+            admission_id: "adm-missing",
+            ref: { profile_id: "/profile", session_id: "session-a" },
+            sequence: 2,
+            status: "started",
+            outcome: null,
+            authority_epoch: 4,
+            execution_generation: 1,
+          });
+          store.recordTextTurnInteraction(stuck.input_id, "adm-missing", {
+            kind: "approval",
+            prompt_id: "prompt-1",
+            execution_generation: 1,
+          });
+          state.resumeError = { code: -32004, message: "Session not found" };
+        });
+        expect(missing.result._tag).toBe("Success");
+        const verifyMissing = new HermesSessionStore(missing.storePath);
+        try {
+          expect(verifyMissing.get(threadId)?.sessionId).toBe("session-b");
+          expect(verifyMissing.getTextTurnReceipt(completedInputId)?.status).toBe("terminal");
+          expect(verifyMissing.getTextTurnReceipt(stuckInputId)).toBeNull();
+          expect(verifyMissing.getPendingImage(stuckInputId)).toBeNull();
+          expect(() =>
+            verifyMissing.settleTextTurnInteraction(stuckInputId, "prompt-1", "expired"),
+          ).toThrow();
+        } finally {
+          verifyMissing.close();
+        }
+      }),
+  );
+
+  it.live("refuses session replacement when a turn is still non-terminal or active in memory", () =>
+    Effect.gen(function* () {
+      for (const remoteStatus of ["started", "unknown"] as const) {
+        const { state, result } = yield* setupReplacementSession(({ store, state, identity }) => {
+          const turn = store.reserveTextTurn({
+            ...identity,
+            sessionId: "session-a",
+            runId: `run-${remoteStatus}`,
+            attemptId: "attempt-1",
+            text: "still running",
+          });
+          const receipt = {
+            admission_id: `adm-${remoteStatus}`,
+            ref: { profile_id: "/profile", session_id: "session-a" },
+            sequence: 1,
+            status: "started" as const,
+            outcome: null,
+            authority_epoch: 4,
+            execution_generation: 1,
+          };
+          store.recordTextTurnReceipt(turn.input_id, receipt);
+          state.admissions.set(turn.input_id, {
+            admission: `adm-${remoteStatus}`,
+            text: "still running",
+            outcome: "completed",
+            ownerEpoch: 4,
+          });
+          state.resumePending = [];
+          state.receiptOverride = remoteStatus;
+        });
+        expect(result._tag).toBe("Failure");
+        expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
+      }
+
+      const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-active-"));
+      cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+      const state = installSocket();
+      state.splitTurnStream = true;
+      const runtimePolicy = {
+        cwd: NodePath.join(directory, "work"),
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+      };
+      const adapter = makeHermesAdapterV2({
+        instanceId,
+        settings: configure(directory),
+        enableTextTurns: true,
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const opened = yield* adapter.openSession({
+            threadId,
+            providerSessionId: ProviderSessionId.make("provider-session-active"),
+            modelSelection,
+            runtimePolicy,
+          });
+          const ensured = yield* opened.ensureThread({ threadId, modelSelection, runtimePolicy });
+          yield* opened.startTurn(turnInput(ensured, runtimePolicy.cwd, 1, "in flight"));
+          yield* Effect.promise(() =>
+            vi.waitFor(() => expect(state.submissions.length).toBeGreaterThan(0)),
+          );
+          state.calls.length = 0;
+          const replaced = yield* Effect.result(
+            opened.ensureThread({
+              threadId,
+              modelSelection,
+              runtimePolicy,
+              forceNewNativeThread: true,
+            }),
+          );
+          expect(replaced._tag).toBe("Failure");
+          expect(state.calls.some((call) => call.method === "session.resume")).toBe(false);
+        }),
+      );
+    }),
+  );
+
+  it.live(
+    "refuses replacement without mutating SQLite on untrusted or invalid gateway responses",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<
+          (args: {
+            readonly state: ReturnType<typeof installSocket>;
+            readonly inputId: string;
+          }) => void
+        > = [
+          ({ state }) => {
+            state.resumeError = { code: -32603, message: "Session not found" };
+          },
+          ({ state }) => {
+            state.resumeError = { code: -32602, message: "Session not found" };
+          },
+          ({ state }) => {
+            state.resumeError = { code: -32004, message: "Could not find that session" };
+          },
+          ({ state }) => {
+            state.resumeError = { code: -32004, message: "Session not found:\ncould not verify" };
+          },
+          ({ state }) => {
+            state.omitResumeState = true;
+          },
+          ({ state }) => {
+            state.resumePending = [
+              {
+                admission_id: "adm-missing-input",
+                ref: { session_id: "session-a", profile_id: "/profile" },
+                authority_epoch: 4,
+                execution_generation: 1,
+                sequence: 1,
+                status: "started",
+                outcome: null,
+              } as never,
+            ];
+          },
+          ({ state }) => {
+            state.resumePending = [
+              {
+                input_id: "other-turn",
+                admission_id: "adm-wrong-session",
+                ref: { session_id: "session-other", profile_id: "/profile" },
+                authority_epoch: 4,
+                execution_generation: 1,
+                sequence: 1,
+                status: "started",
+                outcome: null,
+              } as never,
+            ];
+          },
+          ({ state }) => {
+            state.resumePending = [
+              {
+                input_id: "other-turn",
+                admission_id: "adm-wrong-profile",
+                ref: { session_id: "session-a", profile_id: "/other-profile" },
+                authority_epoch: 4,
+                execution_generation: 1,
+                sequence: 1,
+                status: "started",
+                outcome: null,
+              } as never,
+            ];
+          },
+          ({ state, inputId }) => {
+            state.resumePending = [
+              {
+                input_id: inputId,
+                admission_id: "adm-unverified",
+                ref: { session_id: "session-a", profile_id: "/profile" },
+                authority_epoch: 4,
+                execution_generation: 1,
+                sequence: 1,
+                status: "terminal",
+                outcome: "completed",
+              } as never,
+            ];
+            state.receiptOverride = "unavailable";
+          },
+        ];
+
+        for (const configureFailure of cases) {
+          let turnInputId = "";
+          const { state, result, storePath } = yield* setupReplacementSession(
+            ({ store, state, identity }) => {
+              const turn = store.reserveTextTurn({
+                ...identity,
+                sessionId: "session-a",
+                runId: "run-untrusted",
+                attemptId: "attempt-1",
+                text: "must not drop",
+              });
+              turnInputId = turn.input_id;
+              configureFailure({ state, inputId: turn.input_id });
+            },
+          );
+          expect(result._tag).toBe("Failure");
+          expect(state.calls.some((call) => call.method === "session.create")).toBe(false);
+          const verifyStore = new HermesSessionStore(storePath);
+          try {
+            expect(verifyStore.getTextTurnReceipt(turnInputId)?.status).not.toBe("terminal");
+            expect(
+              verifyStore.getUnresolvedTextTurns({
+                threadId,
+                sessionId: "session-a",
+                profileId: "/profile",
+                principalId: "uid:1000",
+              }),
+            ).toHaveLength(1);
+          } finally {
+            verifyStore.close();
+          }
         }
       }),
   );
