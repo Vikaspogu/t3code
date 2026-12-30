@@ -17,6 +17,7 @@ import {
   type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Queue from "effect/Queue";
@@ -5176,6 +5177,12 @@ describe("HermesAdapterV2 G2 text turns", () => {
         readonly authorityEpoch: number;
       };
     }) => void,
+    options?: {
+      readonly ensureThread?: Pick<
+        ProviderAdapter.ProviderAdapterEnsureThreadInput,
+        "existingProviderThread" | "forceNewNativeThread"
+      >;
+    },
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -5221,7 +5228,7 @@ describe("HermesAdapterV2 G2 text turns", () => {
             threadId,
             modelSelection,
             runtimePolicy,
-            forceNewNativeThread: true,
+            ...(options?.ensureThread ?? { forceNewNativeThread: true }),
           }),
         );
         return { state, result, storePath, identity };
@@ -5568,6 +5575,77 @@ describe("HermesAdapterV2 G2 text turns", () => {
           } finally {
             verifyStore.close();
           }
+        }
+      }),
+  );
+
+  it.live(
+    "reconciles and replaces a broken session when ensureThread clears nativeThreadRef without forceNewNativeThread",
+    () =>
+      Effect.gen(function* () {
+        let inputId = "";
+        const timestamp = DateTime.makeUnsafe("2026-12-30T23:00:00.000Z");
+        const { state, result, storePath } = yield* setupReplacementSession(
+          ({ store, state, identity }) => {
+            const turn = store.reserveTextTurn({
+              ...identity,
+              sessionId: "session-a",
+              runId: "run-1",
+              attemptId: "attempt-1",
+              text: "show me rendering",
+            });
+            inputId = turn.input_id;
+            store.recordTextTurnReceipt(inputId, {
+              admission_id: "adm-broken-recovery",
+              ref: { profile_id: "/profile", session_id: "session-a" },
+              sequence: 1,
+              status: "started",
+              outcome: null,
+              authority_epoch: 4,
+              execution_generation: 1,
+            });
+            state.admissions.set(inputId, {
+              admission: "adm-broken-recovery",
+              text: "provider boom",
+              outcome: "failed",
+              ownerEpoch: 4,
+            });
+            state.resumePending = [];
+          },
+          {
+            ensureThread: {
+              existingProviderThread: {
+                id: ProviderThreadId.make("provider-thread:broken"),
+                driver: HERMES_PROVIDER,
+                providerInstanceId: instanceId,
+                providerSessionId: ProviderSessionId.make("provider-session-replace"),
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "error",
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: timestamp,
+                updatedAt: timestamp,
+              } satisfies OrchestrationV2ProviderThread,
+            },
+          },
+        );
+        expect(result._tag).toBe("Success");
+        if (result._tag === "Success") {
+          expect(result.success.nativeThreadRef?.nativeId).toBe("session-b");
+        }
+        expect(state.calls.some((call) => call.method === "prompt.receipt")).toBe(true);
+        expect(state.calls.some((call) => call.method === "session.create")).toBe(true);
+        const verifyStore = new HermesSessionStore(storePath);
+        try {
+          expect(verifyStore.get(threadId)?.sessionId).toBe("session-b");
+          expect(verifyStore.getTextTurnReceipt(inputId)?.status).toBe("terminal");
+        } finally {
+          verifyStore.close();
         }
       }),
   );

@@ -2448,23 +2448,25 @@ export const makeHermesAdapterV2 = (input: {
             principalId,
             authorityEpoch: runtime.authority_epoch,
           };
-          if (ensureInput.forceNewNativeThread) {
+          const replaceExistingSession =
+            ensureInput.forceNewNativeThread === true ||
+            (ensureInput.existingProviderThread?.status === "error" &&
+              ensureInput.existingProviderThread.nativeThreadRef === null);
+          if (replaceExistingSession) {
             yield* reconcileUnresolvedTurnsBeforeReplace(request, runtime, identity);
           }
           const reservation = yield* Effect.try({
             try: () =>
-              ensureInput.forceNewNativeThread
-                ? store.reserveFresh(identity)
-                : store.reserve(identity),
+              replaceExistingSession ? store.reserveFresh(identity) : store.reserve(identity),
             catch: (cause) =>
               protocolError(
-                ensureInput.forceNewNativeThread
+                replaceExistingSession
                   ? "Could not reserve a replacement Hermes session"
                   : "Hermes session identity does not match durable state",
                 cause,
               ),
           });
-          const adoptedSessionId = ensureInput.forceNewNativeThread
+          const adoptedSessionId = replaceExistingSession
             ? null
             : ensureInput.existingProviderThread?.nativeThreadRef?.nativeId;
           if (
@@ -2491,7 +2493,7 @@ export const makeHermesAdapterV2 = (input: {
               catch: (cause) => protocolError("Could not persist adopted Hermes session", cause),
             });
           }
-          let sessionId = ensureInput.forceNewNativeThread
+          let sessionId = replaceExistingSession
             ? null
             : (reservation.sessionId ?? adoptedSessionId);
           if (!sessionId) {
@@ -2508,7 +2510,7 @@ export const makeHermesAdapterV2 = (input: {
             });
             yield* Effect.try({
               try: () =>
-                ensureInput.forceNewNativeThread
+                replaceExistingSession
                   ? store.bindFresh(
                       threadId,
                       reservation.requestId,
