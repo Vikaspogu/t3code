@@ -187,6 +187,21 @@ const isHermesMethodNotFoundError = (error: ProviderAdapter.ProviderAdapterError
     gatewayError.detail.includes("(code -32601)")
   );
 };
+const NON_DOMAIN_JSON_RPC_ERROR_CODES = new Set([-32700, -32600, -32601, -32602, -32603]);
+const isHermesSessionNotFoundError = (error: ProviderAdapter.ProviderAdapterError): boolean => {
+  const gatewayError = error._tag === "ProviderAdapterProtocolError" ? error.cause : error;
+  if (!isHermesGatewayError(gatewayError) || gatewayError.operation !== "rpc-response") {
+    return false;
+  }
+  const match = /^(.*?)\s*\(code (-?\d+)\)$/.exec(gatewayError.detail);
+  if (!match) return false;
+  const message = match[1]?.trim() ?? "";
+  const code = Number(match[2]);
+  if (NON_DOMAIN_JSON_RPC_ERROR_CODES.has(code)) return false;
+  return /^(?:session[\s_-]*not[\s_-]*found|unknown[\s_-]*session|no[\s_-]*such[\s_-]*session)(?:$|\s*[:(])/i.test(
+    message,
+  );
+};
 const protocolError = (
   detail: string,
   cause?: unknown,
@@ -2212,6 +2227,248 @@ export const makeHermesAdapterV2 = (input: {
           });
         }),
       };
+      const reconcileUnresolvedTurnsBeforeReplace = Effect.fnUntraced(function* (
+        request: ReturnType<typeof requestOn>,
+        runtime: RuntimeDescription,
+        identity: Omit<HermesThreadRecord, "requestId" | "sessionId">,
+      ) {
+        const hasActiveTurn = () => {
+          const active = activeTurns.get(identity.threadId);
+          return active !== undefined && !active.settled;
+        };
+        if (hasActiveTurn()) return;
+        const existing = yield* Effect.try({
+          try: () => store.get(identity.threadId),
+          catch: (cause) => protocolError("Could not read durable Hermes session mapping", cause),
+        });
+        if (!existing?.sessionId) return;
+        const isSameAuthority =
+          runtime.instance_id === existing.instanceId &&
+          runtime.authority_epoch === existing.authorityEpoch;
+        const isNewerAuthority =
+          runtime.instance_id !== existing.instanceId &&
+          runtime.authority_epoch > existing.authorityEpoch;
+        if (
+          existing.profileId !== identity.profileId ||
+          existing.principalId !== identity.principalId ||
+          (!isSameAuthority && !isNewerAuthority)
+        ) {
+          return;
+        }
+        const sessionId = existing.sessionId;
+        const unresolved = yield* Effect.try({
+          try: () =>
+            store.getUnresolvedTextTurns({
+              threadId: identity.threadId,
+              sessionId,
+              profileId: existing.profileId,
+              principalId: existing.principalId,
+            }),
+          catch: (cause) => protocolError("Could not read unresolved Hermes turns", cause),
+        });
+        if (unresolved.length === 0) return;
+
+        const resumeResult = yield* Effect.result(
+          request("session.resume", {
+            session_id: sessionId,
+            omit_messages: true,
+          }),
+        );
+        if (hasActiveTurn()) return;
+        if (resumeResult._tag === "Failure") {
+          if (isHermesSessionNotFoundError(resumeResult.failure)) {
+            yield* Effect.try({
+              try: () => {
+                store.retireMissingSessionTurns({
+                  threadId: identity.threadId,
+                  sessionId,
+                  profileId: existing.profileId,
+                  principalId: existing.principalId,
+                });
+                for (const turn of unresolved) {
+                  ordinaryLostTurns.delete(turn.inputId);
+                }
+              },
+              catch: (cause) =>
+                protocolError("Could not retire turns for missing Hermes session", cause),
+            });
+            return;
+          }
+          return yield* resumeResult.failure;
+        }
+
+        const resumed = resumeResult.success;
+        const resumedId = yield* Effect.try({
+          try: () => resumedSessionIdOf(resumed, runtime.authority_epoch),
+          catch: (cause) => protocolError("Invalid Hermes session.resume response", cause),
+        });
+        if (resumedId !== sessionId) {
+          return yield* protocolError("Hermes session.resume returned a different session");
+        }
+
+        const pending = recordField(resumed, "pending");
+        const verifyMatchingReceipt = (original: HermesTextTurnReceipt, raw: unknown) =>
+          Effect.try({
+            try: () => {
+              const receipt = decodeTextTurnReceipt(raw);
+              if (
+                receipt.ref.session_id !== original.ref.session_id ||
+                receipt.ref.profile_id !== original.ref.profile_id ||
+                receipt.authority_epoch !== original.authority_epoch ||
+                receipt.admission_id !== original.admission_id ||
+                receipt.sequence !== original.sequence ||
+                (original.execution_generation !== null &&
+                  receipt.execution_generation !== original.execution_generation)
+              ) {
+                throw new Error("Hermes reconciliation receipt has the wrong wire identity");
+              }
+              return receipt;
+            },
+            catch: (cause) => protocolError("Invalid Hermes reconciliation receipt", cause),
+          });
+
+        const readVerifiedReceipt = Effect.fnUntraced(function* (original: HermesTextTurnReceipt) {
+          const raw = yield* request("prompt.receipt", {
+            session_id: sessionId,
+            admission_id: original.admission_id,
+            include_result: true,
+          });
+          return yield* verifyMatchingReceipt(original, raw);
+        });
+
+        const cleanupStaleReceipt = Effect.fnUntraced(function* (initial: HermesTextTurnReceipt) {
+          let current = initial;
+          for (let attempt = 0; attempt < 2 && current.status !== "terminal"; attempt += 1) {
+            if (hasActiveTurn()) return null;
+            if (
+              current.execution_generation === null ||
+              (current.status !== "unknown" &&
+                !(
+                  current.status === "started" &&
+                  isNewerAuthority &&
+                  runtime.authority_epoch > current.authority_epoch
+                ))
+            ) {
+              break;
+            }
+            const method =
+              current.status === "started" ? "session.interrupt" : "prompt.resolve_unknown";
+            const params =
+              current.status === "started"
+                ? {
+                    session_id: sessionId,
+                    execution_generation: current.execution_generation,
+                  }
+                : {
+                    session_id: sessionId,
+                    admission_id: current.admission_id,
+                    execution_generation: current.execution_generation,
+                  };
+            const cleaned = yield* Effect.result(request(method, params));
+            if (hasActiveTurn()) return null;
+            if (cleaned._tag === "Success") {
+              if (method === "prompt.resolve_unknown") {
+                yield* verifyMatchingReceipt(current, cleaned.success);
+              } else {
+                const handle = cleaned.success;
+                const ref = recordField(handle, "ref");
+                if (
+                  stringField(ref, "session_id") !== sessionId ||
+                  stringField(ref, "profile_id") !== current.ref.profile_id ||
+                  stringField(handle, "instance_id") !== runtime.instance_id ||
+                  integerField(handle, "authority_epoch") !== runtime.authority_epoch ||
+                  integerField(handle, "execution_generation") !== current.execution_generation
+                ) {
+                  return yield* protocolError(
+                    "Hermes replacement interrupted a different authority",
+                  );
+                }
+              }
+            }
+            current = yield* readVerifiedReceipt(current);
+            if (hasActiveTurn()) return null;
+          }
+          return current;
+        });
+
+        for (const turn of unresolved) {
+          if (hasActiveTurn()) return;
+          let candidateReceipt = turn.receipt;
+          if (candidateReceipt === null) {
+            if (!Array.isArray(pending)) {
+              return yield* protocolError("Hermes resume has no canonical pending admission state");
+            }
+            const decodedPending = yield* Effect.try({
+              try: () =>
+                pending.map((entry) => {
+                  const inputId = stringField(entry, "input_id");
+                  if (inputId === undefined || inputId.length === 0) {
+                    throw new Error("Hermes pending admission is missing input_id");
+                  }
+                  const receipt = decodeTextTurnReceipt(entry);
+                  if (
+                    receipt.ref.session_id !== sessionId ||
+                    receipt.ref.profile_id !== existing.profileId
+                  ) {
+                    throw new Error("Hermes pending admission does not match resumed session");
+                  }
+                  return { inputId, receipt };
+                }),
+              catch: (cause) =>
+                protocolError("Hermes resume has no canonical pending admission state", cause),
+            });
+            const matches = decodedPending.filter((entry) => entry.inputId === turn.inputId);
+            if (matches.length > 1) {
+              return yield* protocolError("Hermes resume admission is ambiguous");
+            }
+            if (matches.length === 0) {
+              yield* Effect.try({
+                try: () => {
+                  store.discardUnsubmittedTextTurn(turn.inputId);
+                  ordinaryLostTurns.delete(turn.inputId);
+                },
+                catch: (cause) => protocolError("Could not discard unsubmitted Hermes turn", cause),
+              });
+              continue;
+            }
+            const recovered = matches[0]!.receipt;
+            if (
+              recovered.ref.session_id !== sessionId ||
+              recovered.ref.profile_id !== existing.profileId ||
+              recovered.authority_epoch !== turn.authorityEpoch ||
+              recovered.sequence < 0 ||
+              (recovered.execution_generation === null
+                ? recovered.status === "started" || recovered.status === "unknown"
+                : recovered.execution_generation < 1)
+            ) {
+              return yield* protocolError("Hermes pending admission does not match journaled turn");
+            }
+            candidateReceipt = recovered;
+          }
+
+          let current = yield* readVerifiedReceipt(candidateReceipt);
+          if (hasActiveTurn()) return;
+          const cleaned = yield* cleanupStaleReceipt(current);
+          if (cleaned === null || hasActiveTurn()) return;
+          current = cleaned;
+          if (current.status === "terminal" && current.outcome) {
+            yield* Effect.try({
+              try: () => {
+                store.recordTextTurnReceipt(turn.inputId, current);
+                store.clearPendingImage(turn.inputId);
+                ordinaryLostTurns.delete(turn.inputId);
+              },
+              catch: (cause) => protocolError("Could not persist reconciled Hermes receipt", cause),
+            });
+          } else if (turn.receipt === null && current.status !== "terminal") {
+            yield* Effect.try({
+              try: () => store.recordTextTurnReceipt(turn.inputId, current),
+              catch: (cause) =>
+                protocolError("Could not persist recovered Hermes turn receipt", cause),
+            });
+          }
+        }
+      });
       const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: input.instanceId,
         driver: HERMES_PROVIDER,
@@ -2251,6 +2508,9 @@ export const makeHermesAdapterV2 = (input: {
             principalId,
             authorityEpoch: runtime.authority_epoch,
           };
+          if (ensureInput.forceNewNativeThread) {
+            yield* reconcileUnresolvedTurnsBeforeReplace(request, runtime, identity);
+          }
           const reservation = yield* Effect.try({
             try: () =>
               ensureInput.forceNewNativeThread

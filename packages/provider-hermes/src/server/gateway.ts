@@ -1349,6 +1349,25 @@ export class HermesSessionStore {
     });
   }
 
+  retireMissingSessionTurns(input: {
+    readonly threadId: string;
+    readonly sessionId: string;
+    readonly profileId: string;
+    readonly principalId: string;
+  }): number {
+    return this.transaction(() => {
+      const unresolved = this.getUnresolvedTextTurns(input);
+      for (const { inputId } of unresolved) {
+        this.db.prepare("DELETE FROM hermes_pending_images WHERE input_id = ?").run(inputId);
+        this.db.prepare("DELETE FROM hermes_attached_images WHERE input_id = ?").run(inputId);
+        this.db.prepare("DELETE FROM hermes_text_interactions WHERE input_id = ?").run(inputId);
+        this.db.prepare("DELETE FROM hermes_text_receipts WHERE input_id = ?").run(inputId);
+        this.db.prepare("DELETE FROM hermes_text_turns WHERE input_id = ?").run(inputId);
+      }
+      return unresolved.length;
+    });
+  }
+
   getUnresolvedTextTurns(input: {
     readonly threadId: string;
     readonly sessionId: string;
@@ -1356,21 +1375,24 @@ export class HermesSessionStore {
     readonly principalId: string;
   }): ReadonlyArray<{
     readonly inputId: string;
+    readonly authorityEpoch: number;
     readonly receipt: HermesTextTurnReceipt | null;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT prior.input_id, receipt.receipt_json FROM hermes_text_turns prior
+        `SELECT prior.input_id, prior.authority_epoch, receipt.receipt_json FROM hermes_text_turns prior
          LEFT JOIN hermes_text_receipts receipt ON receipt.input_id = prior.input_id
          WHERE prior.thread_id = ? AND prior.session_id = ? AND prior.profile_id = ?
            AND prior.principal_id = ? AND json_extract(receipt.receipt_json, '$.status') IS NOT 'terminal'`,
       )
       .all(input.threadId, input.sessionId, input.profileId, input.principalId) as Array<{
       input_id: string;
+      authority_epoch: number;
       receipt_json: string | null;
     }>;
     return rows.map((row) => ({
       inputId: row.input_id,
+      authorityEpoch: row.authority_epoch,
       receipt:
         row.receipt_json === null ? null : decodeTextTurnReceipt(JSON.parse(row.receipt_json)),
     }));
