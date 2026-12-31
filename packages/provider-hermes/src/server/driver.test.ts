@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import { HermesDriver } from "./driver.ts";
 import { makeHermesAdapterV2 } from "./adapter.ts";
+import { hermesDeliveryPaths } from "./media.ts";
 import { vi } from "vite-plus/test";
 
 vi.mock("./adapter.ts", async (importOriginal) => {
@@ -25,6 +26,53 @@ afterEach(() => {
 const layerTest = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
+
+it("collects distinct MEDIA deliveries under the Hermes profile's generated directory", () => {
+  const root = "/home/test/.hermes/cache/generated";
+  const image = `${root}/images/chart.png`;
+  const report = `${root}/reports/weekly report.pdf`;
+  const reply = [
+    `MEDIA:${image}`,
+    `MEDIA: ${report}`,
+    `MEDIA:${image}`,
+    `![preview](${root}/images/preview.png)`,
+    `${root}/images/mentioned.png`,
+    `See MEDIA:${root}/images/mentioned.png`,
+    "MEDIA:https://example.com/remote.png",
+    "MEDIA:/home/test/.hermes/uploads/input.png",
+    `MEDIA:${root}-other/chart.png`,
+    `MEDIA:${root}/../uploads/escape.png`,
+    `MEDIA:${root}/reports/secrets.json`,
+    `MEDIA:${root}/unknown.bin`,
+  ].join("\r\n");
+
+  expect(hermesDeliveryPaths(reply, "/home/test/.hermes")).toEqual([image, report]);
+  expect(hermesDeliveryPaths(reply, "/other")).toEqual([]);
+});
+
+it("ignores MEDIA examples in Markdown while keeping actual deliveries", () => {
+  const root = "/profile/cache/generated";
+  const reply = [
+    `MEDIA:${root}/images/chart.png`,
+    "",
+    "~~~text",
+    `MEDIA:${root}/images/example.png`,
+    "~~~",
+    "",
+    `    MEDIA:${root}/images/indented.png`,
+    "",
+    "<!--",
+    `MEDIA:${root}/reports/hidden.pdf`,
+    "-->",
+    "",
+    `MEDIA:${root}/reports/weekly.pdf`,
+  ].join("\n");
+
+  expect(hermesDeliveryPaths(reply, "/profile")).toEqual([
+    `${root}/images/chart.png`,
+    `${root}/reports/weekly.pdf`,
+  ]);
+});
 
 it.layer(layerTest)("HermesDriver", (it) => {
   it.effect("expands a saved home-relative state directory before probing", () =>

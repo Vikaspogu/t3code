@@ -135,6 +135,20 @@ export interface ProviderRemoteMediaFile {
 export interface ProviderRemoteMediaReader {
   /** Stable identifier of the remote target (e.g. origin) bound into signed asset claims. */
   readonly targetKey: string;
+  /** Only offer reads for files delivered by this provider in the verified run. */
+  readonly resolveDeliveries?: (input: {
+    readonly threadId: string;
+    readonly runId: string;
+    readonly attemptId: string;
+    readonly messageId: string;
+    readonly text: string;
+  }) => Effect.Effect<
+    readonly {
+      readonly path: string;
+      readonly read: Effect.Effect<Uint8Array | null, Error>;
+    }[],
+    Error
+  >;
   readonly statMediaFile: (input: {
     readonly path: string;
     readonly maxHeaderBytes?: number;

@@ -53,6 +53,14 @@ import {
 } from "./gateway.ts";
 
 export const HERMES_PROVIDER = ProviderDriverKind.make("hermes");
+export function hermesAssistantIdentity(admissionId: string) {
+  const nativeItemId = `${admissionId}:assistant`;
+  const messageId = IdAllocator.derive.messageFromProviderItem({
+    driver: HERMES_PROVIDER,
+    nativeItemId,
+  });
+  return { nativeItemId, messageId };
+}
 const AcpCapabilities = structuredClone(AcpProviderCapabilities);
 const HermesProviderCapabilitiesV2 = {
   ...AcpCapabilities,
@@ -720,11 +728,7 @@ export const makeHermesAdapterV2 = (input: {
         if (!turn.admitted) return;
         const admissionId = turn.receipt?.admission_id;
         if (!admissionId) return yield* protocolError("Hermes output has no admission identity");
-        const nativeItemId = `${admissionId}:assistant`;
-        const messageId = IdAllocator.derive.messageFromProviderItem({
-          driver: HERMES_PROVIDER,
-          nativeItemId,
-        });
+        const { nativeItemId, messageId } = hermesAssistantIdentity(admissionId);
         const itemId = IdAllocator.derive.turnItemFromProviderItem({
           driver: HERMES_PROVIDER,
           nativeItemId,

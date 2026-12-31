@@ -1,18 +1,49 @@
+import { isArtifactWorkspaceFile, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
 import type {
   ProviderRemoteMediaFile,
   ProviderRemoteMediaReader,
   ProviderRemoteMediaStat,
 } from "@t3tools/provider-core/server/driver";
+import { markdownFlowLineLookup } from "@t3tools/shared/markdownChunks";
+import { isPosixAbsolutePath } from "@t3tools/shared/path";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import type { HermesSettings } from "../settings.ts";
+import { asRuntimeDescription, hermesAssistantIdentity } from "./adapter.ts";
+import { HermesGateway, HermesSessionStore, hermesOrigin } from "./gateway.ts";
 
 const STAT_TIMEOUT_MS = 10_000;
 const OPEN_HEADER_TIMEOUT_MS = 15_000;
 const MAX_REVISION_LENGTH = 256;
 const CONTENT_RANGE_TOTAL_PATTERN = /^bytes\s+(?:\d+-\d+|\*)\/(\d+)$/i;
 const CONTENT_LENGTH_PATTERN = /^\d+$/;
+
+export function hermesDeliveryPaths(text: string, profileId: string): string[] {
+  if (!text.includes("MEDIA:") || !isPosixAbsolutePath(profileId)) return [];
+  const root = `${profileId.replace(/\/$/, "")}/cache/generated/`;
+  const lineKind = markdownFlowLineLookup(text);
+  const paths = new Set<string>();
+  for (const [index, line] of text.split(/\r\n?|\n/).entries()) {
+    const marker = line.trim();
+    if (!marker.startsWith("MEDIA:")) continue;
+    const kind = lineKind(index + 1);
+    if (kind !== "paragraph") continue;
+    const path = marker.slice("MEDIA:".length).trim();
+    if (
+      !path.startsWith(root) ||
+      path.includes("//") ||
+      /[\\\p{Cc}]/u.test(path) ||
+      !isArtifactWorkspaceFile(path.slice(root.length))
+    ) {
+      continue;
+    }
+    paths.add(path);
+  }
+  return [...paths];
+}
 
 class HermesRemoteMediaError extends Schema.TaggedError<HermesRemoteMediaError>()(
   "HermesRemoteMediaError",
@@ -95,7 +126,7 @@ const cancelBody = async (response: Response): Promise<void> => {
   }
 };
 
-const readHeaderBytes = async (
+const readBoundedBytes = async (
   body: ReadableStream<Uint8Array> | null,
   maxBytes: number,
 ): Promise<Uint8Array | undefined> => {
@@ -220,7 +251,7 @@ const statRemoteDownload = async (
       response.status === 206
         ? parseContentRangeTotal(response.headers.get("content-range"))
         : parseNonNegativeInt(response.headers.get("content-length"));
-    const headerBytes = await readHeaderBytes(response.body, maxHeaderBytes);
+    const headerBytes = await readBoundedBytes(response.body, maxHeaderBytes);
     const revision = formatRevision(etag, lastModified, sizeBytes);
     return {
       filePath,
@@ -235,11 +266,113 @@ const statRemoteDownload = async (
   }
 };
 
+// The managed read returns the resolved path and bytes in one response. The preview
+// download only names the basename, so it cannot distinguish a link outside generated/.
+const decodeManagedFile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      path: Schema.String,
+      size: Schema.Int,
+      data_url: Schema.String,
+    }),
+  ),
+);
+const maxEncodedBytes = 4 * Math.ceil(PROVIDER_SEND_TURN_MAX_FILE_BYTES / 3);
+const maxResponseBytes = maxEncodedBytes + 16 * 1024;
+
+const readDelivery = (target: { readonly url: URL; readonly token: string }, path: string) =>
+  Effect.tryPromise({
+    try: async (signal) => {
+      const url = new URL("/api/files/read", target.url);
+      url.searchParams.set("path", path);
+      // oxlint-disable-next-line effecttsgo/global-fetch-in-effect -- Use the same pinned origin, token and redirect policy as preview.
+      const response = await fetch(url, {
+        headers: { "X-Hermes-Session-Token": target.token },
+        redirect: "error",
+        signal,
+      });
+      if (response.status !== 200 || response.headers.has("content-range")) {
+        await cancelBody(response);
+        if (response.status >= 500 || response.status === 429)
+          throw new Error("Hermes is unavailable");
+        return null;
+      }
+      const body = await readBoundedBytes(response.body, maxResponseBytes + 1);
+      if (!body || body.length > maxResponseBytes) return null;
+      const decoded = decodeManagedFile(new TextDecoder().decode(body));
+      if (decoded._tag === "None") return null;
+      const file = decoded.value;
+      if (file.path !== path || file.size < 0 || file.size > PROVIDER_SEND_TURN_MAX_FILE_BYTES)
+        return null;
+      const prefix = /^data:[^,;]+;base64,/.exec(file.data_url);
+      if (!prefix || file.data_url.length - prefix[0].length > maxEncodedBytes) return null;
+      const bytes = Result.getOrNull(Base64.decode(file.data_url.slice(prefix[0].length)));
+      if (
+        !bytes ||
+        bytes.byteLength > PROVIDER_SEND_TURN_MAX_FILE_BYTES ||
+        file.size !== bytes.byteLength
+      )
+        return null;
+      return bytes;
+    },
+    catch: (cause) => new HermesRemoteMediaError({ cause }),
+  }).pipe(Effect.timeout("1 minute"));
+
 export const makeHermesRemoteMediaReader = (
   settings: HermesSettings,
   environment: NodeJS.ProcessEnv = process.env,
 ): ProviderRemoteMediaReader => ({
   targetKey: resolveDownloadUrl(settings, environment, "/")?.url.origin ?? "",
+  resolveDeliveries: Effect.fn("HermesRemoteMedia.resolveDeliveries")(function* (input) {
+    const target = resolveDownloadUrl(settings, environment, "/");
+    const directory = HermesSessionStore.stateDirectoryFromEnv(environment);
+    if (!target || !directory || !settings.principalId.startsWith("uid:")) return [];
+    const turn = yield* Effect.try({
+      try: () =>
+        HermesSessionStore.completedTurn(directory, {
+          ...input,
+          profileId: settings.profileId,
+          principalId: settings.principalId,
+        }),
+      catch: (cause) => new HermesRemoteMediaError({ cause }),
+    });
+    if (!turn || hermesAssistantIdentity(turn.receipt.admission_id).messageId !== input.messageId)
+      return [];
+    const paths = new Set(hermesDeliveryPaths(input.text, settings.profileId));
+    const final = turn.receipt.result?.final_response;
+    if (final && final !== input.text) {
+      for (const path of hermesDeliveryPaths(final, settings.profileId)) paths.add(path);
+    }
+    if (!paths.size) return [];
+    // Verify once, only if the Library needs bytes from this reply.
+    const verified = yield* Effect.cached(
+      Effect.gen(function* () {
+        const gateway = yield* HermesGateway.connect(
+          settings.endpoint,
+          target.token,
+          hermesOrigin(settings.endpoint),
+          environment,
+        );
+        const connection = yield* gateway.connection;
+        const description = yield* connection.request("runtime.describe", {});
+        const runtime = yield* Effect.try({
+          try: () => asRuntimeDescription(description),
+          catch: (cause) => new HermesRemoteMediaError({ cause }),
+        });
+        return (
+          runtime.profile_id === settings.profileId &&
+          runtime.instance_id === turn.instanceId &&
+          runtime.authority_epoch === turn.receipt.authority_epoch
+        );
+      }).pipe(Effect.scoped),
+    );
+    return Array.from(paths, (path) => ({
+      path,
+      read: Effect.flatMap(verified, (ok) =>
+        ok ? readDelivery(target, path) : Effect.succeed(null),
+      ),
+    }));
+  }),
 
   statMediaFile: Effect.fn("HermesRemoteMedia.statMediaFile")(function* (input) {
     const target = resolveDownloadUrl(settings, environment, input.path);

@@ -566,6 +566,48 @@ export class HermesSessionStore {
     return environment.HERMES_STATE_DIR;
   }
 
+  static completedTurn(
+    directory: string,
+    input: {
+      readonly threadId: string;
+      readonly runId: string;
+      readonly attemptId: string;
+      readonly profileId: string;
+      readonly principalId: string;
+    },
+  ) {
+    if (!NodePath.isAbsolute(directory)) return null;
+    const path = NodePath.join(directory, "sessions.sqlite3");
+    if (!NodeFS.existsSync(path)) return null;
+    const store = new HermesSessionStore(path, true);
+    try {
+      // A thread can now point to a replacement session. The turn keeps its original identity.
+      const row = store.db
+        .prepare(
+          `SELECT t.session_id, t.instance_id, t.authority_epoch, r.admission_id, r.receipt_json
+         FROM hermes_text_turns t JOIN hermes_text_receipts r ON r.input_id=t.input_id
+         WHERE t.thread_id=? AND t.run_id=? AND t.attempt_id=? AND t.profile_id=? AND t.principal_id=?`,
+        )
+        .get(input.threadId, input.runId, input.attemptId, input.profileId, input.principalId);
+      if (!row || typeof row.receipt_json !== "string" || typeof row.instance_id !== "string")
+        return null;
+      const receipt = decodeTextTurnReceipt(JSON.parse(row.receipt_json));
+      if (
+        receipt.status !== "terminal" ||
+        receipt.outcome !== "completed" ||
+        receipt.result?.error ||
+        receipt.admission_id !== row.admission_id ||
+        receipt.ref.profile_id !== input.profileId ||
+        receipt.ref.session_id !== row.session_id ||
+        receipt.authority_epoch !== row.authority_epoch
+      )
+        return null;
+      return { instanceId: row.instance_id, receipt };
+    } finally {
+      store.close();
+    }
+  }
+
   static hasReservedTurn(
     directory: string,
     threadId: string,

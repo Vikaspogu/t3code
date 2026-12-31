@@ -27,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
+import { makeArtifactDeliveries } from "./ArtifactDeliveries.ts";
 import {
   hasAssistantAttachments,
   makeAttachmentRecords,
@@ -75,6 +76,7 @@ export class ArtifactLibrary extends Context.Service<
       input: ArtifactLibraryRemovalInput,
     ) => Effect.Effect<ArtifactLibraryRemovalResult, ArtifactLibraryError>;
     readonly retry: Effect.Effect<void, ArtifactLibraryError>;
+    readonly setDeliveryProviders: ReturnType<typeof makeArtifactDeliveries>["setProviders"];
     readonly captureFiles: (events: readonly OrchestrationV2StoredEvent[]) => Effect.Effect<void>;
     readonly capturesFile: (event: OrchestrationV2DomainEvent) => boolean;
     readonly publishHtml: (input: Publication) => Effect.Effect<void, ArtifactLibraryError>;
@@ -120,6 +122,8 @@ const make = Effect.gen(function* () {
   const { planSource: source, planRetained: retained } = search;
   const attachments = makeAttachmentRecords(sql, files);
   const signal = yield* Queue.dropping<void>(1);
+  const deliverySignal = yield* Queue.dropping<void>(1);
+  const deliveryWorker = yield* Semaphore.make(1);
   const retry = yield* Queue.dropping<void>(1);
   const worker = yield* Semaphore.make(1);
   const switchLock = yield* Semaphore.make(1);
@@ -210,6 +214,18 @@ const make = Effect.gen(function* () {
     reserve,
     reservePending: () => reservePending().pipe(Effect.mapError(libraryError)),
   });
+  const current = () => (enabled && settings.artifactLibraryEnabled !== false ? epoch : undefined);
+  const indexSignal = yield* Queue.dropping<void>(1);
+  const deliveries = makeArtifactDeliveries({
+    sql,
+    files,
+    settings,
+    worker,
+    current,
+    notifyIndex: Queue.offer(indexSignal, undefined).pipe(Effect.asVoid),
+    reserve,
+    reservePending,
+  });
   const index = yield* makeArtifactIndex({
     sql,
     files,
@@ -218,9 +234,13 @@ const make = Effect.gen(function* () {
     worker,
     reserve,
     reservePending,
-    current: () => (enabled && settings.artifactLibraryEnabled !== false ? epoch : undefined),
+    current,
   });
-  const indexSignal = yield* Queue.dropping<void>(1);
+  const drainDeliveries = deliveries.drain.pipe(
+    deliveryWorker.withPermits(1),
+    Effect.flatMap((pending) => (pending ? Queue.offer(retry, undefined) : Effect.void)),
+    Effect.mapError(libraryError),
+  );
   const updateIndex = index.fill.pipe(
     Effect.tap(() => (index.paused() ? Queue.offer(retry, undefined) : Effect.void)),
     Effect.mapError(libraryError),
@@ -296,9 +316,12 @@ const make = Effect.gen(function* () {
   const capturesFile = (event: OrchestrationV2DomainEvent) =>
     Boolean(settings.artifactLibraryEnabled ?? enabled) &&
     ((event.type === "message.updated" && hasAssistantAttachments(event.payload)) ||
-      (event.type === "turn-item.updated" && !!publishedHtml(event.payload)));
+      (event.type === "turn-item.updated" && !!publishedHtml(event.payload)) ||
+      deliveries.accepts(event));
   const captureFiles = (events: readonly OrchestrationV2StoredEvent[]) =>
-    attachments.capture(events).pipe(Effect.catch(recoverFailure));
+    attachments
+      .capture(events)
+      .pipe(Effect.andThen(deliveries.enqueue(events)), Effect.catch(recoverFailure));
   const publishHtml = Effect.fn("ArtifactLibrary.publishHtml")(function* (input: Publication) {
     yield* refresh;
     if (!enabled) return;
@@ -612,8 +635,16 @@ const make = Effect.gen(function* () {
   );
   yield* Queue.take(signal).pipe(
     Effect.andThen(work),
+    Effect.andThen(Queue.offer(deliverySignal, undefined)),
     Effect.andThen(Queue.offer(indexSignal, undefined)),
     Effect.catch(recoverFailure),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  yield* Queue.take(deliverySignal).pipe(
+    Effect.andThen(drainDeliveries),
+    Effect.catch(() => Queue.offer(retry, undefined)),
     Effect.forever,
     Effect.forkScoped,
   );
@@ -680,7 +711,7 @@ const make = Effect.gen(function* () {
     capturesCommand,
     capture,
     notify,
-    drain: work.pipe(Effect.andThen(updateIndex)),
+    drain: work.pipe(Effect.andThen(drainDeliveries), Effect.andThen(updateIndex)),
     list,
     read,
     save: storage.save,
@@ -691,6 +722,11 @@ const make = Effect.gen(function* () {
     assetMetadata: storage.assetMetadata,
     assetGeneration,
     isCurrentGeneration,
+    setDeliveryProviders: Effect.fn("ArtifactLibrary.setDeliveryProviders")((instances) =>
+      deliveries
+        .setProviders(instances)
+        .pipe(Effect.andThen(Queue.offer(deliverySignal, undefined)), Effect.asVoid),
+    ),
     captureFiles,
     capturesFile,
     publishHtml,

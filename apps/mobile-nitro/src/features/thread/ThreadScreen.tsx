@@ -177,6 +177,7 @@ import {
   useThreadHostPressureNote,
 } from "./ThreadHostPressureIcon.tsx";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow.tsx";
+import { ThreadArtifactsRow } from "./ThreadArtifactsRow.tsx";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet.tsx";
 import { useCanMoveThreadWorkspace, useMissingWorkspace } from "./useThreadWorkspace.ts";
 import {
@@ -721,6 +722,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   }
   const hideAccessory = useCallback(() => setAccessory(null), []);
   const libraryEnabled = useAtomValue(serverEnvironment.artifactLibrary.enabledAtom(environmentId));
+  const artifactsEnabled = useAtomValue(preferencesAtom, (p) => p.threadArtifactsEnabled);
+  const canShowArtifacts = libraryEnabled && projectId !== null && !inspectorPreview && hasComposer;
+  const showArtifacts = canShowArtifacts && artifactsEnabled;
   const activityMenuItems = [
     ...(libraryEnabled && projectId && !inspectorPreview
       ? [
@@ -729,6 +733,17 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             title: m(msg("Library")),
             icon: "doc.text",
             onPress: () => navigation.push("Library", { environmentId, projectId, threadId }),
+          },
+        ]
+      : []),
+    ...(canShowArtifacts
+      ? [
+          {
+            id: "thread-artifacts",
+            title: m(msg("Artifacts")),
+            icon: "folder",
+            selected: artifactsEnabled,
+            onPress: () => void savePreferences({ threadArtifactsEnabled: !artifactsEnabled }),
           },
         ]
       : []),
@@ -1266,6 +1281,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
         ) : null}
+        {showArtifacts && projectId ? (
+          <ThreadArtifactsRow threadRef={threadRef} projectId={projectId} />
+        ) : null}
         {sideChatsShown.length > 0 ? (
           <ThreadSideChatsRow
             sideChats={sideChatsShown}
@@ -1310,8 +1328,10 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       hideAccessory,
       missingWorkspace,
       openThreadReview,
+      projectId,
       runControls.queuedCount,
       shell,
+      showArtifacts,
       sideChatsShown,
       threadRef,
       toggleAgentsInspector,

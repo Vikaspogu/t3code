@@ -5,7 +5,11 @@ import {
   resolveConversationProviderDriver,
   resolveConversationRequestProvider,
 } from "@t3tools/client-runtime/state/conversation-organization";
-import { sidebarPinnedStatusEnabledAtom } from "../../state/preferences";
+import {
+  saveMobilePreferences,
+  sidebarPinnedStatusEnabledAtom,
+  threadArtifactsEnabledAtom,
+} from "../../state/preferences";
 import type { RuntimeRequestId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
@@ -1634,6 +1638,13 @@ function ThreadRouteContent(
   const libraryEnabled = useAtomValue(
     serverEnvironment.artifactLibrary.enabledAtom(selectedThread?.environmentId ?? null),
   );
+  const artifactsEnabled = useAtomValue(threadArtifactsEnabledAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const canShowArtifacts =
+    libraryEnabled &&
+    !props.inspectorPresentation &&
+    canShowActivity &&
+    selectedThreadDetailRef !== null;
   const activityItems: AppBarMenuItem[] = [];
   if (libraryEnabled && selectedThread && !props.inspectorPresentation) {
     activityItems.push({
@@ -1648,6 +1659,15 @@ function ThreadRouteContent(
             threadId: selectedThread.id,
           }),
         ),
+    });
+  }
+  if (canShowArtifacts) {
+    activityItems.push({
+      id: "thread-artifacts",
+      title: gt`Artifacts`,
+      icon: "folder",
+      selected: artifactsEnabled,
+      onPress: () => void savePreferences({ threadArtifactsEnabled: !artifactsEnabled }),
     });
   }
   if (hasSubagents && !props.inspectorPresentation) {
@@ -1749,6 +1769,7 @@ function ThreadRouteContent(
         providerUnavailableReason={providerUnavailable ? providerUnavailableLabel : null}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
+        showArtifacts={canShowArtifacts && artifactsEnabled}
         sideChats={activity?.kind === "side-chats" ? sideChats : pendingSideChats}
         onCloseSideChats={activity?.kind === "side-chats" ? hideActivity : undefined}
         onCloseBackground={activity?.kind === "background" ? hideActivity : undefined}
