@@ -12,7 +12,11 @@ import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import type { HermesSettings } from "../settings.ts";
-import { asRuntimeDescription, hermesAssistantIdentity } from "./adapter.ts";
+import {
+  asRuntimeDescription,
+  decodeMatchingTextReceipt,
+  hermesAssistantIdentity,
+} from "./adapter.ts";
 import { HermesGateway, HermesSessionStore, hermesOrigin } from "./gateway.ts";
 
 const STAT_TIMEOUT_MS = 10_000;
@@ -359,10 +363,27 @@ export const makeHermesRemoteMediaReader = (
           try: () => asRuntimeDescription(description),
           catch: (cause) => new HermesRemoteMediaError({ cause }),
         });
+        if (runtime.profile_id !== settings.profileId) return false;
+        const original = turn.receipt;
+        if (runtime.instance_id === turn.instanceId)
+          return runtime.authority_epoch === original.authority_epoch;
+
+        // A restarted gateway can prove ownership by returning the original terminal receipt.
+        if (runtime.authority_epoch <= original.authority_epoch || !original.result?.final_response)
+          return false;
+        const raw = yield* connection.request("prompt.receipt", {
+          session_id: original.ref.session_id,
+          admission_id: original.admission_id,
+          include_result: true,
+        });
+        const receipt = Result.getOrNull(
+          Result.try(() => decodeMatchingTextReceipt(original, raw)),
+        );
         return (
-          runtime.profile_id === settings.profileId &&
-          runtime.instance_id === turn.instanceId &&
-          runtime.authority_epoch === turn.receipt.authority_epoch
+          receipt?.status === "terminal" &&
+          receipt.outcome === "completed" &&
+          !receipt.result?.error &&
+          receipt.result?.final_response === original.result.final_response
         );
       }).pipe(Effect.scoped),
     );

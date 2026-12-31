@@ -1840,6 +1840,12 @@ describe("HermesAdapterV2 G2 text turns", () => {
       messageId: hermesAssistantIdentity("admission-a").messageId,
     };
     const { input_id } = store.reserveTextTurn({ ...identity, ...input, sessionId });
+    state.admissions.set(input_id, {
+      admission: "admission-a",
+      text: `MEDIA:${path}`,
+      outcome: "completed",
+      ownerEpoch: identity.authorityEpoch,
+    });
     store.recordTextTurnReceipt(input_id, {
       admission_id: "admission-a",
       ref: { profile_id: settings.profileId, session_id: sessionId },
@@ -1886,15 +1892,43 @@ describe("HermesAdapterV2 G2 text turns", () => {
         expect(state.calls).toEqual([]);
         expect(yield* deliveries[0]!.read).toEqual(new TextEncoder().encode("ABCD"));
         file.path = "/profile/private/report.pdf";
+        expect(yield* deliveries[0]!.read).toBeNull();
         expect(yield* deliveries[1]!.read).toBeNull();
-        expect(reads).toEqual([path, "/profile/cache/generated/chart.png"]);
+        expect(reads).toEqual([path, path, "/profile/cache/generated/chart.png"]);
         expect(state.calls.map((call) => call.method)).toEqual(["runtime.describe"]);
         state.setCurrentAuthority();
+        state.wrongRecoveryIdentity = true;
         const [stale] = yield* resolve(input);
         file.path = path;
         expect(yield* stale!.read).toBeNull();
-        expect(reads).toHaveLength(2);
+        expect(reads).toHaveLength(3);
       }),
+  );
+
+  it.effect("requires the original completed receipt to import after a gateway restart", () =>
+    Effect.gen(function* () {
+      const { resolve, input, path, state, reads } = deliveryFixture();
+      state.setCurrentAuthority();
+      const [delivery] = yield* resolve(input);
+      expect(yield* delivery!.read).toEqual(new TextEncoder().encode("ABCD"));
+      expect(state.calls.map((call) => call.method)).toEqual([
+        "runtime.describe",
+        "prompt.receipt",
+      ]);
+      expect(state.calls[1]!.params).toEqual({
+        session_id: "session-a",
+        admission_id: "admission-a",
+        include_result: true,
+      });
+
+      state.admissions.values().next().value!.text = "Different reply";
+      const [different] = yield* resolve(input);
+      expect(yield* different!.read).toBeNull();
+      state.receiptOverride = "started";
+      const [incomplete] = yield* resolve(input);
+      expect(yield* incomplete!.read).toBeNull();
+      expect(reads).toEqual([path]);
+    }),
   );
 
   it.effect("rejects a truncated delivery recovered from the terminal receipt", () =>
