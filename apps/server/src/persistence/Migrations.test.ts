@@ -47,6 +47,13 @@ describe("runMigrations", () => {
       yield* sql`INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
         VALUES ('last-run','thread',1,'hermes','completed','2026-01-01T00:00:00.000Z','{}')`;
+      yield* runMigrations({ toMigrationInclusive: 205 });
+      const cursors = sql`SELECT delivery_after,delivery_through FROM artifact_library_state`;
+      assert.deepEqual(yield* cursors, [{ delivery_after: "", delivery_through: "last-run" }]);
+      yield* sql`UPDATE artifact_library_state SET delivery_after=NULL`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('new-run','thread',2,'hermes','completed','2026-01-02T00:00:00.000Z','{}')`;
       yield* runMigrations();
       assert.deepEqual(
         yield* sql`SELECT import_after,message_after,delivery_after,delivery_through FROM artifact_library_state`,
@@ -55,10 +62,13 @@ describe("runMigrations", () => {
             import_after: "plan",
             message_after: "upload",
             delivery_after: "",
-            delivery_through: "last-run",
+            delivery_through: "new-run",
           },
         ],
       );
+      yield* sql`UPDATE artifact_library_state SET delivery_after=NULL`;
+      yield* runMigrations();
+      assert.deepEqual(yield* cursors, [{ delivery_after: null, delivery_through: "new-run" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

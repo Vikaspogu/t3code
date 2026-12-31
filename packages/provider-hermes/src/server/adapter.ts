@@ -215,7 +215,7 @@ const isHermesSessionNotFoundError = (error: ProviderAdapter.ProviderAdapterErro
     )
   );
 };
-const decodeMatchingTextReceipt = (
+export const decodeMatchingTextReceipt = (
   original: HermesTextTurnReceipt,
   raw: unknown,
   wrongIdentityDetail = "Hermes receipt has the wrong wire identity",

@@ -541,6 +541,11 @@ const migrationEntries = [
   ],
   [204, "RemoveAutoIndexedUploads", () => import("./Migrations/204_RemoveAutoIndexedUploads.ts")],
   [205, "ArtifactDeliveries", () => import("./Migrations/205_ArtifactDeliveries.ts")],
+  [
+    206,
+    "RetryHermesArtifactDeliveries",
+    () => import("./Migrations/206_RetryHermesArtifactDeliveries.ts"),
+  ],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
