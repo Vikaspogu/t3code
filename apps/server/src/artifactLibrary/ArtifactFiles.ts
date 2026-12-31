@@ -85,7 +85,7 @@ export const makeArtifactFiles = Effect.fn("ArtifactFiles.make")(function* () {
     // No installer is active while startup reconciliation owns the worker.
     // An incomplete temporary file is never a published object.
     for (const id of yield* fs.readDirectory(pending))
-      if (/^[1-9][0-9]*$/.test(id)) yield* fs.remove(path.join(pending, id), { force: true });
+      if (/^(?:0|[1-9][0-9]*)$/.test(id)) yield* fs.remove(path.join(pending, id), { force: true });
     return new Set(
       (yield* fs.readDirectory(objects)).filter((name) => /^[a-f0-9]{64}$/.test(name)),
     );

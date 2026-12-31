@@ -804,7 +804,7 @@ export function makeArtifactStorage(options: {
             case "delete":
               yield* sql`INSERT OR IGNORE INTO artifact_dismissed(item_id,thread_id)
             SELECT item_id,thread_id FROM artifact_plan_versions WHERE artifact_id=${input.id}
-              AND detached=0 AND (kind='plan' OR attachment_id IS NOT NULL)`;
+              AND detached=0 AND (kind='plan' OR attachment_id IS NOT NULL OR item_id GLOB 'delivery:*')`;
               yield* sql`DELETE FROM artifact_plan_versions WHERE artifact_id=${input.id}`;
               break;
             case "cancel":

@@ -69,7 +69,6 @@ interface LibrarySelection {
 }
 
 interface LibraryLocation extends ArtifactLibraryTarget, LibrarySelection {
-  readonly scope?: ArtifactLibraryScope;
   readonly agent?: string;
   readonly days?: 7 | 30 | 90;
   readonly cursor?: string | null;

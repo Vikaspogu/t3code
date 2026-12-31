@@ -32,6 +32,7 @@ describe("thread details items", () => {
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);
     expect(visibility.servers).toBe(true);
+    expect(visibility.artifacts).toBe(false);
     expect(visibility.gitActions).toBe(false);
     expect(visibility.branch).toBe(true);
     expect(visibility.changes).toBe(true);
@@ -61,6 +62,7 @@ describe("thread details items", () => {
     ).toEqual([
       "relationships",
       "tasks",
+      "artifacts",
       "usage",
       "context",
       "machineLoad",
@@ -84,7 +86,7 @@ describe("thread details items", () => {
       moveThreadDetailsBlock(
         resolveThreadDetailsOrder({ threadDetailsOrder: moved }),
         "usage",
-        "tasks",
+        "artifacts",
       ),
     ).toEqual([]);
     expect(moveThreadDetailsBlock(order, "environment", "workspace").slice(0, 2)).toEqual([

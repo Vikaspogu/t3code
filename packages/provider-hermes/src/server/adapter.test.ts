@@ -29,11 +29,13 @@ import { HermesSettings } from "../settings.ts";
 import {
   advanceHermesReplayCursor,
   asRuntimeDescription,
+  hermesAssistantIdentity,
   HERMES_PROVIDER,
   makeHermesAdapterV2,
   sessionCreateToolsets,
 } from "./adapter.ts";
 import { HermesSessionStore } from "./gateway.ts";
+import { makeHermesRemoteMediaReader } from "./media.ts";
 
 const socketMock = vi.hoisted(() => ({
   current: null as unknown as new (
@@ -1812,6 +1814,100 @@ describe("HermesAdapterV2 G2 text turns", () => {
     NodeFS.mkdirSync(NodePath.join(directory, "work"), { recursive: true });
     return settings;
   };
+
+  const deliveryFixture = () => {
+    const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hermes-delivery-"));
+    cleanups.push(() => NodeFS.rmSync(directory, { recursive: true, force: true }));
+    const state = installSocket();
+    const settings = configure(directory);
+    const store = new HermesSessionStore(NodePath.join(directory, "state", "sessions.sqlite3"));
+    cleanups.push(() => store.close());
+    const identity = {
+      threadId,
+      profileId: settings.profileId,
+      instanceId: "instance-a",
+      principalId: settings.principalId,
+      authorityEpoch: 4,
+    };
+    const sessionId = "session-a";
+    store.bind(threadId, store.reserve(identity).requestId, sessionId);
+    const path = "/profile/cache/generated/report.pdf";
+    const input = {
+      threadId,
+      runId: "run-1",
+      attemptId: "attempt-1",
+      text: "Report attached.",
+      messageId: hermesAssistantIdentity("admission-a").messageId,
+    };
+    const { input_id } = store.reserveTextTurn({ ...identity, ...input, sessionId });
+    store.recordTextTurnReceipt(input_id, {
+      admission_id: "admission-a",
+      ref: { profile_id: settings.profileId, session_id: sessionId },
+      authority_epoch: 4,
+      sequence: 1,
+      execution_generation: 1,
+      status: "terminal",
+      outcome: "completed",
+      result: { final_response: `MEDIA:${path}` },
+    });
+    const file = { path, size: 4, data_url: "data:application/pdf;base64,QUJDRA==" };
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname === "/api/webapp/socket-ticket")
+        return Response.json({ ticket: "ticket-a" });
+      expect(url.origin).toBe("http://hermes.test");
+      expect(url.pathname).toBe("/api/files/read");
+      expect(init.redirect).toBe("error");
+      expect(new Headers(init.headers).get("X-Hermes-Session-Token")).toBe("secret");
+      reads.push(url.searchParams.get("path")!);
+      return Response.json(file);
+    });
+    const resolve = makeHermesRemoteMediaReader(settings, process.env).resolveDeliveries!;
+    return { resolve, input, path, state, file, reads };
+  };
+
+  it.effect(
+    "binds deliveries to the original attempt and gateway before reading resolved paths",
+    () =>
+      Effect.gen(function* () {
+        const { resolve, input, path, state, file, reads } = deliveryFixture();
+        expect(yield* resolve({ ...input, attemptId: "other" })).toEqual([]);
+        expect(yield* resolve({ ...input, messageId: "other" })).toEqual([]);
+        expect(state.calls).toEqual([]);
+        const deliveries = yield* resolve({
+          ...input,
+          text: `MEDIA:${path}\nMEDIA:/profile/cache/generated/chart.png`,
+        });
+        expect(deliveries.map((entry) => entry.path)).toEqual([
+          path,
+          "/profile/cache/generated/chart.png",
+        ]);
+        expect(reads).toEqual([]);
+        expect(state.calls).toEqual([]);
+        expect(yield* deliveries[0]!.read).toEqual(new TextEncoder().encode("ABCD"));
+        file.path = "/profile/private/report.pdf";
+        expect(yield* deliveries[1]!.read).toBeNull();
+        expect(reads).toEqual([path, "/profile/cache/generated/chart.png"]);
+        expect(state.calls.map((call) => call.method)).toEqual(["runtime.describe"]);
+        state.setCurrentAuthority();
+        const [stale] = yield* resolve(input);
+        file.path = path;
+        expect(yield* stale!.read).toBeNull();
+        expect(reads).toHaveLength(2);
+      }),
+  );
+
+  it.effect("rejects a truncated delivery recovered from the terminal receipt", () =>
+    Effect.gen(function* () {
+      const { resolve, input, path, file, reads } = deliveryFixture();
+      const [delivery] = yield* resolve(input);
+      expect(delivery?.path).toBe(path);
+      file.data_url = "data:application/pdf;base64,QUI=";
+      const bytes = yield* delivery!.read;
+      expect(reads).toEqual([path]);
+      expect(bytes).toBeNull();
+    }),
+  );
 
   const turnInput = (
     providerThread: OrchestrationV2ProviderThread,

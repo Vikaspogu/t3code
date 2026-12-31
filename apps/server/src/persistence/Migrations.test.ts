@@ -39,6 +39,29 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect("starts delivery history on upgrade without resetting existing Library imports", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 204 });
+      yield* sql`UPDATE artifact_library_state SET enabled=1, import_after='plan', message_after='upload'`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+        VALUES ('last-run','thread',1,'hermes','completed','2026-01-01T00:00:00.000Z','{}')`;
+      yield* runMigrations();
+      assert.deepEqual(
+        yield* sql`SELECT import_after,message_after,delivery_after,delivery_through FROM artifact_library_state`,
+        [
+          {
+            import_after: "plan",
+            message_after: "upload",
+            delivery_after: "",
+            delivery_through: "last-run",
+          },
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("protects existing deadlines without treating a snooze as a date edit", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

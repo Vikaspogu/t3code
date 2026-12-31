@@ -5,10 +5,12 @@ import {
   type ArtifactLibraryItem,
   type ArtifactContextRecord,
   type ArtifactLibraryListInput,
+  type ArtifactLibraryListResult,
   type ArtifactLibraryReadInput,
   type EnvironmentId,
   type ProjectId,
   type ScopedProjectRef,
+  type ScopedThreadRef,
   type ServerConfig,
   type ThreadId,
   WS_METHODS,
@@ -52,8 +54,39 @@ export interface ArtifactLibraryTarget {
   readonly pickEnvironment?: boolean;
   readonly projectId?: ProjectId;
   readonly threadId?: ThreadId;
+  readonly scope?: ArtifactLibraryScope;
   readonly query?: string;
   readonly kind?: "artifact" | "command";
+}
+
+export function threadArtifactsQuery({ environmentId, threadId }: ScopedThreadRef) {
+  return { environmentId, input: { threadId, kind: "artifact", limit: 2 } } as const;
+}
+
+export function recentThreadArtifacts(
+  result: AsyncResult.AsyncResult<ArtifactLibraryListResult, unknown>,
+  compact: boolean,
+) {
+  if (!AsyncResult.isSuccess(result) || result.value.items.length === 0) return null;
+  const { items, nextCursor } = result.value;
+  const visible = compact ? items.slice(0, 1) : items;
+  return { items: visible, hasMore: nextCursor !== null || visible.length < items.length };
+}
+
+export function threadArtifactLibraryTarget(
+  { environmentId, threadId }: ScopedThreadRef,
+  projectId: ProjectId,
+) {
+  return { environmentId, projectId, threadId, scope: "thread", kind: "artifact" } as const;
+}
+
+export function artifactLibraryInitialScope(
+  initial: ArtifactLibraryTarget,
+  workspace: boolean,
+  environmentId = initial.environmentId,
+): ArtifactLibraryScope {
+  if (environmentId === initial.environmentId && initial.scope) return initial.scope;
+  return workspace || initial.query ? "all" : "project";
 }
 
 export function artifactLibraryFilterFrom(days: 7 | 30 | 90) {

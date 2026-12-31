@@ -42,10 +42,14 @@ import {
   artifactLibraryRestoreTarget,
   artifactLibraryHistory,
   artifactLibraryHomeSelection,
+  artifactLibraryInitialScope,
   artifactLibraryListInput,
   artifactLibraryTarget,
   makeArtifactLibrarySave,
+  recentThreadArtifacts,
   showThreadSearchEmptyState,
+  threadArtifactLibraryTarget,
+  threadArtifactsQuery,
 } from "./artifactLibrary.ts";
 import { createServerEnvironmentAtoms, EnvironmentServers } from "./server.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
@@ -231,6 +235,44 @@ it("selects the latest or a matching revision without applying latest actions to
   ).toEqual([]);
 });
 
+it("opens the complete thread artifact list on page one without carrying its scope to another server", () => {
+  const environmentId = EnvironmentId.make("one");
+  const target = threadArtifactLibraryTarget({ environmentId, threadId }, projectId);
+  expect(target.environmentId).toBe(environmentId);
+  expect(artifactLibraryListInput(target)).toEqual({ threadId, kind: "artifact" });
+  expect(artifactLibraryInitialScope(target, false)).toBe("thread");
+  expect(artifactLibraryInitialScope(target, false, EnvironmentId.make("two"))).toBe("project");
+  expect(artifactLibraryInitialScope({ environmentId, projectId, threadId }, false)).toBe(
+    "project",
+  );
+  expect(artifactLibraryInitialScope({ environmentId, query: "report" }, false)).toBe("all");
+});
+
+it("offers Show more when the compact panel hides a second artifact or the server has another page", () => {
+  const items = ["report", "image"].map((id) => ({
+    id,
+    projectId,
+    threadId,
+    turnItemId: id,
+    kind: "file" as const,
+    title: id,
+    version: 1,
+    updatedAt: "2026-01-01T00:00:00Z",
+  }));
+  const page = (count: number, nextCursor: string | null = null) =>
+    AsyncResult.success({
+      items: items.slice(0, count),
+      nextCursor,
+      indexing: false,
+      failedCount: 0,
+    });
+  expect(recentThreadArtifacts(page(0), false)).toBeNull();
+  expect(recentThreadArtifacts(page(1), true)).toEqual({ items: [items[0]], hasMore: false });
+  expect(recentThreadArtifacts(page(2), false)).toEqual({ items, hasMore: false });
+  expect(recentThreadArtifacts(page(2, "next"), false)).toEqual({ items, hasMore: true });
+  expect(recentThreadArtifacts(page(2), true)).toEqual({ items: [items[0]], hasMore: true });
+});
+
 it("never widens a missing scope or sends an active thread's query to another server", () => {
   const enabled = EnvironmentId.make("enabled");
   const active = { environmentId: EnvironmentId.make("disabled"), projectId, id: threadId };
@@ -413,6 +455,12 @@ it.effect(
             { query: "resize", kind: "command", limit: 5 },
           ]);
           expect(groups.artifacts[0]?.title).toBe("A plan");
+          const recent = library.list(
+            threadArtifactsQuery({ environmentId: first.environmentId, threadId }),
+          );
+          registry.mount(recent);
+          expect((yield* awaitAtomSuccess(registry, recent)).items).toEqual([item]);
+          expect(requests.at(-1)).toEqual({ threadId, kind: "artifact", limit: 2 });
           const ref = artifactLibraryDraftReference(first.environmentId, {
             ...item,
             kind: "command",
@@ -449,6 +497,7 @@ it.effect(
           yield* awaitAtom(registry, one, AsyncResult.isInitial);
           expect(yield* preview()).toEqual({ removed: 2, kept: 0, pending: 0 });
           expect(registry.get(page)._tag).toBe("Initial");
+          expect(recentThreadArtifacts(registry.get(recent), false)).toBeNull();
           expect(registry.get(global)._tag).toBe("Initial");
           expect(registry.get(enabled)).toEqual([second.environmentId]);
           yield* Deferred.succeed(release, undefined);
@@ -464,6 +513,7 @@ it.effect(
             (value) => value.scopes?.includes(AuthSettingsWriteScope) === true,
           );
           expect(registry.get(one)._tag).toBe("Initial");
+          expect(recentThreadArtifacts(registry.get(recent), false)).toBeNull();
           expect(registry.get(enabled)).toEqual([second.environmentId]);
           expect(AsyncResult.getOrThrow(registry.get(two)).markdown).toBe("two-1");
 

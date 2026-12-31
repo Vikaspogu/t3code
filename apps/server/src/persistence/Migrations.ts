@@ -540,6 +540,7 @@ const migrationEntries = [
     () => import("./Migrations/203_ProviderTurnAttributionIndexes.ts"),
   ],
   [204, "RemoveAutoIndexedUploads", () => import("./Migrations/204_RemoveAutoIndexedUploads.ts")],
+  [205, "ArtifactDeliveries", () => import("./Migrations/205_ArtifactDeliveries.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

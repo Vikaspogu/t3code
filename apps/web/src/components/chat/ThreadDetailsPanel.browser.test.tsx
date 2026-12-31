@@ -1,3 +1,4 @@
+import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -192,12 +193,19 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 
 import { render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  __setClientSettingsForTests,
+  getClientSettings,
+  persistClientSettingsPatch,
+} from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { serverEnvironment } from "../../state/server";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
+import { ThreadDetailsArtifacts } from "./ThreadDetailsArtifacts";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -428,6 +436,67 @@ it("updates the draft base branch instead of checking out a previous worktree wh
     envMode: "worktree",
   });
 });
+
+it.each([
+  { label: "Report.pdf", selection: { selectedId: "report", selectedVersion: 3 } },
+  { label: "Show more", selection: {} },
+])(
+  "opens $label in the thread Library only after opting in on a saved thread",
+  async ({ label, selection }) => {
+    using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+    using cleanup = new DisposableStack();
+    const previous = getClientSettings();
+    cleanup.defer(() => __setClientSettingsForTests(previous));
+    __setClientSettingsForTests({ ...previous, threadDetailsItems: {} });
+    const projectId = ProjectId.make("project");
+    const report = {
+      id: "report",
+      projectId,
+      threadId: threadRef.threadId,
+      title: "Report.pdf",
+      kind: "file",
+      version: 3,
+      turnItemId: "item",
+      updatedAt: "2026-01-01T00:00:00Z",
+    } as const;
+    using list = vi.spyOn(serverEnvironment.artifactLibrary, "list").mockReturnValue(
+      Atom.make(
+        AsyncResult.success({
+          items: [report, { ...report, id: "chart", title: "Chart.png", mimeType: "image/png" }],
+          nextCursor: null,
+          indexing: false,
+          failedCount: 0,
+        }),
+      ),
+    );
+    await using screen = await render(<Panel fixture={fixture} />);
+    expect(list).not.toHaveBeenCalled();
+    await screen.rerender(<Panel fixture={fixture} draftEnvMode="local" />);
+    await persistClientSettingsPatch({ threadDetailsItems: { artifacts: true } }, async () => {});
+    expect(list).not.toHaveBeenCalled();
+    await screen.rerender(<Panel fixture={fixture} />);
+    const section = page.getByRole("region", { name: "Artifacts" });
+    await expect.element(section.getByRole("button", { name: "Chart.png" })).toBeVisible();
+    if (label === "Show more") {
+      await screen.rerender(
+        <ThreadDetailsArtifacts threadRef={threadRef} projectId={projectId} compact />,
+      );
+      await expect.element(section.getByRole("button", { name: "Report.pdf" })).toBeVisible();
+      await expect
+        .element(section.getByRole("button", { name: "Chart.png" }))
+        .not.toBeInTheDocument();
+    }
+    await section.getByRole("button", { name: label }).click();
+    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/library"));
+    expect(screen.router?.state.location.state.library).toEqual({
+      ...threadRef,
+      projectId,
+      scope: "thread",
+      kind: "artifact",
+      ...selection,
+    });
+  },
+);
 
 it("names the Changes row's line counts in words for screen readers", async () => {
   using fixture = setup({

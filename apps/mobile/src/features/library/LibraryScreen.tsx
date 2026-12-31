@@ -6,6 +6,7 @@ import {
   formatArtifactBytes,
   artifactLibraryFilterFrom,
   artifactLibraryHistory,
+  artifactLibraryInitialScope,
   artifactLibraryListInput,
   artifactLibraryPreviewInput,
   artifactLibraryPreviewTarget,
@@ -128,8 +129,9 @@ function LibraryBrowser({
   const gt = useGT();
   const [target, setTarget] = useState(initial);
   const { environmentId, projectId, threadId } = target;
-  const initialScope = workspace || initial.query ? "all" : "project";
-  const [scope, setScope] = useState<ArtifactLibraryScope>(initialScope);
+  const [scope, setScope] = useState<ArtifactLibraryScope>(
+    artifactLibraryInitialScope(initial, workspace),
+  );
   const [kind, setKind] = useState<"all" | "artifact" | "command">(initial.kind ?? "all");
   const [days, setDays] = useState<0 | 7 | 30 | 90>(0);
   const [agent, setAgent] = useState("");
@@ -193,7 +195,7 @@ function LibraryBrowser({
               ? initial
               : { environmentId: entry.environmentId },
           );
-          setScope(initialScope);
+          setScope(artifactLibraryInitialScope(initial, workspace, entry.environmentId));
         },
       })),
   };

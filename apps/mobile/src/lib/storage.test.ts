@@ -197,7 +197,10 @@ describe("mobile connection storage", () => {
         { concurrency: "unbounded" },
       );
       expect(launch).toEqual(Array.from({ length: 5 }, () => ({ openItemsEnvironmentId: null })));
-      yield* savePreferencesPatch({ threadListSettledShelfExpanded: true });
+      yield* savePreferencesPatch({
+        threadListSettledShelfExpanded: true,
+        threadArtifactsEnabled: true,
+      });
 
       expect(
         preferenceIoCalls(),
@@ -206,6 +209,7 @@ describe("mobile connection storage", () => {
       expect(yield* loadPreferences).toEqual({
         openItemsEnvironmentId: null,
         threadListSettledShelfExpanded: true,
+        threadArtifactsEnabled: true,
       });
     }).pipe(Effect.provide(PreferencesLayer)),
   );

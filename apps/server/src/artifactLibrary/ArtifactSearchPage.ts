@@ -57,12 +57,14 @@ export function makeArtifactSearchPage(
       if (!state) return yield* expired;
       const terms = [...new Set(words(input.query ?? ""))];
       const limit = input.limit ?? ARTIFACT_LIBRARY_PAGE_SIZE;
+      const threadScope =
+        input.threadId === undefined ? sql`` : sql`AND v.thread_id=${input.threadId}`;
       const scope = sql`
         ${input.agent === undefined ? sql`` : sql`AND run.provider_instance_id=${input.agent}`}
         ${input.from === undefined ? sql`` : sql`AND v.updated_at>=${input.from}`}
         ${input.to === undefined ? sql`` : sql`AND v.updated_at<=${input.to}`}
         ${input.projectId === undefined ? sql`` : sql`AND projects.project_id=${input.projectId}`}
-        ${input.threadId === undefined ? sql`` : sql`AND v.thread_id=${input.threadId}`}
+        ${threadScope}
       `;
       const cursor = (offset: number, last: Ranked) =>
         hash(
@@ -110,12 +112,14 @@ export function makeArtifactSearchPage(
       // Each word contains only normalized Unicode letters and numbers. User
       // punctuation and operators never become part of the MATCH grammar.
       const query = terms.map((word) => `"${word}"`).join(" AND ");
-      const plans = sql`SELECT row_id AS rid,0 AS body FROM artifact_plan_versions
-        WHERE version IS NOT NULL AND row_id<=${state.plans}
-        ${indexed ? sql`AND index_status='indexing'` : sql``}
-        ORDER BY row_id DESC LIMIT ${maxCandidates}`;
-      const waitingForIndex = sql`(sanitizer_version=${sanitizerVersion} AND indexed=0)`;
+      // History can arrive after live files. Scope and sort before either browsing limit.
       const browsing = input.query === undefined;
+      const byDate = browsing ? sql`v.updated_at DESC,` : sql``;
+      const plans = sql`SELECT row_id AS rid,0 AS body FROM artifact_plan_versions v
+        WHERE version IS NOT NULL AND row_id<=${state.plans} ${threadScope}
+        ${indexed ? sql`AND index_status='indexing'` : sql``}
+        ORDER BY ${byDate} row_id DESC LIMIT ${maxCandidates}`;
+      const waitingForIndex = sql`(sanitizer_version=${sanitizerVersion} AND indexed=0)`;
       const commands = sql`SELECT row_id AS rid,0 AS body${browsing ? sql`, updated_at, id` : sql``}
         FROM artifact_commands
         WHERE row_id<=${state.commands} ${indexed ? sql`AND ${waitingForIndex}` : sql``}
@@ -141,7 +145,7 @@ export function makeArtifactSearchPage(
           SELECT v.artifact_id AS id,v.version,v.updated_at,${match(sql`coalesce(v.title_words,v.search_text)`)} AS direct
           FROM candidates c CROSS JOIN artifact_plan_versions v ON v.row_id=c.rid ${planSource}
           WHERE (c.body=1 OR (${match(sql`v.search_text`)})) AND ${planVisible} ${scope}
-          ORDER BY c.rid DESC LIMIT ${maxResults}
+          ORDER BY ${byDate} c.rid DESC LIMIT ${maxResults}
         ), grouped AS MATERIALIZED (
           SELECT id,max(version) AS newest,max(direct) AS direct,max(updated_at) AS matched,
             ${input.query ? sql`group_concat(version ORDER BY version DESC)` : sql`NULL`} AS hits

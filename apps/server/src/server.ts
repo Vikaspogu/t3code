@@ -842,6 +842,19 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+      const library = yield* ArtifactLibrary.ArtifactLibrary;
+      const changes = yield* registry.subscribeChanges;
+      const sync = registry.listInstances.pipe(Effect.flatMap(library.setDeliveryProviders));
+      yield* sync;
+      yield* Stream.fromSubscription(changes).pipe(
+        Stream.runForEach(() => sync),
+        Effect.forkScoped,
+      );
+    }),
+  ),
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(

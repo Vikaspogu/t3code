@@ -68,6 +68,30 @@ it.effect("checks indexing progress without walking the project's tool history",
   }).pipe(Effect.provide(ArtifactLibrary.layer.pipe(Layer.provideMerge(base)))),
 );
 
+it.effect("keeps a thread's newest deliveries ahead of later imports and other threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* setup;
+    const library = yield* ArtifactLibrary.ArtifactLibrary;
+    yield* library.drain;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,title,default_provider,
+      runtime_mode,interaction_mode,created_at,updated_at,payload_json)
+      VALUES('other','p','Other','codex','approval-required','default','2026-01-01','2026-01-01','{}')`;
+    yield* sql`
+      WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<12002)
+      INSERT INTO artifact_plan_versions
+        (project_id,thread_id,item_id,source_sequence,updated_at,size_bytes,artifact_id,version,title,kind,index_status)
+      SELECT 'p', CASE WHEN n<=2002 THEN 'source' ELSE 'other' END, 'delivery:'||n,0,
+        CASE WHEN n<=2 THEN '2026-02-01' WHEN n<=2002 THEN '2026-01-01' ELSE '2026-03-01' END,
+        10,'file-'||n,1,'Report '||n,'file','metadata' FROM ids`;
+    const page = yield* library.list({ threadId, kind: "artifact", limit: 2 });
+    assert.sameMembers(
+      page.items.map((item) => item.id),
+      ["file-1", "file-2"],
+    );
+    assert.isString(page.nextCursor);
+  }).pipe(Effect.provide(ArtifactLibrary.layer.pipe(Layer.provideMerge(base)))),
+);
+
 it.effect("pages eligible commands by execution time when history was imported out of order", () =>
   Effect.gen(function* () {
     const sql = yield* setup;

@@ -3,15 +3,24 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   ARTIFACT_LIBRARY_PAGE_SIZE,
+  ArtifactLibraryError,
   EventId,
+  MessageId,
   NodeId,
   PlanId,
   ProjectId,
   ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { HermesDriver } from "@t3tools/provider-hermes/server";
+import type { ProviderRemoteMediaReader } from "@t3tools/provider-core/server/driver";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,13 +28,16 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   makeMessage,
+  makeProviderThread,
   makeRun,
   makeThread,
   makeTurnItem,
   messageUpdatedEvent,
+  providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
@@ -99,6 +111,384 @@ const prepare = Effect.gen(function* () {
     sql: yield* SqlClient.SqlClient,
   };
 });
+
+const prepareDeliveries = Effect.gen(function* () {
+  const { sink, library, settings, sql } = yield* prepare;
+  const providerInstanceId = ProviderInstanceId.make("reports");
+  const providerThreadId = ProviderThreadId.make("reports-thread");
+  const provider = yield* HermesDriver.create({
+    instanceId: providerInstanceId,
+    displayName: "Reports",
+    enabled: true,
+    config: { ...HermesDriver.defaultConfig(), profileId: "/profile" },
+    environment: [],
+  }).pipe(
+    Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+    Effect.provideService(HostProcess.HomeDirectory, "/home/test"),
+  );
+  const remote = makeRun(threadId, RunId.make("remote"), now, {
+    ordinal: 2,
+    activeAttemptId: RunAttemptId.make("attempt-remote"),
+    providerInstanceId,
+    providerThreadId,
+    modelSelection: { instanceId: providerInstanceId, model: "default" },
+    status: "running",
+  });
+  const reply = (id: string, runId: RunId, streaming = false) => ({
+    ...messageUpdatedEvent(
+      id,
+      makeMessage(threadId, MessageId.make(`answer-${runId}`), now, {
+        runId,
+        text: "MEDIA:/profile/cache/generated/images/chart.png",
+        streaming,
+      }),
+    ),
+    providerInstanceId,
+    driver: provider.driverKind,
+  });
+  const completed = { ...remote, status: "completed" as const, completedAt: now };
+  const queued = sql<{
+    id: string;
+  }>`SELECT run_id AS id FROM artifact_pending_deliveries ORDER BY run_id`;
+  yield* sink.write({
+    events: [
+      providerThreadUpdatedEvent(
+        "provider",
+        makeProviderThread(threadId, providerThreadId, now, {
+          driver: provider.driverKind,
+          providerInstanceId,
+        }),
+      ),
+    ],
+  });
+  const online = (
+    resolveDeliveries: NonNullable<ProviderRemoteMediaReader["resolveDeliveries"]>,
+  ) => ({
+    ...provider,
+    remoteMedia: { ...provider.remoteMedia!, targetKey: "https://hermes.test", resolveDeliveries },
+  });
+  return { sink, library, settings, sql, provider, remote, reply, completed, queued, online };
+});
+
+it.effect(
+  "queues remote deliveries once when the final reply and successful run arrive in either order",
+  () =>
+    Effect.gen(function* () {
+      const { sink, library, settings, provider, remote, reply, completed, queued, online } =
+        yield* prepareDeliveries;
+      yield* library.setDeliveryProviders([provider]);
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* library.drain;
+      assert.isFalse(library.capturesFile(runEvent("running", "run.updated", remote)));
+      assert.isFalse(
+        library.capturesFile(runEvent("failed", "run.updated", { ...completed, status: "failed" })),
+      );
+      yield* sink.write({
+        events: [
+          runEvent("remote-start", "run.created", remote),
+          reply("fragment", remote.id, true),
+          runEvent("finish", "run.updated", completed),
+        ],
+      });
+      assert.deepStrictEqual(yield* queued, []);
+      yield* sink.write({ events: [reply("late-reply", remote.id)] });
+      assert.deepStrictEqual(yield* queued, [{ id: remote.id }]);
+
+      const next = { ...remote, id: RunId.make("second"), ordinal: 3 };
+      yield* sink.write({
+        events: [
+          reply("replayed-reply", remote.id),
+          runEvent("second-start", "run.created", next),
+          reply("second-reply", next.id),
+        ],
+      });
+      assert.deepStrictEqual(yield* queued, [{ id: remote.id }]);
+      yield* sink.write({
+        events: [
+          runEvent("second-finish", "run.updated", {
+            ...next,
+            status: "completed",
+            completedAt: now,
+          }),
+        ],
+      });
+      assert.deepStrictEqual(yield* queued, [{ id: remote.id }, { id: next.id }]);
+
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const bytes = new TextEncoder().encode("report body");
+      let reads = 0;
+      yield* library.setDeliveryProviders([
+        online((input) =>
+          Effect.sync(() => {
+            assert.equal(input.attemptId, remote.activeAttemptId);
+            assert.equal(input.threadId, threadId);
+            if (input.runId === next.id) return [];
+            return [
+              { path: "/profile/cache/generated/missing.pdf", read: Effect.succeed(null) },
+              {
+                path: "/profile/cache/generated/images/chart.png",
+                read: Effect.gen(function* () {
+                  reads++;
+                  yield* Deferred.succeed(started, undefined);
+                  yield* Deferred.await(resume);
+                  return bytes;
+                }),
+              },
+            ];
+          }),
+        ),
+      ]);
+      yield* Deferred.await(started);
+      const manual = yield* library.save({
+        threadId,
+        runId: run.id,
+        operationId: "while-downloading",
+        source: { kind: "content", name: "independent.md", text: "Independent" },
+      });
+      yield* Deferred.succeed(resume, undefined);
+      yield* library.drain;
+      assert.deepStrictEqual(yield* queued, []);
+      const items = (yield* library.list({ threadId, kind: "artifact" })).items;
+      assert.lengthOf(items, 2);
+      const saved = items.find((item) => item.id !== manual.id)!;
+      assert.equal(saved.fileName, "chart.png");
+      assert.equal(saved.messageId, "answer-remote");
+      assert.equal(saved.updatedAt, DateTime.formatIso(now));
+      assert.deepEqual((yield* library.asset(saved, yield* library.assetGeneration)).bytes, bytes);
+      yield* sink.write({ events: [reply("duplicate", remote.id)] });
+      yield* library.drain;
+      assert.equal(reads, 1);
+      yield* library.manage({ action: "delete", id: saved.id, version: 1, versions: [1] });
+      yield* sink.write({ events: [reply("after-delete", remote.id)] });
+      yield* library.drain;
+      assert.equal(reads, 1);
+      assert.deepEqual(
+        (yield* library.list({ threadId })).items.map((item) => item.id),
+        [manual.id],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "discards a download across disable and re-enable, then removes the fresh copy on rollback",
+  () =>
+    Effect.gen(function* () {
+      const { library, sink, settings, completed, reply, online } = yield* prepareDeliveries;
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let reads = 0;
+      yield* library.setDeliveryProviders([
+        online(() =>
+          Effect.succeed([
+            {
+              path: "/profile/cache/generated/report.pdf",
+              read: Effect.gen(function* () {
+                if (++reads > 1) return new Uint8Array([2]);
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(resume);
+                return new Uint8Array([1]);
+              }),
+            },
+          ]),
+        ),
+      ]);
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* library.drain;
+      yield* sink.write({
+        events: [runEvent("new", "run.created", completed), reply("answer", completed.id)],
+      });
+      yield* Deferred.await(started);
+      yield* settings.updateSettings({ enableArtifactLibrary: false });
+      assert.equal((yield* Effect.flip(library.list({ threadId }))).code, "library_disabled");
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      assert.isEmpty((yield* library.list({ threadId })).items);
+      yield* Deferred.succeed(resume, undefined);
+      yield* library.drain;
+      const { items } = yield* library.list({ threadId });
+      assert.lengthOf(items, 1);
+      assert.deepEqual(
+        (yield* library.asset(items[0]!, yield* library.assetGeneration)).bytes,
+        new Uint8Array([2]),
+      );
+      yield* sink.write({
+        events: [runEvent("rollback", "run.updated", { ...completed, status: "rolled_back" })],
+      });
+      yield* library.drain;
+      assert.isEmpty((yield* library.list({ threadId })).items);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("prioritizes a live delivery over history and imports every page exactly once", () =>
+  Effect.gen(function* () {
+    const { sink, library, settings, provider, completed, reply, online, sql } =
+      yield* prepareDeliveries;
+    const history = Array.from({ length: 65 }, (_, i) =>
+      RunId.make(`archive-${String(i + 1).padStart(3, "0")}`),
+    );
+    yield* sink.write({
+      events: history.flatMap((id, index) => [
+        runEvent(`start-${id}`, "run.created", { ...completed, id, ordinal: index + 2 }),
+        reply(`message-${id}`, id),
+      ]),
+    });
+    yield* library.setDeliveryProviders([provider]);
+    yield* settings.updateSettings({ enableArtifactLibrary: true });
+    yield* library.drain;
+    yield* sink.write({
+      events: [
+        runEvent("new-run", "run.created", { ...completed, ordinal: history.length + 2 }),
+        reply("new-reply", completed.id),
+      ],
+    });
+    const seen: string[] = [];
+    yield* library.setDeliveryProviders([
+      online((input) =>
+        Effect.sync(() => {
+          seen.push(input.runId);
+          return [];
+        }),
+      ),
+    ]);
+    yield* library.drain;
+    assert.equal(seen[0], completed.id);
+    assert.sameMembers(seen.slice(1), history);
+    assert.deepEqual(yield* sql`SELECT delivery_after FROM artifact_library_state`, [
+      { delivery_after: null },
+    ]);
+    yield* library.drain;
+    assert.lengthOf(seen, history.length + 1);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("resumes an interrupted history import and only catches up the disabled interval", () =>
+  Effect.gen(function* () {
+    const seen: string[] = [];
+    const bytes = new TextEncoder().encode("original bytes");
+    const saved = yield* Effect.gen(function* () {
+      const { library, sink, settings, sql, completed, reply, online, queued } =
+        yield* prepareDeliveries;
+      yield* sink.write({
+        events: [runEvent("old-run", "run.created", completed), reply("old-reply", completed.id)],
+      });
+      const provider = online((input) =>
+        Effect.sync(() => {
+          seen.push(input.runId);
+          const root = "/profile/cache/generated/";
+          return ["chart.png", "expired.pdf", "report.pdf"].map((name) => ({
+            path: root + name,
+            read: Effect.succeed(name === "expired.pdf" ? null : bytes),
+          }));
+        }),
+      );
+      yield* library.setDeliveryProviders([provider]);
+      yield* library.drain;
+      assert.isEmpty(seen);
+      yield* sql`CREATE TEMP TRIGGER stop_import BEFORE UPDATE OF delivery_after ON artifact_library_state
+        WHEN OLD.delivery_after IS NOT NULL BEGIN SELECT RAISE(ABORT, 'interrupted'); END`;
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* Effect.flip(library.drain);
+      assert.isEmpty(yield* queued);
+      assert.deepEqual(yield* sql`SELECT delivery_after FROM artifact_library_state`, [
+        { delivery_after: "" },
+      ]);
+      assert.isEmpty(seen);
+      yield* sql`DROP TRIGGER stop_import`;
+      yield* library.drain;
+      assert.deepEqual(seen, [completed.id]);
+      const items = (yield* library.list({ threadId, kind: "artifact" })).items;
+      assert.sameMembers(
+        items.map((item) => item.fileName),
+        ["chart.png", "report.pdf"],
+      );
+      assert.equal(items[0]?.updatedAt, DateTime.formatIso(now));
+      yield* settings.updateSettings({ enableArtifactLibrary: false });
+      const next = { ...completed, id: RunId.make("another"), ordinal: 3 };
+      yield* sink.write({
+        events: [runEvent("during-off", "run.created", next), reply("during-off-reply", next.id)],
+      });
+      assert.isEmpty(yield* queued);
+      yield* settings.updateSettings({ enableArtifactLibrary: true });
+      yield* library.drain;
+      assert.deepEqual(seen, [completed.id, next.id]);
+      assert.isEmpty(yield* sql`SELECT * FROM artifact_delivery_gaps`);
+      return { items, provider };
+    }).pipe(Effect.provide(Layer.fresh(layerWorker)), Effect.scoped);
+    yield* Effect.gen(function* () {
+      const library = yield* ArtifactLibrary.ArtifactLibrary;
+      yield* library.drain;
+      assert.lengthOf((yield* library.list({ threadId })).items, 4);
+      for (const item of saved.items) {
+        assert.deepEqual((yield* library.asset(item, yield* library.assetGeneration)).bytes, bytes);
+      }
+      yield* library.setDeliveryProviders([saved.provider]);
+      yield* library.drain;
+      assert.lengthOf(seen, 2);
+    }).pipe(Effect.provide(Layer.fresh(layerWorker)), Effect.scoped);
+  }).pipe(Effect.provide(layerBase)),
+);
+
+it.effect("bounds historical retries while live deliveries can recover after a longer outage", () =>
+  Effect.gen(function* () {
+    const { sink, library, settings, online, completed, reply, queued } = yield* prepareDeliveries;
+    yield* sink.write({
+      events: [runEvent("older", "run.created", completed), reply("old", completed.id)],
+    });
+    let attempts = 0;
+    let savedReads = 0;
+    let available = false;
+    yield* library.setDeliveryProviders([
+      online(() =>
+        Effect.succeed([
+          {
+            path: "/profile/cache/generated/offline.pdf",
+            read: Effect.suspend(() => {
+              attempts++;
+              if (available) return Effect.succeed(new Uint8Array([4, 5, 6]));
+              return Effect.fail(
+                new ArtifactLibraryError({ code: "unavailable", message: "offline" }),
+              );
+            }),
+          },
+          {
+            path: "/profile/cache/generated/chart.png",
+            read: Effect.sync(() => {
+              savedReads++;
+              return new Uint8Array([1, 2, 3]);
+            }),
+          },
+        ]),
+      ),
+    ]);
+    yield* settings.updateSettings({ enableArtifactLibrary: true });
+    yield* library.drain;
+    yield* library.drain;
+    assert.equal(attempts, 1);
+    assert.lengthOf(yield* queued, 1);
+    for (let i = 0; i < 3; i++) {
+      yield* TestClock.adjust("1 minute");
+      yield* library.drain;
+    }
+    assert.equal(attempts, 3);
+    assert.equal(savedReads, 1);
+    assert.isEmpty(yield* queued);
+
+    yield* sink.write({ events: [reply("live-reply", completed.id)] });
+    yield* library.drain;
+    for (let i = 0; i < 2; i++) {
+      yield* TestClock.adjust("1 minute");
+      yield* library.drain;
+    }
+    assert.equal(attempts, 6);
+    assert.lengthOf(yield* queued, 1);
+    available = true;
+    yield* TestClock.adjust("1 minute");
+    yield* library.drain;
+    assert.isEmpty(yield* queued);
+    assert.equal(savedReads, 1);
+    assert.lengthOf((yield* library.list({ threadId })).items, 2);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const plan = (id: string, markdown: string, streaming = false, item = "item") =>
   turnItemUpdatedEvent(
