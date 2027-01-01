@@ -12,6 +12,9 @@ import {
   artifactLibraryPreviewInput,
   artifactLibraryPreviewTarget,
   artifactLibraryRevisionChoices,
+  artifactLibraryThumbnail,
+  initialArtifactLibraryVisibleCount,
+  nextArtifactLibraryVisibleCount,
   type ArtifactLibraryScope,
   type ArtifactLibraryTarget,
 } from "@t3tools/client-runtime/state/artifact-library";
@@ -22,6 +25,7 @@ import {
   type ArtifactLibraryItem,
   type ArtifactLibraryListInput,
   type ArtifactLibraryReadResult,
+  type AssetResource,
   type EnvironmentId,
   type ProjectId,
 } from "@t3tools/contracts";
@@ -30,11 +34,14 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   FileTextIcon,
+  ImageIcon,
   LibraryIcon,
   SearchIcon,
   TerminalIcon,
+  XIcon,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useAssetUrlState, useShownImageAssetUrlState } from "~/assets/assetUrls";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
@@ -385,12 +392,9 @@ function LibraryResults({
   onPage: (cursor: string | null) => void;
   onOpenSource: (item: ArtifactLibraryItem) => void;
 }) {
-  const gt = useGT();
-  const m = useMessages();
   const atom = serverEnvironment.artifactLibrary.list({ environmentId, input });
   const result = useAtomValue(atom);
   const refresh = useAtomRefresh(atom);
-  const { timestampFormat } = useEnvironmentSettings(environmentId);
   if (result._tag === "Failure") return <LibraryError retry={refresh} />;
   if (result._tag === "Initial")
     return (
@@ -424,68 +428,16 @@ function LibraryResults({
         </Empty>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <div
-            className={cn(
-              "w-full shrink-0 overflow-y-auto p-2 md:w-2/5 md:max-w-96 md:border-e",
-              selected && "max-md:hidden",
-            )}
-          >
-            <ul aria-label={gt`Library`} className="space-y-1">
-              {items.map((item) => {
-                const match = artifactLibraryMatchLabel(item);
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className="flex w-full items-start gap-2.5 rounded-lg px-3 py-3 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-accent"
-                      aria-pressed={selected?.id === item.id}
-                      onClick={() => onSelect({ selectedId: item.id })}
-                    >
-                      {item.kind === "command" ? (
-                        <TerminalIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <FileTextIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="min-w-0 flex-1">
-                        <span className="line-clamp-2 text-sm font-medium wrap-anywhere" dir="auto">
-                          {item.title}
-                        </span>
-                        {match ? <span className="mt-1 block text-xs">{m(match)}</span> : null}
-                        <span className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
-                          <time dateTime={item.updatedAt}>
-                            {formatDateTimeTimestamp(item.updatedAt, timestampFormat)}
-                          </time>
-                          <LibraryCoverage item={item} />
-                        </span>
-                        {item.kind === "command" ? (
-                          <span className="mt-1.5 flex flex-wrap gap-1">
-                            <CommandStatus item={item} />
-                          </span>
-                        ) : (
-                          <LibraryStatus item={item} />
-                        )}
-                      </span>
-                      {item.kind === "plan" && !match ? (
-                        <Badge variant="secondary">{`v${item.version}`}</Badge>
-                      ) : null}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="flex justify-between gap-2 p-2">
-              {input.cursor ? (
-                <Button size="sm" variant="outline" onClick={() => onPage(null)}>
-                  <T>First page</T>
-                </Button>
-              ) : null}
-              {nextCursor ? (
-                <Button size="sm" variant="outline" onClick={() => onPage(nextCursor)}>
-                  <T>Next page</T>
-                </Button>
-              ) : null}
-            </div>
-          </div>
+          <LibraryResultList
+            key={JSON.stringify(input)}
+            environmentId={environmentId}
+            items={items}
+            selected={selected}
+            hasCursor={Boolean(input.cursor)}
+            nextCursor={nextCursor}
+            onSelect={onSelect}
+            onPage={onPage}
+          />
           {selected ? (
             <LibraryPreview
               key={selected.id}
@@ -499,18 +451,208 @@ function LibraryResults({
               onBack={() => onSelect({})}
               onOpenSource={onOpenSource}
             />
-          ) : (
-            <div className="hidden flex-1 md:flex">
-              <Empty>
-                <EmptyDescription>
-                  <T>Select an item to preview it.</T>
-                </EmptyDescription>
-              </Empty>
-            </div>
-          )}
+          ) : null}
         </div>
       )}
     </>
+  );
+}
+
+function LibraryResultList({
+  environmentId,
+  items,
+  selected,
+  hasCursor,
+  nextCursor,
+  onSelect,
+  onPage,
+}: {
+  environmentId: EnvironmentId;
+  items: ReadonlyArray<ArtifactLibraryItem>;
+  selected: ArtifactLibraryItem | undefined;
+  hasCursor: boolean;
+  nextCursor: string | null | undefined;
+  onSelect: (selection: LibrarySelection) => void;
+  onPage: (cursor: string | null) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { timestampFormat } = useEnvironmentSettings(environmentId);
+  const listRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
+  const [visibleCount, setVisibleCount] = useState(() =>
+    initialArtifactLibraryVisibleCount(items, selected?.id),
+  );
+  const renderedCount =
+    typeof IntersectionObserver === "undefined"
+      ? items.length
+      : Math.max(visibleCount, initialArtifactLibraryVisibleCount(items, selected?.id));
+  const visibleItems = items.slice(0, renderedCount);
+  const hasMoreVisible = visibleItems.length < items.length;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the scroll sentinel DOM node to reveal the next batch of rows
+  useEffect(() => {
+    if (!hasMoreVisible || typeof IntersectionObserver === "undefined") return;
+    const sentinel = sentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        setVisibleCount((current) =>
+          nextArtifactLibraryVisibleCount(Math.max(current, renderedCount), items.length),
+        );
+      },
+      { root: listRef.current, rootMargin: "200px" },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreVisible, items.length, renderedCount]);
+
+  const compact = Boolean(selected);
+  return (
+    <div
+      ref={listRef}
+      className={cn(
+        "min-h-0 overflow-y-auto p-2",
+        compact ? "w-full shrink-0 max-md:hidden md:w-2/5 md:max-w-96 md:border-e" : "flex-1",
+      )}
+    >
+      <ul aria-label={gt`Library`} className="space-y-1">
+        {visibleItems.map((item) => {
+          const match = artifactLibraryMatchLabel(item);
+          const isSelected = selected?.id === item.id;
+          return (
+            <li key={item.id}>
+              <button
+                type="button"
+                className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-start hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-accent"
+                aria-pressed={isSelected}
+                onClick={() => onSelect(isSelected ? {} : { selectedId: item.id })}
+              >
+                <LibraryItemThumbnail environmentId={environmentId} item={item} compact={compact} />
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 text-sm font-medium wrap-anywhere" dir="auto">
+                    {item.title}
+                  </span>
+                  {match ? <span className="mt-1 block text-xs">{m(match)}</span> : null}
+                  <span className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                    <time dateTime={item.updatedAt}>
+                      {formatDateTimeTimestamp(item.updatedAt, timestampFormat)}
+                    </time>
+                    <LibraryCoverage item={item} />
+                  </span>
+                  {item.kind === "command" ? (
+                    <span className="mt-1.5 flex flex-wrap gap-1">
+                      <CommandStatus item={item} />
+                    </span>
+                  ) : (
+                    <LibraryStatus item={item} />
+                  )}
+                </span>
+                {item.kind === "plan" && !match ? (
+                  <Badge variant="secondary">{`v${item.version}`}</Badge>
+                ) : null}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {hasMoreVisible ? (
+        <div ref={sentinelRef} className="h-1 shrink-0" aria-hidden="true" />
+      ) : null}
+      <div className="flex justify-between gap-2 p-2">
+        {hasCursor ? (
+          <Button size="sm" variant="outline" onClick={() => onPage(null)}>
+            <T>First page</T>
+          </Button>
+        ) : null}
+        {nextCursor ? (
+          <Button size="sm" variant="outline" onClick={() => onPage(nextCursor)}>
+            <T>Next page</T>
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function LibraryImageThumbnail({
+  environmentId,
+  resource,
+  boxClass,
+}: {
+  environmentId: EnvironmentId;
+  resource: AssetResource;
+  boxClass: string;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const assetUrl = useAssetUrlState(environmentId, resource);
+  const shownUrl = useShownImageAssetUrlState(environmentId, resource, assetUrl);
+  const src = shownUrl._tag === "Success" ? shownUrl.url : null;
+
+  if (src && failedSrc !== src) {
+    return (
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailedSrc(src)}
+        className={cn("mt-0.5 shrink-0 rounded-md border bg-muted/40 object-cover", boxClass)}
+      />
+    );
+  }
+
+  return (
+    <span
+      className={cn(
+        "mt-0.5 flex shrink-0 items-center justify-center rounded-md border bg-muted/40 text-muted-foreground",
+        boxClass,
+      )}
+      aria-hidden="true"
+    >
+      <ImageIcon className="size-4" />
+    </span>
+  );
+}
+
+function LibraryItemThumbnail({
+  environmentId,
+  item,
+  compact,
+}: {
+  environmentId: EnvironmentId;
+  item: ArtifactLibraryItem;
+  compact: boolean;
+}) {
+  const thumbnail = artifactLibraryThumbnail(item);
+  const boxClass = compact ? "size-10" : "size-12";
+  if (thumbnail) {
+    return (
+      <LibraryImageThumbnail
+        environmentId={environmentId}
+        resource={thumbnail.resource}
+        boxClass={boxClass}
+      />
+    );
+  }
+
+  const Icon =
+    item.kind === "command"
+      ? TerminalIcon
+      : artifactLibraryFile(item)?.preview === "image"
+        ? ImageIcon
+        : FileTextIcon;
+  return (
+    <span
+      className={cn(
+        "mt-0.5 flex shrink-0 items-center justify-center rounded-md border bg-muted/40 text-muted-foreground",
+        boxClass,
+      )}
+      aria-hidden="true"
+    >
+      <Icon className="size-4" />
+    </span>
   );
 }
 
@@ -617,6 +759,11 @@ function LibraryPreview({
             ) : null}
           </div>
         ) : null}
+        <div className={cn("hidden md:block", !current && "ms-auto")}>
+          <Button size="icon-sm" variant="ghost" aria-label={gt`Close`} onClick={onBack}>
+            <XIcon />
+          </Button>
+        </div>
       </div>
       {choices.length > 1 && choices.includes(version) ? (
         <div className="flex flex-wrap items-center gap-1 border-b px-4 py-2">

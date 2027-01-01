@@ -273,3 +273,32 @@ export function artifactLibraryFile(item: ArtifactLibraryItem) {
   } satisfies AssetResource;
   return { resource, preview, name: item.fileName ?? item.title, mimeType };
 }
+
+const INLINE_THUMBNAIL_IMAGE_MIME = /^image\/(?:png|jpeg|webp|gif|avif)$/;
+const ARTIFACT_LIBRARY_THUMBNAIL_MAX_BYTES = 10 * 1024 * 1024;
+const ARTIFACT_LIBRARY_VISIBLE_BATCH_SIZE = 10;
+
+export type ArtifactLibraryThumbnail = NonNullable<ReturnType<typeof artifactLibraryThumbnail>>;
+export function artifactLibraryThumbnail(item: ArtifactLibraryItem) {
+  const file = artifactLibraryFile(item);
+  if (
+    !file ||
+    !INLINE_THUMBNAIL_IMAGE_MIME.test(file.mimeType) ||
+    (item.sizeBytes !== undefined && item.sizeBytes > ARTIFACT_LIBRARY_THUMBNAIL_MAX_BYTES)
+  ) {
+    return null;
+  }
+  return file;
+}
+
+export function initialArtifactLibraryVisibleCount(
+  items: ReadonlyArray<Pick<ArtifactLibraryItem, "id">>,
+  selectedId?: string,
+) {
+  const selectedIndex = selectedId ? items.findIndex((item) => item.id === selectedId) : -1;
+  return Math.min(items.length, Math.max(ARTIFACT_LIBRARY_VISIBLE_BATCH_SIZE, selectedIndex + 1));
+}
+
+export function nextArtifactLibraryVisibleCount(current: number, total: number) {
+  return Math.min(total, current + ARTIFACT_LIBRARY_VISIBLE_BATCH_SIZE);
+}

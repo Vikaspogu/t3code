@@ -312,6 +312,141 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("repairs extension-only artifact names in migration 207", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 206 });
+
+      const restoredDelivery = "openai_codex_gpt-image-2-medium_20270101_074825_fa7da44f.png";
+      const deliveryPath = `/workspace/out/${restoredDelivery}`;
+      const deliveryDigest = yield* Effect.promise(async () => {
+        const bytes = new TextEncoder().encode(`thread-1\0msg-1\0${deliveryPath}`);
+        const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+        return Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
+      });
+      const restoredAttachment = "morning-brief-2026-12-30-preview-Cb9JZPUI.png";
+
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+        )
+        VALUES (
+          'msg-1', 'thread-1', 'assistant', 0, '2027-01-01T07:48:25.000Z', '2027-01-01T07:48:25.000Z',
+          ${JSON.stringify({
+            id: "msg-1",
+            role: "assistant",
+            text: `Saved render to \`${deliveryPath}\``,
+            attachments: [{ id: "att-1", name: restoredAttachment }],
+          })}
+        )
+      `;
+      yield* sql`
+        INSERT INTO artifact_plan_versions (
+          project_id, thread_id, item_id, source_sequence, updated_at, size_bytes,
+          artifact_id, version, title, kind, file_name, mime_type, message_id,
+          workspace_path, search_text, title_words
+        )
+        VALUES
+          (
+            'project-1', 'thread-1', ${`delivery:${deliveryDigest}`}, 0,
+            '2027-01-01T07:48:25.000Z', 1024, 'art-delivery', 1, '.png', 'file',
+            '.png', 'image/png', 'msg-1', NULL, 'png', 'png'
+          ),
+          (
+            'project-1', 'thread-1', 'attachment:att-1', 0,
+            '2027-01-01T07:48:26.000Z', 2048, 'art-attachment', 1, '.png', 'file',
+            '.png', 'image/png', 'msg-1', NULL, 'png', 'png'
+          ),
+          (
+            'project-1', 'thread-1', 'workspace:ws-1', 0,
+            '2027-01-01T07:48:27.000Z', 512, 'art-workspace', 1, '.png', 'file',
+            '.png', 'image/png', NULL, '/workspace/charts/latency-chart.png', 'png', 'png'
+          ),
+          (
+            'project-1', 'thread-1', 'workspace:ws-mismatch', 0,
+            '2027-01-01T07:48:28.000Z', 512, 'art-mismatch', 1, '.png', 'file',
+            '.png', 'image/png', NULL, '/workspace/notes/readme.txt', 'png', 'png'
+          ),
+          (
+            'project-1', 'thread-1', 'custom:dot-title', 0,
+            '2027-01-01T07:48:29.000Z', 512, 'art-custom', 1, '.Quarterly report', 'file',
+            'quarterly-report.png', 'image/png', NULL, '/workspace/other.png', 'quarterly report', 'quarterly report'
+          ),
+          (
+            'project-1', 'thread-1', 'custom:short-dot-title', 0,
+            '2027-01-01T07:48:30.000Z', 512, 'art-dot-short', 1, '.draft', 'file',
+            'draft-spec.png', 'image/png', NULL, '/workspace/other.png', 'draft', 'draft'
+          )
+      `;
+      yield* sql`
+        UPDATE artifact_plan_versions SET attachment_id = 'att-1' WHERE artifact_id = 'art-attachment'
+      `;
+
+      yield* runMigrations();
+
+      const rows = yield* sql<{
+        readonly artifactId: string;
+        readonly title: string;
+        readonly fileName: string;
+        readonly searchText: string;
+      }>`
+        SELECT artifact_id AS artifactId, title, file_name AS fileName, search_text AS searchText
+        FROM artifact_plan_versions
+        WHERE artifact_id IN (
+          'art-delivery',
+          'art-attachment',
+          'art-workspace',
+          'art-mismatch',
+          'art-custom',
+          'art-dot-short'
+        )
+        ORDER BY artifact_id
+      `;
+      assert.deepStrictEqual(rows, [
+        {
+          artifactId: "art-attachment",
+          title: restoredAttachment,
+          fileName: restoredAttachment,
+          searchText:
+            "morning brief 2026 12 30 preview cb9jzpui png morning brief 2026 12 30 preview cb9jzpui png",
+        },
+        {
+          artifactId: "art-custom",
+          title: ".Quarterly report",
+          fileName: "quarterly-report.png",
+          searchText: "quarterly report",
+        },
+        {
+          artifactId: "art-delivery",
+          title: restoredDelivery,
+          fileName: restoredDelivery,
+          searchText:
+            "openai codex gpt image 2 medium 20270101 074825 fa7da44f png openai codex gpt image 2 medium 20270101 074825 fa7da44f png",
+        },
+        {
+          artifactId: "art-dot-short",
+          title: ".draft",
+          fileName: "draft-spec.png",
+          searchText: "draft",
+        },
+        {
+          artifactId: "art-mismatch",
+          title: ".png",
+          fileName: ".png",
+          searchText: "png",
+        },
+        {
+          artifactId: "art-workspace",
+          title: "latency-chart.png",
+          fileName: "latency-chart.png",
+          searchText: "latency chart png latency chart png",
+        },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

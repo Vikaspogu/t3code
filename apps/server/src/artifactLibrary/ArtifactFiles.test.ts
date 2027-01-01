@@ -23,6 +23,7 @@ import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { safeFileName } from "./CommandSanitizer.ts";
 import {
   makeMessage,
   makeRun,
@@ -785,3 +786,30 @@ it.effect("recovers interrupted saves and reports a missing managed copy after r
     assert.isFalse(yield* fs.exists(orphan));
   }).pipe(Effect.provide(layerBase)),
 );
+
+it("safeFileName keeps generated filenames intact while still redacting secrets", () => {
+  const generated = "openai_codex_gpt-image-2-medium_20270101_074825_fa7da44f.png";
+  assert.strictEqual(safeFileName(generated), generated);
+
+  const preview = "morning-brief-2026-12-30-preview-Cb9JZPUI.html";
+  assert.strictEqual(safeFileName(preview), preview);
+
+  const withSecret = safeFileName("report_ghp_1234567890abcdefghijklmnopqrstuvwxyz.png");
+  assert.isString(withSecret);
+  assert.notInclude(withSecret!, "ghp_1234567890");
+  assert.isTrue(withSecret!.endsWith(".png"));
+  assert.notStrictEqual(withSecret, ".png");
+
+  const secretOnly = safeFileName("ghp_1234567890abcdefghijklmnopqrstuvwxyz.png");
+  assert.isNull(secretOnly);
+  assert.strictEqual(safeFileName("password-reset-guide.pdf"), "password-reset-guide.pdf");
+  assert.strictEqual(safeFileName("report password=example-value.png"), "report.png");
+  assert.isNull(safeFileName("api_key=abc123.txt"));
+  assert.isNull(safeFileName("sk_test_1234567890abcdef.png"));
+  assert.isNull(safeFileName("xoxe-1234567890abcdef.png"));
+  assert.strictEqual(
+    safeFileName("report_wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY01.png"),
+    "report.png",
+  );
+  assert.isNull(safeFileName("wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY01.png"));
+});

@@ -1,10 +1,29 @@
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
+import { artifactContentType } from "@t3tools/contracts";
 
 export const sanitizerVersion = 2;
 const mask = "[redacted]";
 const hidden = { command: null, request: null, redacted: true };
 const sensitive =
   /(?:^|\s|["'=:])(?:\S*(?:secret|password|passwd|passphrase|credential|token|api[-_]?key|access[-_]?key|subscription[-_]?key|private[-_]?key|auth(?:orization)?|bearer|cookie|signature|[-_]key\b|key[-_]?file|kubeconfig|\.env(?:\b|_)|\.netrc|\.npmrc|\.ssh|id_rsa|\.pem\b)\S*|--(?:key|pass|user|header|data|cert|config|from-file|from-literal)\b|-(?:[pPuHhKbd]|[a-zA-Z]+[pPuH])\S*|(?:[A-Za-z_]\w*|key)\s*[:=]|\S*(?::\/\/|@)\S*)[^\n]*/giu;
+const FILE_NAME_MAX_LENGTH = 255;
+const FILE_EXTENSION = /(\.[a-z0-9]{1,10})$/i;
+const FILE_TOKEN_PREFIX =
+  /(?<![A-Za-z0-9])(?:sk-|sk_(?:live|test)_|pk_(?:live|test)_|rk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[abeprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA)[A-Za-z0-9_-]{8,}/gu;
+const FILE_JWT = /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu;
+const FILE_OPAQUE_SECRET = /(?<![A-Za-z0-9])[A-Za-z0-9+/=]{32,}(?![A-Za-z0-9])/gu;
+const FILE_LABEL_URL_OR_EMAIL = /\S*(?::\/\/|@)\S*/gu;
+const FILE_SENSITIVE_KEYWORD =
+  /\b(?:authorization|bearer|password|passwd|api[-_ ]?key|credentials?)\b(?:["']?\s*[:=]|\s+)[^\n]*/giu;
+const FILE_SECRET_ASSIGNMENT =
+  /\b[\w-]*(?:token|secret|key|pass(?:word|wd|phrase)?)\b["']?\s*[:=]\s*[^\n]*/giu;
+const FILE_RISKY_SYNTAX = /(?:[\w-]+\s*=|(?:^|\s)--\w|[\\$|<>{}~])[^\n]*/gu;
+
+function stripOpaqueSecrets(text: string) {
+  return text.replace(FILE_OPAQUE_SECRET, (segment) =>
+    (segment.match(/\d/gu)?.length ?? 0) >= 2 && /[A-Za-z]/u.test(segment) ? " " : segment,
+  );
+}
 
 function redact(text: string, length: number) {
   return scrubFeedback(text.replace(/\s+/gu, " "), [], length)
@@ -39,6 +58,44 @@ export function safeRequest(prompt: string | null) {
   const prose = prompt.normalize("NFKC").trim();
   if (/-----BEGIN |\x60{3}|[\\$|<>{}\p{Cf}]/iu.test(prose)) return null;
   return redact(prose, 8192) || null;
+}
+
+export function safeFileName(text: string | null): string | null {
+  if (!text || /-----BEGIN |\x60{3}|\\[\r\n]/u.test(text)) return null;
+  const base = (text.split(/[\\/]/).at(-1) ?? "")
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim();
+  if (!base || base === "." || base === "..") return null;
+  const match = FILE_EXTENSION.exec(base);
+  const ext = match?.[1];
+  if (!match || !ext || !artifactContentType(ext)) return null;
+  const rawStem = base.slice(0, match.index);
+  const scrubbed = stripOpaqueSecrets(
+    rawStem
+      .replace(FILE_LABEL_URL_OR_EMAIL, " ")
+      .replace(FILE_TOKEN_PREFIX, " ")
+      .replace(FILE_JWT, " ")
+      .replace(FILE_SENSITIVE_KEYWORD, " ")
+      .replace(FILE_SECRET_ASSIGNMENT, " ")
+      .replace(FILE_RISKY_SYNTAX, " "),
+  );
+  const wasScrubbed = scrubbed !== rawStem;
+  const cleanedStem = scrubbed
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(wasScrubbed ? /^[\s._-]+|[\s._-]+$/gu : /^[\s.]+|\s+$/gu, "");
+
+  if (!cleanedStem) return null;
+
+  const maxStemLength = FILE_NAME_MAX_LENGTH - ext.length;
+  const stem = cleanedStem
+    .slice(0, maxStemLength)
+    .replace(wasScrubbed ? /[\s._-]+$/gu : /\s+$/gu, "");
+  if (!stem) return null;
+
+  return `${stem}${ext}`;
 }
 
 // Accept ordinary shell words and complete quoted arguments. Never evaluate shell input.
