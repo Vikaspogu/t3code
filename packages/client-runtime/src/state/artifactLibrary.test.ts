@@ -50,6 +50,9 @@ import {
   showThreadSearchEmptyState,
   threadArtifactLibraryTarget,
   threadArtifactsQuery,
+  artifactLibraryThumbnail,
+  initialArtifactLibraryVisibleCount,
+  nextArtifactLibraryVisibleCount,
 } from "./artifactLibrary.ts";
 import { createServerEnvironmentAtoms, EnvironmentServers } from "./server.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
@@ -543,3 +546,48 @@ it.effect(
     );
   },
 );
+
+it("returns thumbnail resources only for previewable image files within the size cap", () => {
+  const base: ArtifactLibraryItem = {
+    id: "img-1",
+    projectId,
+    threadId,
+    turnItemId: "source",
+    kind: "file",
+    title: "render.png",
+    fileName: "render.png",
+    mimeType: "image/png",
+    sizeBytes: 2_048,
+    version: 3,
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+
+  expect(artifactLibraryThumbnail(base)).toEqual({
+    resource: {
+      _tag: "artifact-version",
+      id: "img-1",
+      version: 3,
+      disposition: "inline",
+    },
+    name: "render.png",
+    mimeType: "image/png",
+    preview: "image",
+  });
+  expect(artifactLibraryThumbnail({ ...base, sizeBytes: 11 * 1024 * 1024 })).toBeNull();
+  expect(artifactLibraryThumbnail({ ...base, mimeType: "application/pdf" })).toBeNull();
+  expect(artifactLibraryThumbnail({ ...base, kind: "plan" })).toBeNull();
+  expect(artifactLibraryThumbnail({ ...base, saveState: "missing" })).toBeNull();
+});
+
+it("caps the initial visible Library rows and expands for deep selections", () => {
+  const items = Array.from({ length: 25 }, (_, index) => ({
+    id: `item-${index}`,
+  }));
+
+  expect(initialArtifactLibraryVisibleCount(items)).toBe(10);
+  expect(initialArtifactLibraryVisibleCount(items, "item-4")).toBe(10);
+  expect(initialArtifactLibraryVisibleCount(items, "item-14")).toBe(15);
+  expect(initialArtifactLibraryVisibleCount(items.slice(0, 6))).toBe(6);
+  expect(nextArtifactLibraryVisibleCount(10, 25)).toBe(20);
+  expect(nextArtifactLibraryVisibleCount(20, 25)).toBe(25);
+});

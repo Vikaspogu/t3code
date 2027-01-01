@@ -546,6 +546,11 @@ const migrationEntries = [
     "RetryHermesArtifactDeliveries",
     () => import("./Migrations/206_RetryHermesArtifactDeliveries.ts"),
   ],
+  [
+    207,
+    "RepairArtifactExtensionOnlyNames",
+    () => import("./Migrations/207_RepairArtifactExtensionOnlyNames.ts"),
+  ],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -14,7 +14,7 @@ import { searchableThreadCondition } from "../orchestration-v2/messageSearchInde
 import type * as ServerSettings from "../serverSettings.ts";
 import type { makeArtifactFiles } from "./ArtifactFiles.ts";
 import { words } from "./ArtifactSearch.ts";
-import { safeLabel } from "./CommandSanitizer.ts";
+import { safeFileName } from "./CommandSanitizer.ts";
 
 interface PendingRun {
   threadId: string;
@@ -226,9 +226,8 @@ export function makeArtifactDeliveries(options: {
     let complete = true;
     for (const delivery of deliveries) {
       if (!active()) return false;
-      const name = safeLabel(delivery.path.split("/").at(-1) ?? "")
-        .slice(0, 255)
-        .trim();
+      const name = safeFileName(delivery.path);
+      if (!name) continue;
       const mime = artifactContentType(name);
       if (!mime || mime !== artifactContentType(delivery.path) || /[/\\]/.test(name)) continue;
       const key =

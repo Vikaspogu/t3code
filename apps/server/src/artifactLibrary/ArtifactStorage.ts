@@ -23,7 +23,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { insufficientSpace, invalidSource, type makeArtifactFiles } from "./ArtifactFiles.ts";
 import { libraryItem, type makeArtifactSearch, type SearchRow, words } from "./ArtifactSearch.ts";
 import { resolveSelection } from "./ArtifactSelections.ts";
-import { safeLabel } from "./CommandSanitizer.ts";
+import { safeFileName, safeLabel } from "./CommandSanitizer.ts";
 import { artifactSnippet, documentExtension } from "./ArtifactIndex.ts";
 
 const encoder = new TextEncoder();
@@ -503,7 +503,7 @@ export function makeArtifactStorage(options: {
         }
       : yield* prepare(input, initial.origin.cwd);
     const { bytes, mimeType } = source;
-    const name = source.name === null ? null : safeLabel(source.name).slice(0, 255).trim();
+    const name = source.name === null ? null : safeFileName(source.name);
     if (
       !selected &&
       (!name ||
@@ -518,7 +518,11 @@ export function makeArtifactStorage(options: {
         ? safeLabel(proposedPlanTitle(agent.source.text) ?? null)
             .slice(0, 120)
             .trim() || initial.head!.title
-        : safeLabel(source.title).slice(0, 120).trim() || name || source.title;
+        : (source.title === source.name && name ? name : safeLabel(source.title))
+            .slice(0, 120)
+            .trim() ||
+          name ||
+          source.title;
     const index = words([title, name].join(" ")).join(" ");
     const digest = selected?.digest ?? (yield* files.hash(bytes));
     const unchanged =
@@ -633,9 +637,11 @@ export function makeArtifactStorage(options: {
         if (bytes.length > PROVIDER_SEND_TURN_MAX_FILE_BYTES) return yield* invalidSource;
         const digest = yield* files.hash(bytes);
         if (prior?.digest && prior.digest !== digest) return yield* conflict;
-        const name = safeLabel(source.name).slice(0, 255).trim();
+        const name = safeFileName(source.name);
         if (!name || artifactContentType(name) !== mimeType) return yield* invalidSource;
-        const title = safeLabel(source.title).slice(0, 120).trim() || name;
+        const title =
+          (source.title === source.name ? name : safeLabel(source.title)).slice(0, 120).trim() ||
+          name;
         const index = words([title, name].join(" ")).join(" ");
         const timestamp = DateTime.formatIso(yield* DateTime.now);
         yield* options.reservePending();

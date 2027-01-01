@@ -16,6 +16,10 @@ import {
   artifactLibraryPreviewTarget,
   artifactLibraryRevisionPicker,
   artifactLibraryTarget,
+  artifactLibraryThumbnail,
+  initialArtifactLibraryVisibleCount,
+  nextArtifactLibraryVisibleCount,
+  type ArtifactLibraryThumbnail,
   type ArtifactLibraryScope,
 } from "@t3tools/client-runtime/state/artifact-library";
 import {
@@ -28,7 +32,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
-import { Text, View } from "nitro-ui-renderer";
+import { Image, Text, View } from "nitro-ui-renderer";
 import { useState } from "react";
 
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
@@ -51,6 +55,9 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
+import { useAssetUrlState } from "../../state/assets.ts";
+import { useAssetImageLoader } from "../../ui/assetImages.ts";
+import { Icon } from "../../ui/Icon.tsx";
 import { FieldRow, Note, SettingsPage } from "../settings/controls.tsx";
 
 const library = serverEnvironment.artifactLibrary;
@@ -264,6 +271,44 @@ function LibraryBrowser({
   );
 }
 
+const THUMBNAIL_LAYOUT = { width: 40, height: 40 } as const;
+const THUMBNAIL_PLACEHOLDER_LAYOUT = {
+  width: 40,
+  height: 40,
+  alignItems: "center",
+  justifyContent: "center",
+} as const;
+
+function LibraryItemThumbnail({
+  environmentId,
+  thumbnail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly thumbnail: ArtifactLibraryThumbnail;
+}) {
+  const theme = useTheme();
+  const state = useAssetUrlState(environmentId, thumbnail.resource);
+  const loader = useAssetImageLoader(environmentId, thumbnail.resource, state);
+  if (loader !== null) {
+    return (
+      <Image
+        image={loader}
+        resizeMode="cover"
+        layout={THUMBNAIL_LAYOUT}
+        style={{ cornerRadius: 8, background: theme.codeBackground }}
+      />
+    );
+  }
+  return (
+    <View
+      layout={THUMBNAIL_PLACEHOLDER_LAYOUT}
+      style={{ cornerRadius: 8, background: theme.codeBackground }}
+    >
+      <Icon name="photo" size={18} color={theme.icon} />
+    </View>
+  );
+}
+
 function Results({
   environmentId,
   input,
@@ -278,6 +323,7 @@ function Results({
   const locale = useFormattingLocale();
   const projects = useAtomValue(environmentProjects.projectsAtom);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState<number | null>(null);
   const atom = library.list({
     environmentId,
     input: cursor === null ? input : { ...input, cursor },
@@ -288,6 +334,9 @@ function Results({
   if (AsyncResult.isFailure(result))
     return <Retry text={m(msg("Could not load the Library"))} retry={retry} />;
   const { items, indexing, nextCursor } = result.value;
+  const renderedCount = visibleCount ?? initialArtifactLibraryVisibleCount(items);
+  const visibleItems = items.slice(0, renderedCount);
+  const hasMoreVisible = visibleItems.length < items.length;
   return (
     <>
       {indexing && <Note>{m(msg("Importing older items…"))}</Note>}
@@ -301,46 +350,81 @@ function Results({
       )}
       {items.length > 0 && (
         <GroupedSection separated>
-          {items.map((item) => (
-            <GroupedRow
-              key={item.id}
-              title={item.title}
-              subtitle={[
-                libraryStatus(item, m),
-                item.redacted ? m(msg("Redacted")) : null,
-                projects.find(
-                  (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
-                )?.title,
-                item.agent,
-              ]
-                .filter(Boolean)
-                .join(" • ")}
-              detail={
-                item.kind === "command" || item.matchedVersions?.length
-                  ? new Date(item.updatedAt).toLocaleDateString(locale)
-                  : m(
-                      msg`v${{ version: item.version }} • ${{ date: new Date(item.updatedAt).toLocaleDateString(locale) }}`,
-                    )
-              }
-              chevron
-              onPress={() =>
-                navigation.push(
-                  "LibraryPreview",
-                  artifactLibraryPreviewTarget(environmentId, item, input.query),
-                )
-              }
-            />
-          ))}
+          {visibleItems.map((item) => {
+            const thumbnail = artifactLibraryThumbnail(item);
+            return (
+              <GroupedRow
+                key={item.id}
+                {...(thumbnail
+                  ? {
+                      leading: (
+                        <LibraryItemThumbnail environmentId={environmentId} thumbnail={thumbnail} />
+                      ),
+                    }
+                  : {})}
+                title={item.title}
+                subtitle={[
+                  libraryStatus(item, m),
+                  item.redacted ? m(msg("Redacted")) : null,
+                  projects.find(
+                    (entry) => entry.environmentId === environmentId && entry.id === item.projectId,
+                  )?.title,
+                  item.agent,
+                ]
+                  .filter(Boolean)
+                  .join(" • ")}
+                detail={
+                  item.kind === "command" || item.matchedVersions?.length
+                    ? new Date(item.updatedAt).toLocaleDateString(locale)
+                    : m(
+                        msg`v${{ version: item.version }} • ${{ date: new Date(item.updatedAt).toLocaleDateString(locale) }}`,
+                      )
+                }
+                chevron
+                onPress={() =>
+                  navigation.push(
+                    "LibraryPreview",
+                    artifactLibraryPreviewTarget(environmentId, item, input.query),
+                  )
+                }
+              />
+            );
+          })}
         </GroupedSection>
       )}
       {input.query && <Note>{m(msg("Narrow your search to find older matches."))}</Note>}
-      {(cursor !== null || nextCursor !== null) && (
+      {(hasMoreVisible || cursor !== null || nextCursor !== null) && (
         <GroupedSection separated>
+          {hasMoreVisible && (
+            <GroupedRow
+              title={m(msg("Show more"))}
+              onPress={() =>
+                setVisibleCount((current) =>
+                  nextArtifactLibraryVisibleCount(
+                    current ?? initialArtifactLibraryVisibleCount(items),
+                    items.length,
+                  ),
+                )
+              }
+            />
+          )}
           {cursor !== null && (
-            <GroupedRow title={m(msg("First page"))} onPress={() => setCursor(null)} />
+            <GroupedRow
+              title={m(msg("First page"))}
+              onPress={() => {
+                setCursor(null);
+                setVisibleCount(null);
+              }}
+            />
           )}
           {nextCursor !== null && (
-            <GroupedRow title={m(msg("Next page"))} onPress={() => setCursor(nextCursor)} />
+            <GroupedRow
+              title={m(msg("Next page"))}
+              onPress={() => {
+                setCursor(nextCursor);
+                setVisibleCount(null);
+              }}
+            />
           )}
         </GroupedSection>
       )}

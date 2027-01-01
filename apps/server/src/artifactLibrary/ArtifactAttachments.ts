@@ -18,7 +18,7 @@ import {
 } from "../attachmentStore.ts";
 import type { makeArtifactFiles } from "./ArtifactFiles.ts";
 import { words } from "./ArtifactSearch.ts";
-import { safeLabel } from "./CommandSanitizer.ts";
+import { safeLabel, safeFileName } from "./CommandSanitizer.ts";
 
 type Files = Effect.Success<ReturnType<typeof makeArtifactFiles>>;
 const decodeAttachment = Schema.decodeUnknownOption(Schema.fromJsonString(ChatAttachment));
@@ -68,7 +68,9 @@ export function makeAttachmentRecords(sql: SqlClient.SqlClient, files: Files) {
       input.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES
     )
       return;
-    const title = safeLabel(input.title).slice(0, 120).trim() || "Document";
+    const title =
+      (input.title === input.name ? input.name : safeLabel(input.title)).slice(0, 120).trim() ||
+      "Document";
     const search = words(title + " " + input.name).join(" ");
     const key = "attachment:" + input.attachmentId;
     const inserted = yield* sql`INSERT INTO artifact_plan_versions(
@@ -120,9 +122,7 @@ export function makeAttachmentRecords(sql: SqlClient.SqlClient, files: Files) {
       return;
     const mimeType = artifactContentType(attachment.name);
     if (!mimeType) return;
-    const name = safeLabel(attachment.name.split(/[\\/]/).at(-1) ?? "")
-      .slice(0, 255)
-      .trim();
+    const name = safeFileName(attachment.name);
     if (!name || artifactContentType(name) !== mimeType) return;
     yield* record({
       ...input,

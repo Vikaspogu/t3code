@@ -12,6 +12,10 @@ import {
   artifactLibraryPreviewTarget,
   artifactLibraryRevisionPicker,
   artifactLibraryTarget,
+  artifactLibraryThumbnail,
+  initialArtifactLibraryVisibleCount,
+  nextArtifactLibraryVisibleCount,
+  type ArtifactLibraryThumbnail,
   type ArtifactLibraryPreviewTarget,
   type ArtifactLibraryScope,
   type ArtifactLibraryTarget,
@@ -30,6 +34,9 @@ import { AsyncResult } from "effect/reactivity";
 import { msg, useGT, useMessages, type M } from "gt-react-native";
 import { use, useState, type ReactNode } from "react";
 import { View } from "react-native";
+import { Image } from "expo-image";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { useAssetUrlState } from "../../state/assets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { AppBarMenu } from "../../components/ui/AppBar.types";
@@ -388,6 +395,38 @@ function libraryIcon(item: ArtifactLibraryItem) {
   return "doc.text";
 }
 
+function LibraryItemThumbnail({
+  environmentId,
+  thumbnail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly thumbnail: ArtifactLibraryThumbnail;
+}) {
+  const state = useAssetUrlState(environmentId, thumbnail.resource);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (state._tag === "Success" && failedUrl !== state.url) {
+    return (
+      <Image
+        source={{ uri: state.url }}
+        contentFit="cover"
+        style={{ width: 40, height: 40, borderRadius: 8 }}
+        onError={() => setFailedUrl(state.url)}
+      />
+    );
+  }
+  return (
+    <View className="size-10 items-center justify-center rounded-lg bg-subtle">
+      <SymbolView
+        name="photo"
+        size={18}
+        tintColorClassName="accent-icon"
+        type="monochrome"
+        weight="regular"
+      />
+    </View>
+  );
+}
+
 function Results({
   environmentId,
   input,
@@ -405,6 +444,7 @@ function Results({
   const locale = useFormattingLocale();
   const projects = useProjects();
   const [cursor, setCursor] = useState<string | null>(null);
+  const [visibleCount, setVisibleCount] = useState<number | null>(null);
   const atom = library.list({
     environmentId,
     input: cursor === null ? input : { ...input, cursor },
@@ -416,8 +456,11 @@ function Results({
   if (AsyncResult.isFailure(result))
     return <Notice text={gt`Could not load the Library`} retry={retry} />;
   const { items, indexing, nextCursor } = result.value;
+  const renderedCount = visibleCount ?? initialArtifactLibraryVisibleCount(items);
+  const visibleItems = items.slice(0, renderedCount);
+  const hasMoreVisible = visibleItems.length < items.length;
   const sections: { title: string; rows: ArtifactLibraryItem[] }[] = [];
-  for (const item of items) {
+  for (const item of visibleItems) {
     const title = workspace
       ? new Date(item.updatedAt).toLocaleDateString(locale, { dateStyle: "medium" })
       : "";
@@ -444,7 +487,17 @@ function Results({
             <ListRow
               key={item.id}
               label={item.title}
-              {...(workspace ? { icon: libraryIcon(item) } : {})}
+              {...(() => {
+                const thumbnail = artifactLibraryThumbnail(item);
+                if (thumbnail) {
+                  return {
+                    leading: (
+                      <LibraryItemThumbnail environmentId={environmentId} thumbnail={thumbnail} />
+                    ),
+                  };
+                }
+                return workspace ? { icon: libraryIcon(item) } : {};
+              })()}
               description={[
                 workspace && item.kind === "command" ? commandOutcome(item, m) : null,
                 workspace && item.kind !== "command" && !item.matchedVersions?.length
@@ -482,11 +535,38 @@ function Results({
         </SettingsSection>
       ))}
       {input.query && <Notice text={gt`Narrow your search to find older matches.`} />}
-      {(cursor !== null || nextCursor !== null) && (
+      {(hasMoreVisible || cursor !== null || nextCursor !== null) && (
         <SettingsSection separated>
-          {cursor !== null && <ListRow label={gt`First page`} onPress={() => setCursor(null)} />}
+          {hasMoreVisible && (
+            <ListRow
+              label={gt`Show more`}
+              onPress={() =>
+                setVisibleCount((current) =>
+                  nextArtifactLibraryVisibleCount(
+                    current ?? initialArtifactLibraryVisibleCount(items),
+                    items.length,
+                  ),
+                )
+              }
+            />
+          )}
+          {cursor !== null && (
+            <ListRow
+              label={gt`First page`}
+              onPress={() => {
+                setCursor(null);
+                setVisibleCount(null);
+              }}
+            />
+          )}
           {nextCursor !== null && (
-            <ListRow label={gt`Next page`} onPress={() => setCursor(nextCursor)} />
+            <ListRow
+              label={gt`Next page`}
+              onPress={() => {
+                setCursor(nextCursor);
+                setVisibleCount(null);
+              }}
+            />
           )}
         </SettingsSection>
       )}
