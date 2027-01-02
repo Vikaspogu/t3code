@@ -9,7 +9,9 @@ import {
 } from "@t3tools/client-runtime/state/open-item-evidence";
 import {
   agentsWaiting,
-  OPEN_ITEM_PRIORITY_ORDER,
+  inboxAttention,
+  openItemNeedsWorkReview,
+  type InboxBand,
   isOpenItemInProgress,
   nextThreadWake,
   openItemChecklistProgress,
@@ -39,7 +41,6 @@ import {
   customOpenItemKey,
   isOpenItemActionProviderReady,
   OPEN_ITEM_ARCHIVE_UNTIL,
-  OPEN_ITEM_PRIORITY_TTL_MS,
   type OpenItemsPreferences,
   OPEN_ITEM_SOURCE_LABELS,
   openItemActionUrl,
@@ -96,6 +97,7 @@ import { CustomSnoozeSheet } from "../threads/CustomSnoozeSheet";
 import { useMessageTimeFormatter } from "../threads/useMessageTimeFormatter";
 import { useOpenLinkedThread } from "../threads/useOpenLinkedThread";
 import {
+  nextOpenItemsPriorityWake,
   openItemSections,
   openItemSourceUrl,
   openItemsThisWeek,
@@ -1402,16 +1404,9 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     serverEnvironment.openItemsPreferencesAcross(JSON.stringify(preferenceEnvironments)),
     visible,
   );
-  const now = useOpenItemsClock(items, (clock) => {
-    let wake = nextThreadWake(threads, clock);
-    for (const state of preferences.values()) {
-      for (const value of state.priorities.values()) {
-        const expiry = value.updatedAt + OPEN_ITEM_PRIORITY_TTL_MS;
-        if (expiry > clock.getTime()) wake = Math.min(wake, expiry);
-      }
-    }
-    return wake;
-  });
+  const now = useOpenItemsClock(items, (clock) =>
+    Math.min(nextThreadWake(threads, clock), nextOpenItemsPriorityWake(preferences, clock)),
+  );
   const inbox = useInboxFilters(environmentIds, items, environmentIdByItem, now, preferences);
   const { selected, source: filter, filtered: visibleItems, scoped } = inbox;
   const sourceTasks =
@@ -1470,12 +1465,7 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     openItemWorkStatus(workThreadFor(item), item.workThreadId != null || item.workRevision != null);
   const groups = openItemSections(visibleItems, now, { workStatusOf });
   const priorities = new Map(groups.needsMe.map((item) => [item, inbox.priorityFor(item)]));
-  const needsMe =
-    preferences.size === 0
-      ? groups.needsMe
-      : OPEN_ITEM_PRIORITY_ORDER.flatMap((priority) =>
-          groups.needsMe.filter((item) => priorities.get(item)?.priority === priority),
-        );
+  const resolveEnvironmentId = (item: OpenItem) => environmentIdByItem.get(item) ?? null;
   const visibleInProgressThreadKeys = new Set<string>();
   for (const item of groups.inProgress) {
     const workThread = workThreadFor(item);
@@ -1493,6 +1483,30 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
     ({ thread }) =>
       !visibleInProgressThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
   );
+  const attention = inboxAttention(
+    {
+      needsYou: groups.needsMe,
+      inProgress: groups.inProgress,
+    },
+    now,
+    {
+      overrides: inbox.overrides,
+      rules: inbox.rules,
+      resolveEnvironmentId,
+      workStatusOf,
+      waiting: allWaiting,
+      lastSeen: () => null,
+      changeOf: inbox.review,
+    },
+  );
+  const activeInProgress = groups.inProgress.filter(
+    (item) => !openItemNeedsWorkReview(workStatusOf(item)),
+  );
+  const attentionTitles: Partial<Record<InboxBand, string>> = {
+    decisions: gt`Decisions & reviews`,
+    unread: gt`Still unread`,
+    earlier: gt`Earlier`,
+  };
   const brief = showBriefing
     ? openItemDailyBriefing(visibleItems, now, {
         workStatusOf,
@@ -1555,8 +1569,12 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
         { key: "completed", title: gt`Completed yesterday`, items: brief.completed },
       ]
     : [
-        { key: "needs-me", title: gt`Needs you`, items: needsMe },
-        { key: "in-progress", title: gt`In progress`, items: groups.inProgress },
+        ...attention.sections.map(({ band, items: bandItems }) => ({
+          key: band,
+          title: attentionTitles[band] ?? gt`Needs you`,
+          items: bandItems,
+        })),
+        { key: "in-progress", title: gt`In progress`, items: activeInProgress },
         { key: "waiting", title: gt`Waiting on others`, items: groups.waitingOnOther },
         { key: "later", title: gt({ context: "snoozed open items" })`Later`, items: groups.later },
         inbox.tab === "done"
@@ -1704,8 +1722,9 @@ function OpenItemsList({ headerTrailing }: { readonly headerTrailing?: ReactNode
           );
         return (
           <ItemSection
-            key={section.key}
+            key={section.key === "earlier" && activeFilter ? "earlier:filtered" : section.key}
             initiallyCollapsed={
+              (section.key === "earlier" && !activeFilter) ||
               section.key === "changed" ||
               section.key === "completed" ||
               section.key === "this-week"

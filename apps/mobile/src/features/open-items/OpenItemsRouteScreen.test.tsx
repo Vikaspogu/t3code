@@ -1,4 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
+import { openItemReviewRevision } from "@t3tools/client-runtime/state/open-items";
 import { EnvironmentId, ThreadId, type OpenItemWorkState } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -700,6 +701,7 @@ it("scopes links and supervised work to the owning environment and server capabi
     press("Review at home");
     expect(openURL).toHaveBeenCalledExactlyOnceWith("https://git.example.org/issue/42");
     act(() => registry.set(sourceActionsEnabled, true));
+    press("Earlier");
     press("Review Gitea");
     expect(container.querySelector("section")?.textContent).not.toContain("Prepare reply");
     press("More");
@@ -1524,6 +1526,7 @@ it("opens the owning work thread even with a partial shell and never resubmits w
   await press("Open work thread");
   expect(openThread).toHaveBeenCalledExactlyOnceWith({ environmentId: "home", threadId: "same" });
   act(() => registry.set(agentStatus, "approval"));
+  await press("Earlier");
   expect(container.textContent).toContain("Needs approval");
   act(() => registry.set(agentStatus, "failed"));
   expect(container.textContent).toContain("Agent failed");
@@ -1589,4 +1592,99 @@ it("only starts an explicit scan and keeps snoozing and dismissal cancellable", 
       snoozedUntil: expect.any(String),
     },
   });
+});
+
+it("aligns the mobile badge and collapsible sections with desktop inboxAttention", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const home = EnvironmentId.make("home");
+  const work = EnvironmentId.make("work");
+  const updatedAt = new Date(10).toISOString();
+  const bagRevision = openItemReviewRevision({
+    id: "bag" as never,
+    title: "Pack carry-on",
+    direction: "needs_me",
+    status: "open",
+    dueAt: null,
+    snoozedUntil: null,
+    threadId: null,
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+    closedAt: null,
+    source: null,
+  });
+  function Badge() {
+    return <output>{use(OpenItemsBadgeContext)}</output>;
+  }
+  const badge = () => container.querySelector("output")?.textContent;
+  try {
+    act(() => {
+      registry.set(withWork, true);
+      registry.set(agentStatus, "completed");
+      registry.set(trip, {
+        updatedAt,
+        inProgressAt: updatedAt,
+        workThreadId: "same",
+      });
+      registry.set(
+        syncedInboxes,
+        new Map([
+          [
+            home,
+            {
+              data: {
+                reviewed: [{ id: "bag" as never, revision: bagRevision }],
+                priorities: [],
+                rules: [],
+                views: [],
+              },
+              priorities: new Map(),
+              reviewed: new Map([["bag" as never, bagRevision]]),
+              failed: false,
+              writable: false,
+            },
+          ],
+          [
+            work,
+            {
+              data: { reviewed: [], priorities: [], rules: [], views: [] },
+              priorities: new Map(),
+              reviewed: new Map(),
+              failed: false,
+              writable: false,
+            },
+          ],
+        ]),
+      );
+      root.render(
+        <RegistryContext value={registry}>
+          <OpenItemsBadgeProvider>
+            <Badge />
+            <OpenItemsRouteScreen />
+          </OpenItemsBadgeProvider>
+        </RegistryContext>,
+      );
+    });
+    // Ready-for-review work item ("trip") + 2 unreviewed items ("ticket", "work") = 3;
+    // reviewed undated "bag" moves into collapsed Earlier and does not count in the badge.
+    expect(badge()).toBe("3");
+    expect(container.textContent).toContain("Decisions & reviews");
+    expect(container.textContent).toContain("Check reservation AB1234");
+    expect(container.textContent).toContain("Still unread");
+    expect(container.textContent).toContain("Earlier");
+    expect(container.textContent).not.toContain("Pack carry-on");
+    expect(container.textContent).not.toContain("In progress");
+    const earlierButton = Array.from(container.querySelectorAll("button")).find((element) =>
+      element.textContent?.startsWith("Earlier"),
+    );
+    expect(earlierButton).toBeDefined();
+    act(() => earlierButton?.click());
+    expect(container.textContent).toContain("Pack carry-on");
+  } finally {
+    act(() => root.unmount());
+    registry.dispose();
+    vi.unstubAllGlobals();
+  }
 });

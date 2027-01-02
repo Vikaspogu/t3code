@@ -1,4 +1,7 @@
-import { openItemsWeekHistory } from "@t3tools/client-runtime/state/open-items";
+import {
+  openItemReviewRevision,
+  openItemsWeekHistory,
+} from "@t3tools/client-runtime/state/open-items";
 import {
   EnvironmentId,
   ThreadId,
@@ -15,6 +18,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { nextOpenItemDelivery } from "./openItemNotificationHours";
+import { openItemLastSeenLookup } from "../../state/openItemsSeen";
 import {
   buildDoneItemsProjection,
   classifyOpenItemPriority,
@@ -235,8 +239,6 @@ describe("inbox attention", () => {
       {
         needsYou: [older, unread, decision, incoming, reply],
         inProgress: [review],
-        waiting: [],
-        later: [],
       },
       now,
       {
@@ -1202,5 +1204,56 @@ describe("In progress grouping, badge, and unseen rules", () => {
         lastSeen: () => seenAt,
       }),
     ).toMatchObject({ count: 3, ready: 1, decisions: 1, unseenCount: 1 });
+  });
+
+  it("drops an item from desktop recent and badge when another device synced its current review revision", () => {
+    const home = EnvironmentId.make("home");
+    const seenAt = new Date(2026, 11, 2, 0, 0).getTime();
+    const fresh = item("fresh-gmail", { createdAt: iso(new Date(2026, 11, 2, 12, 0)) });
+    const reviewedRevision = openItemReviewRevision(fresh);
+    const makeSynced = (reviewed: Map<string, string>) => ({
+      synced: new Map([
+        [
+          home,
+          {
+            data: { reviewed: [], priorities: [], rules: [], views: [] },
+            reviewed,
+            priorities: new Map(),
+            failed: false,
+            writable: true,
+          },
+        ],
+      ]),
+    });
+    const watermarks = { [home]: seenAt };
+    const resolve = () => home;
+
+    const syncedReviewed = openItemLastSeenLookup(
+      makeSynced(new Map([[fresh.id, reviewedRevision]])),
+      watermarks,
+      resolve,
+    );
+    expect(syncedReviewed(fresh)).toBeNull();
+    expect(
+      inboxAttention(groupOpenItemsBoard([fresh], now), now, {
+        overrides: {},
+        rules: [],
+        waiting: [],
+        workStatusOf: () => null,
+        resolveEnvironmentId: resolve,
+        lastSeen: syncedReviewed,
+        changeOf: () => null,
+      }),
+    ).toMatchObject({ count: 0, unseenCount: 0, earlier: [fresh] });
+
+    const staleReview = openItemLastSeenLookup(
+      makeSynced(new Map([[fresh.id, "older-revision"]])),
+      watermarks,
+      resolve,
+    );
+    expect(staleReview(fresh)).toBe(seenAt);
+
+    const localOnly = openItemLastSeenLookup({ synced: new Map() }, watermarks, resolve);
+    expect(localOnly(fresh)).toBe(seenAt);
   });
 });

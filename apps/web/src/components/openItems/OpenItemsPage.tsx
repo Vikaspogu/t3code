@@ -29,7 +29,7 @@ import { cn } from "~/lib/utils";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useOpenItemPreferences } from "../../state/openItemsPreferences";
-import { lookupOpenItemsLastSeenAt, useOpenItemReviews } from "../../state/openItemsSeen";
+import { useOpenItemReviews } from "../../state/openItemsSeen";
 import { useThreadShells, useVisibleThreadShells } from "../../state/entities";
 import {
   useOpenItemActions,
@@ -215,7 +215,7 @@ function OpenItemsBoard({
     );
   };
   const sourceHealthNow = useOpenItemsSourceHealthClock(sourceHealth);
-  const { baseline, changeOf, markReviewed } = useOpenItemReviews(
+  const { lastSeen, changeOf, markReviewed } = useOpenItemReviews(
     items,
     loadedEnvironmentIds.filter((id) => scopeEnvironmentSet.has(id)),
     resolveEnvironmentId,
@@ -363,7 +363,7 @@ function OpenItemsBoard({
       resolveEnvironmentId,
       workStatusOf,
       waiting,
-      lastSeen: (item) => lookupOpenItemsLastSeenAt(baseline, resolveEnvironmentId(item)),
+      lastSeen,
       changeOf,
     });
   const inbox = getInbox();
