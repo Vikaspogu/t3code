@@ -3,19 +3,27 @@ import {
   compareOpen,
   groupOpenItems,
   openItemCompletionHistory,
+  openItemReviewState,
+  openItemSelectionKey,
   openItemsClosedThisWeek,
+  type OpenItemPriorityOverrideEntry,
+  type OpenItemPriorityRule,
   type OpenItemWorkStatus,
 } from "@t3tools/client-runtime/state/open-items";
-import type {
-  EnvironmentId,
-  OpenItem,
-  OpenItemChecklistTemplate,
-  OpenItemSourceHealth,
-  OpenItemTransition,
-  ScheduledTask,
+import {
+  OPEN_ITEM_PRIORITY_TTL_MS,
+  type EnvironmentId,
+  type OpenItem,
+  type OpenItemChecklistTemplate,
+  type OpenItemSourceHealth,
+  type OpenItemTransition,
+  type OpenItemsPreferences,
+  type ScheduledTask,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+
+import type { OpenItemsInbox } from "../../persistence/mobile-preferences";
 
 /** Merges each environment's live snapshot into one list that remembers where each item lives. */
 export function mergeOpenItemsResults<E>(
@@ -167,4 +175,65 @@ export function openItemsThisWeek(
     (entry) => JSON.stringify([environmentIdByTransition.get(entry), entry.itemId]),
   );
   return { earlier: closed.filter((item) => Date.parse(item.closedAt!) < today), activity };
+}
+
+export interface MobileSyncedInboxState {
+  readonly data:
+    | {
+        readonly rules: readonly OpenItemsPreferences["rules"][number][];
+      }
+    | null
+    | undefined;
+  readonly reviewed: ReadonlyMap<string, string>;
+  readonly priorities: ReadonlyMap<string, OpenItemPriorityOverrideEntry>;
+}
+
+export function buildMobileInboxInputs(
+  synced: ReadonlyMap<EnvironmentId, MobileSyncedInboxState>,
+  localInbox: ReadonlyArray<OpenItemsInbox> | undefined,
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+  now: Date,
+) {
+  const overrides: Record<string, OpenItemPriorityOverrideEntry> = {};
+  const rules: OpenItemPriorityRule[] = [];
+  for (const [environmentId, state] of synced) {
+    for (const [itemId, entry] of state.priorities) {
+      overrides[openItemSelectionKey(environmentId, itemId)] = entry;
+    }
+    for (const rule of state.data?.rules ?? []) {
+      rules.push({ ...rule, environmentId });
+    }
+  }
+  const localReviews = new Map(
+    localInbox?.map((entry) => [
+      entry.environmentId,
+      new Map(entry.reviewed.map(({ id, revision }) => [id, revision])),
+    ]),
+  );
+  const changeOf = (item: OpenItem): "new" | "changed" | null => {
+    const environmentId = resolveEnvironmentId(item);
+    if (environmentId === null) return null;
+    const host = synced.get(environmentId);
+    if (host && !host.data) return null;
+    return openItemReviewState(
+      item,
+      now,
+      (host ? host.reviewed : localReviews.get(environmentId))?.get(item.id),
+    );
+  };
+  return { overrides, rules, changeOf };
+}
+
+export function nextOpenItemsPriorityWake(
+  synced: ReadonlyMap<EnvironmentId, Pick<MobileSyncedInboxState, "priorities">>,
+  clock: Date,
+) {
+  let wake = Infinity;
+  for (const state of synced.values()) {
+    for (const value of state.priorities.values()) {
+      const expiry = value.updatedAt + OPEN_ITEM_PRIORITY_TTL_MS;
+      if (expiry > clock.getTime()) wake = Math.min(wake, expiry);
+    }
+  }
+  return wake;
 }

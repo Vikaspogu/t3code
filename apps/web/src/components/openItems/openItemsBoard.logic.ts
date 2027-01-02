@@ -1,21 +1,20 @@
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   openItemSourceKey as openItemOrigin,
   OPEN_ITEM_PRIORITY_ORDER,
   isFreshPriorityOverride,
   openItemRuleScope,
   resolveOpenItemPriority,
-  compareInProgress,
-  compareOpen,
   isOpenItemSnoozed,
-  openItemCountsTowardBadge,
   openItemReminder,
   openItemLinkHost,
-  openItemDueState,
-  openItemWorkStatus,
-  openItemWorkNeedsAttention,
   openItemCompletionHistory,
-  type OpenItemWorkStatus,
+  openItemSelectionKey,
+  type OpenItemPriority,
+  type OpenItemBand,
+  type OpenItemPriorityOverrideEntry,
+  type OpenItemPriorityOverrides,
+  type InboxBand,
+  type PriorityGroupedNeedsYou,
 } from "@t3tools/client-runtime/state/open-items";
 import {
   openItemSourceRefKey,
@@ -176,77 +175,29 @@ export function matchOpenItemProject(
   return origin.length === 1 ? (origin[0]?.id ?? null) : null;
 }
 
-export interface OpenItemsBoardGroups {
-  /** Needs you first, then items a source marked uncertain ("Needs review"). */
-  readonly needsYou: ReadonlyArray<OpenItem>;
-  readonly inProgress: ReadonlyArray<OpenItem>;
-  readonly waiting: ReadonlyArray<OpenItem>;
-  readonly later: ReadonlyArray<OpenItem>;
-}
+export {
+  groupNeedsYouByPriority,
+  groupOpenItemsBoard,
+  inboxAttention,
+  isOpenItemUnseen,
+  maxOpenItemArrivalMs,
+  newestRequestFirst,
+  openItemArrivalMs,
+  openItemSelectionKey,
+  openItemWorkStatusLookup,
+  type InboxBand,
+  type InboxSection,
+  type OpenItemBand,
+  type OpenItemPriority,
+  type OpenItemPriorityOverrideEntry,
+  type OpenItemPriorityOverrides,
+  type OpenItemsBoardGroups,
+  type PriorityGroupedNeedsYou,
+} from "@t3tools/client-runtime/state/open-items";
 
 export const OPEN_ITEMS_LAST_SEEN_STORAGE_KEY = "t3code:open-items:last-seen:v1";
 
 const at = (iso: string) => Date.parse(iso);
-export const openItemArrivalMs = (item: Pick<OpenItem, "createdAt" | "attentionAt">) =>
-  at(item.attentionAt ?? item.createdAt);
-
-export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
-  if (lastSeenAtMs === null) return false;
-  if (!openItemCountsTowardBadge(item, now)) return false;
-  return openItemArrivalMs(item) > lastSeenAtMs;
-}
-
-export function maxOpenItemArrivalMs(items: ReadonlyArray<OpenItem>): number | null {
-  let maxMs = Number.NEGATIVE_INFINITY;
-  for (const item of items) {
-    const arrival = openItemArrivalMs(item);
-    if (arrival > maxMs) maxMs = arrival;
-  }
-  return Number.isFinite(maxMs) ? maxMs : null;
-}
-
-export function openItemWorkStatusLookup(
-  threads: readonly EnvironmentThreadShell[],
-  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
-) {
-  const byThread = new Map(
-    threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
-  );
-  return (item: OpenItem) => {
-    if (!item.workThreadId) return null;
-    const owner = resolveEnvironmentId(item);
-    return openItemWorkStatus(
-      owner ? byThread.get(`${owner}:${item.workThreadId}`) : undefined,
-      true,
-    );
-  };
-}
-
-function needsWorkReview(status: OpenItemWorkStatus | null) {
-  return status === "finished" || openItemWorkNeedsAttention(status);
-}
-
-export function groupOpenItemsBoard(
-  items: ReadonlyArray<OpenItem>,
-  now: Date,
-  options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
-): OpenItemsBoardGroups {
-  const open = items.filter((item) => item.status === "open").sort(compareOpen);
-  const awake = open.filter((item) => !isOpenItemSnoozed(item, now));
-  return {
-    needsYou: awake.filter(
-      (item) =>
-        item.inProgressAt == null && (item.direction === "needs_me" || item.direction === "maybe"),
-    ),
-    inProgress: awake
-      .filter((item) => item.inProgressAt != null)
-      .sort((a, b) => compareInProgress(a, b, options?.workStatusOf)),
-    waiting: awake.filter(
-      (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
-    ),
-    later: open.filter((item) => isOpenItemSnoozed(item, now)),
-  };
-}
 
 export function filterOpenItemsBySource(
   items: ReadonlyArray<OpenItem>,
@@ -360,18 +311,8 @@ export function retryDurationParts(retryInMs: number): RetryDurationParts {
   return minutes === 0 ? { kind: "hours", hours } : { kind: "hours_minutes", hours, minutes };
 }
 
-export type OpenItemPriority = "now" | "today" | "low";
-
 export { openItemRuleScope, resolveOpenItemPriority };
 export { classifyOpenItemPriority } from "@t3tools/client-runtime/state/open-items";
-export type OpenItemBand = (typeof OPEN_ITEM_PRIORITY_ORDER)[number];
-
-export interface OpenItemPriorityOverrideEntry {
-  readonly priority: OpenItemPriority;
-  readonly updatedAt: number;
-}
-
-export type OpenItemPriorityOverrides = Readonly<Record<string, OpenItemPriorityOverrideEntry>>;
 
 export const OPEN_ITEM_PRIORITY_OVERRIDES_STORAGE_KEY = "t3code:open-items:priority-overrides:v1";
 export const OpenItemPriorityOverridesSchema = Schema.Record(
@@ -426,13 +367,6 @@ export function openItemPrioritySuggestions(
     .sort((a, b) => b.count - a.count || b.rule.phrase.length - a.rule.phrase.length)
     .slice(0, 3)
     .map((p) => p.rule);
-}
-
-export function openItemSelectionKey(
-  environmentId: string | null | undefined,
-  itemId: OpenItem["id"],
-): string {
-  return `${environmentId ?? ""}:${itemId}`;
 }
 
 export function previewOpenItemRule(
@@ -517,41 +451,6 @@ export function nextPriorityOverrideExpiryMs(
     }
   }
   return earliest;
-}
-
-export type PriorityGroupedNeedsYou = Readonly<Record<OpenItemBand, ReadonlyArray<OpenItem>>>;
-
-export function groupNeedsYouByPriority(
-  items: ReadonlyArray<OpenItem>,
-  now: Date,
-  overrides: OpenItemPriorityOverrides,
-  resolveEnvironmentId: (item: OpenItem) => string | null | undefined,
-  rules: readonly OpenItemPriorityRule[] = [],
-): PriorityGroupedNeedsYou {
-  const grouped: Record<OpenItemBand, OpenItem[]> = {
-    now: [],
-    today: [],
-    upcoming: [],
-    undated: [],
-    low: [],
-  };
-  for (const item of items) {
-    const host = resolveEnvironmentId(item);
-    const key = openItemSelectionKey(host, item.id);
-    const { priority } = resolveOpenItemPriority(item, now, overrides[key], rules, host);
-    grouped[priority].push(item);
-  }
-  return grouped;
-}
-
-export type InboxBand = OpenItemBand | "recent" | "decisions" | "unread" | "earlier";
-export type InboxSection = {
-  readonly band: InboxBand;
-  readonly items: readonly OpenItem[];
-};
-
-export function newestRequestFirst(a: OpenItem, b: OpenItem) {
-  return openItemArrivalMs(b) - openItemArrivalMs(a);
 }
 
 export function openItemDisplayTitle(item: OpenItem) {
@@ -670,92 +569,6 @@ export function openItemPreview(item: OpenItem, locale?: string) {
   return text && text !== item.title.trim() && text !== openItemDisplayTitle(item).trim()
     ? text
     : null;
-}
-
-export function inboxAttention(
-  board: OpenItemsBoardGroups,
-  now: Date,
-  options: {
-    readonly legacyPriorities?: boolean;
-    readonly overrides: OpenItemPriorityOverrides;
-    readonly rules: readonly OpenItemPriorityRule[];
-    readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
-    readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
-    readonly waiting: readonly {
-      readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "id">;
-    }[];
-    readonly lastSeen: (item: OpenItem) => number | null;
-    readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
-  },
-) {
-  const { overrides, rules, resolveEnvironmentId, workStatusOf, waiting, lastSeen, changeOf } =
-    options;
-  const groups = groupNeedsYouByPriority(
-    board.needsYou,
-    now,
-    overrides,
-    resolveEnvironmentId,
-    rules,
-  );
-  const reviews = board.inProgress.filter((item) => needsWorkReview(workStatusOf(item)));
-  const waitingKeys = new Set(
-    waiting.map(({ thread }) => JSON.stringify([thread.environmentId, thread.id])),
-  );
-  const linked = (item: OpenItem) =>
-    item.inProgressAt &&
-    item.workThreadId &&
-    waitingKeys.has(JSON.stringify([resolveEnvironmentId(item), item.workThreadId]));
-  const recent: OpenItem[] = [];
-  const decisions = [...reviews];
-  const stillUnread: OpenItem[] = [];
-  const earlier: OpenItem[] = [];
-  for (const band of OPEN_ITEM_PRIORITY_ORDER) {
-    for (const item of groups[band]) {
-      if (isOpenItemUnseen(item, lastSeen(item), now)) recent.push(item);
-      else if (band === "now" || band === "today" || item.direction === "maybe")
-        decisions.push(item);
-      else if (changeOf(item)) stillUnread.push(item);
-      else earlier.push(item);
-    }
-  }
-  recent.sort(newestRequestFirst);
-  stillUnread.sort(newestRequestFirst);
-  const showPriorityBands =
-    options.legacyPriorities &&
-    recent.length === 0 &&
-    stillUnread.length === 0 &&
-    reviews.length === 0;
-  const sections: InboxSection[] = showPriorityBands
-    ? OPEN_ITEM_PRIORITY_ORDER.map((band) => ({
-        band,
-        items: band === "undated" ? [...groups[band]].sort(newestRequestFirst) : groups[band],
-      }))
-    : [
-        { band: "recent", items: recent },
-        { band: "decisions", items: decisions },
-        { band: "unread", items: stillUnread },
-        { band: "earlier", items: earlier.sort(newestRequestFirst) },
-      ];
-  const ready = reviews.filter((item) => workStatusOf(item) === "finished").length;
-  const overdue = decisions.filter(
-    (item) => !item.inProgressAt && openItemDueState(item, now) === "overdue",
-  ).length;
-  const requests = [...recent, ...decisions.filter((item) => !linked(item)), ...stillUnread];
-  const count = requests.length + waiting.length;
-  return {
-    sections: sections.filter(({ items }) => items.length),
-    requests,
-    count,
-    urgent: waiting.length > 0,
-    newest: recent[0],
-    unseenCount: recent.length,
-    ready,
-    overdue,
-    decisions: count - recent.length - stillUnread.length - ready - overdue,
-    unread: stillUnread.length,
-    earlier,
-    earlierInPriorityBands: showPriorityBands ? earlier.length : 0,
-  };
 }
 
 export interface DoneItemEntry {

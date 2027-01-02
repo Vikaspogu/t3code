@@ -14,6 +14,7 @@ import { useOpenItemActions, useOpenItems, useOpenItemsClock } from "../../state
 import {
   buildOpenItemsWatermarks,
   openItemChangeLookup,
+  openItemLastSeenLookup,
   lookupOpenItemsLastSeenAt,
   seedOpenItemsLastSeenBatchIfUnset,
   useOpenItemsLastSeenMap,
@@ -118,7 +119,7 @@ export function OpenItemsBoardButton({ onNavigate }: { readonly onNavigate: () =
     workStatusOf,
     resolveEnvironmentId,
     waiting,
-    lastSeen: (item) => lookupOpenItemsLastSeenAt(lastSeenMap, resolveEnvironmentId(item)),
+    lastSeen: openItemLastSeenLookup(preferences, lastSeenMap, resolveEnvironmentId),
     changeOf: openItemChangeLookup(preferences, lastSeenMap, resolveEnvironmentId, now),
   });
   const badgeVariant = badge.urgent

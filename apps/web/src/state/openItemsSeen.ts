@@ -267,6 +267,19 @@ export function openItemChangeLookup(
   };
 }
 
+export function openItemLastSeenLookup(
+  { synced }: Pick<InboxPreferences, "synced">,
+  watermarks: OpenItemsLastSeenMap,
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+) {
+  return (item: OpenItem): number | null => {
+    const id = resolveEnvironmentId(item);
+    const shared = id === null ? undefined : synced.get(id);
+    if (shared?.data && shared.reviewed.get(item.id) === openItemReviewRevision(item)) return null;
+    return lookupOpenItemsLastSeenAt(watermarks, id);
+  };
+}
+
 export function useOpenItemReviews(
   items: readonly OpenItem[],
   loadedEnvironmentIds: readonly EnvironmentId[],
@@ -313,6 +326,7 @@ export function useOpenItemReviews(
   }, [items, loadedEnvironmentIds, ownerOnFocus, baseline, now, reviews, setReviews, synced]);
 
   const changeOf = openItemChangeLookup(preferences, baseline, resolveEnvironmentId, now);
+  const lastSeen = openItemLastSeenLookup(preferences, baseline, resolveEnvironmentId);
   const markReviewed = (entries: readonly OpenItem[]) => {
     for (const [id, state] of synced) {
       if (!state.writable) continue;
@@ -350,5 +364,5 @@ export function useOpenItemReviews(
       return next;
     });
   };
-  return { baseline, changeOf, markReviewed };
+  return { baseline, lastSeen, changeOf, markReviewed };
 }

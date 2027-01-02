@@ -366,7 +366,7 @@ export function compareOpen(a: OpenItem, b: OpenItem): number {
   return at(a.createdAt) - at(b.createdAt);
 }
 
-export function compareInProgress(
+function compareInProgress(
   a: OpenItem,
   b: OpenItem,
   workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null,
@@ -403,7 +403,7 @@ export function groupOpenItems(
   };
 }
 
-export function openItemCountsTowardBadge(item: OpenItem, now: Date) {
+function openItemCountsTowardBadge(item: OpenItem, now: Date) {
   return (
     item.status === "open" &&
     item.direction === "needs_me" &&
@@ -584,9 +584,7 @@ export function resolveOpenItemPriority(
   item: OpenItem,
   now: Date,
   override: ManualPriority | undefined,
-  rules: readonly (OpenItemsPreferences["rules"][number] & {
-    readonly environmentId?: string;
-  })[] = [],
+  rules: readonly OpenItemPriorityRule[] = [],
   host?: string | null,
 ): { readonly priority: PriorityBand; readonly isManual: boolean } {
   if (isFreshPriorityOverride(override, now.getTime())) {
@@ -726,4 +724,210 @@ export function parseOpenItemCapture(text: string, now: Date) {
     title = title.slice(0, date.index).trim();
   }
   return title && title !== parsed.title ? { ...parsed, title } : null;
+}
+
+export type OpenItemPriority = ManualPriority["priority"];
+export type OpenItemBand = PriorityBand;
+export type OpenItemPriorityOverrideEntry = ManualPriority;
+export type OpenItemPriorityOverrides = Readonly<Record<string, OpenItemPriorityOverrideEntry>>;
+export type OpenItemPriorityRule = OpenItemsPreferences["rules"][number] & {
+  readonly environmentId?: string;
+};
+
+export interface OpenItemsBoardGroups {
+  /** Needs you first, then items a source marked uncertain ("Needs review"). */
+  readonly needsYou: ReadonlyArray<OpenItem>;
+  readonly inProgress: ReadonlyArray<OpenItem>;
+  readonly waiting: ReadonlyArray<OpenItem>;
+  readonly later: ReadonlyArray<OpenItem>;
+}
+
+export const openItemArrivalMs = (item: Pick<OpenItem, "createdAt" | "attentionAt">) =>
+  at(item.attentionAt ?? item.createdAt);
+
+export function isOpenItemUnseen(item: OpenItem, lastSeenAtMs: number | null, now: Date): boolean {
+  if (lastSeenAtMs === null) return false;
+  if (!openItemCountsTowardBadge(item, now)) return false;
+  return openItemArrivalMs(item) > lastSeenAtMs;
+}
+
+export function maxOpenItemArrivalMs(items: ReadonlyArray<OpenItem>): number | null {
+  let maxMs = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    const arrival = openItemArrivalMs(item);
+    if (arrival > maxMs) maxMs = arrival;
+  }
+  return Number.isFinite(maxMs) ? maxMs : null;
+}
+
+export function openItemWorkStatusLookup(
+  threads: readonly (Pick<EnvironmentThreadShell, "environmentId" | "id"> &
+    OpenItemWorkThreadInput)[],
+  resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null,
+) {
+  const byThread = new Map(
+    threads.map((thread) => [`${thread.environmentId}:${thread.id}`, thread] as const),
+  );
+  return (item: OpenItem) => {
+    if (!item.workThreadId && item.workRevision == null) return null;
+    const owner = item.workThreadId ? resolveEnvironmentId(item) : null;
+    return openItemWorkStatus(
+      owner && item.workThreadId ? byThread.get(`${owner}:${item.workThreadId}`) : undefined,
+      true,
+    );
+  };
+}
+
+export function openItemNeedsWorkReview(status: OpenItemWorkStatus | null) {
+  return status === "finished" || openItemWorkNeedsAttention(status);
+}
+
+export function groupOpenItemsBoard(
+  items: ReadonlyArray<OpenItem>,
+  now: Date,
+  options?: { readonly workStatusOf?: (item: OpenItem) => OpenItemWorkStatus | null },
+): OpenItemsBoardGroups {
+  const open = items.filter((item) => item.status === "open").sort(compareOpen);
+  const awake = open.filter((item) => !isOpenItemSnoozed(item, now));
+  return {
+    needsYou: awake.filter(
+      (item) =>
+        item.inProgressAt == null && (item.direction === "needs_me" || item.direction === "maybe"),
+    ),
+    inProgress: awake
+      .filter((item) => item.inProgressAt != null)
+      .sort((a, b) => compareInProgress(a, b, options?.workStatusOf)),
+    waiting: awake.filter(
+      (item) => item.inProgressAt == null && item.direction === "waiting_on_other",
+    ),
+    later: open.filter((item) => isOpenItemSnoozed(item, now)),
+  };
+}
+
+export function openItemSelectionKey(
+  environmentId: string | null | undefined,
+  itemId: string,
+): string {
+  return `${environmentId ?? ""}:${itemId}`;
+}
+
+export type PriorityGroupedNeedsYou = Readonly<Record<OpenItemBand, ReadonlyArray<OpenItem>>>;
+
+export function groupNeedsYouByPriority(
+  items: ReadonlyArray<OpenItem>,
+  now: Date,
+  overrides: OpenItemPriorityOverrides,
+  resolveEnvironmentId: (item: OpenItem) => string | null | undefined,
+  rules: readonly OpenItemPriorityRule[] = [],
+): PriorityGroupedNeedsYou {
+  const grouped: Record<OpenItemBand, OpenItem[]> = {
+    now: [],
+    today: [],
+    upcoming: [],
+    undated: [],
+    low: [],
+  };
+  for (const item of items) {
+    const host = resolveEnvironmentId(item);
+    const key = openItemSelectionKey(host, item.id);
+    const { priority } = resolveOpenItemPriority(item, now, overrides[key], rules, host);
+    grouped[priority].push(item);
+  }
+  return grouped;
+}
+
+export type InboxBand = OpenItemBand | "recent" | "decisions" | "unread" | "earlier";
+export type InboxSection = {
+  readonly band: InboxBand;
+  readonly items: readonly OpenItem[];
+};
+
+export function newestRequestFirst(a: OpenItem, b: OpenItem) {
+  return openItemArrivalMs(b) - openItemArrivalMs(a);
+}
+
+export function inboxAttention(
+  board: Pick<OpenItemsBoardGroups, "needsYou" | "inProgress">,
+  now: Date,
+  options: {
+    readonly legacyPriorities?: boolean;
+    readonly overrides: OpenItemPriorityOverrides;
+    readonly rules: readonly OpenItemPriorityRule[];
+    readonly resolveEnvironmentId: (item: OpenItem) => EnvironmentId | null;
+    readonly workStatusOf: (item: OpenItem) => OpenItemWorkStatus | null;
+    readonly waiting: readonly {
+      readonly thread: Pick<EnvironmentThreadShell, "environmentId" | "id">;
+    }[];
+    readonly lastSeen: (item: OpenItem) => number | null;
+    readonly changeOf: (item: OpenItem) => "new" | "changed" | null;
+  },
+) {
+  const { overrides, rules, resolveEnvironmentId, workStatusOf, waiting, lastSeen, changeOf } =
+    options;
+  const groups = groupNeedsYouByPriority(
+    board.needsYou,
+    now,
+    overrides,
+    resolveEnvironmentId,
+    rules,
+  );
+  const reviews = board.inProgress.filter((item) => openItemNeedsWorkReview(workStatusOf(item)));
+  const waitingKeys = new Set(
+    waiting.map(({ thread }) => JSON.stringify([thread.environmentId, thread.id])),
+  );
+  const linked = (item: OpenItem) =>
+    item.inProgressAt &&
+    item.workThreadId &&
+    waitingKeys.has(JSON.stringify([resolveEnvironmentId(item), item.workThreadId]));
+  const recent: OpenItem[] = [];
+  const decisions = [...reviews];
+  const stillUnread: OpenItem[] = [];
+  const earlier: OpenItem[] = [];
+  for (const band of OPEN_ITEM_PRIORITY_ORDER) {
+    for (const item of groups[band]) {
+      if (isOpenItemUnseen(item, lastSeen(item), now)) recent.push(item);
+      else if (band === "now" || band === "today" || item.direction === "maybe")
+        decisions.push(item);
+      else if (changeOf(item)) stillUnread.push(item);
+      else earlier.push(item);
+    }
+  }
+  recent.sort(newestRequestFirst);
+  stillUnread.sort(newestRequestFirst);
+  const showPriorityBands =
+    options.legacyPriorities &&
+    recent.length === 0 &&
+    stillUnread.length === 0 &&
+    reviews.length === 0;
+  const sections: InboxSection[] = showPriorityBands
+    ? OPEN_ITEM_PRIORITY_ORDER.map((band) => ({
+        band,
+        items: band === "undated" ? [...groups[band]].sort(newestRequestFirst) : groups[band],
+      }))
+    : [
+        { band: "recent", items: recent },
+        { band: "decisions", items: decisions },
+        { band: "unread", items: stillUnread },
+        { band: "earlier", items: earlier.sort(newestRequestFirst) },
+      ];
+  const ready = reviews.filter((item) => workStatusOf(item) === "finished").length;
+  const overdue = decisions.filter(
+    (item) => !item.inProgressAt && openItemDueState(item, now) === "overdue",
+  ).length;
+  const requests = [...recent, ...decisions.filter((item) => !linked(item)), ...stillUnread];
+  const count = requests.length + waiting.length;
+  return {
+    sections: sections.filter(({ items }) => items.length),
+    requests,
+    count,
+    urgent: waiting.length > 0,
+    newest: recent[0],
+    unseenCount: recent.length,
+    ready,
+    overdue,
+    decisions: count - recent.length - stillUnread.length - ready - overdue,
+    unread: stillUnread.length,
+    earlier,
+    earlierInPriorityBands: showPriorityBands ? earlier.length : 0,
+  };
 }

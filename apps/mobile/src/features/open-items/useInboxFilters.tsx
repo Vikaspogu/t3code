@@ -3,7 +3,6 @@ import {
   classifyOpenItemPriority,
   isOpenItemSnoozed,
   resolveOpenItemPriority,
-  openItemReviewState,
   openItemReviewRevision,
   openItemSourceKey,
 } from "@t3tools/client-runtime/state/open-items";
@@ -30,6 +29,7 @@ import type { OpenItemsInbox } from "../../persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentIdentitiesAtom } from "../../state/presentation";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { buildMobileInboxInputs } from "./open-items-environments";
 
 type SavedFilter = OpenItemsInbox["views"][number];
 type Filter = SavedFilter["filter"];
@@ -97,23 +97,11 @@ export function useInboxFilters(
     if (result._tag === "Failure") Dialog.alert(gt`Could not save inbox preferences`);
     return result._tag === "Success";
   };
-  const revisions = new Map(
-    preferences?.map((entry) => [
-      entry.environmentId,
-      new Map(entry.reviewed.map(({ id, revision }) => [id, revision])),
-    ]),
-  );
-  const review = (item: OpenItem): "new" | "changed" | null => {
-    const environmentId = environments.get(item);
-    if (environmentId === undefined) return null;
-    const host = synced.get(environmentId);
-    if (host && !host.data) return null;
-    return openItemReviewState(
-      item,
-      now,
-      (host ? host.reviewed : revisions.get(environmentId))?.get(item.id),
-    );
-  };
+  const {
+    overrides,
+    rules,
+    changeOf: review,
+  } = buildMobileInboxInputs(synced, preferences, (item) => environments.get(item) ?? null, now);
   const update = async (
     environmentId: EnvironmentId,
     change: (inbox: OpenItemsInbox) => OpenItemsInbox,
@@ -359,6 +347,8 @@ export function useInboxFilters(
     scoped,
     filtered,
     review,
+    overrides,
+    rules,
     tab,
     priorityFor,
     change,
